@@ -1113,8 +1113,10 @@ describe("ADR-0020 plugins", () => {
       }
     });
 
-    test("[T11] the OMP entry registers the 9 tools at load; the Pi entry in the first before_agent_start", async () => {
-      for (const [agent, atLoad] of [["omp", 9], ["pi", 0]]) {
+    // #1435: Pi entry registers at load too (Pi loader: "registerTool() is valid during extension load"), so a host
+    // that builds call 1's tool list before before_agent_start still sees the 9 tools. Call-1 bytes stay the same.
+    test("[T11] the OMP and Pi entries register the 9 tools at load; before_agent_start adds none twice", async () => {
+      for (const [agent, atLoad] of [["omp", 9], ["pi", 9]]) {
         const names = [];
         const handlers = new Map();
         piEntry.hostExtension({ on: (name, fn) => handlers.set(name, fn), registerTool: (t) => names.push(t.name) }, agent);
@@ -1127,7 +1129,7 @@ describe("ADR-0020 plugins", () => {
       }
       const names = [];
       piExtension({ on() {}, registerTool: (t) => names.push(t.name) });
-      assert.equal(names.length, 0, "the Pi default export registers nothing at load");
+      assert.equal(names.length, 9, "the Pi default export registers the 9 tools at load (#1435)");
     });
 
     test("[T12] two prompts: turns 1 and 2 on both entries, also with the same prompt text", async () => {
