@@ -1523,6 +1523,20 @@ describe("ADR-0001 PreToolUse routing (ported from v1)", () => {
     assert.equal(decide(ev("ctx_execute", { language: "python", code: "print('sudo')" }), CODEX, rules).kind, "allow");
   });
 
+  // #1433, ADR-0008 Q5 + impl/08 6.1 step 3: user deny checks the ctx_execute code for every language, not shell only.
+  test("#1433: a Bash deny rule also matches ctx_execute code in python and javascript (reporter's rules)", () => {
+    const rules = ["Bash(*secrets.env*)", "Read(**/secrets.env)"];
+    const want = { kind: "deny", reason: USER_DENY_REASON_PREFIX + "Bash(*secrets.env*)" };
+    for (const [language, code] of [
+      ["python", "print(open('/home/u/project/secrets.env').read())"],
+      ["python", "import os; os.system('cat /home/u/project/secrets.env')"],
+      ["javascript", "console.log(require('fs').readFileSync('/home/u/project/secrets.env','utf8'))"],
+    ]) {
+      assert.deepEqual(decide(ev("ctx_execute", { language, code }), CC, rules), want, language + ": " + code);
+    }
+    assert.equal(decide(ev("ctx_execute", { language: "python", code: "print(open('README.md').read())" }), CC, rules).kind, "allow");
+  });
+
   test("integration Security: ctx_execute file under a Read deny rule (.env) is denied, a safe path is not", () => {
     const rules = ["Read(.env)", "Read(**/.env)"];
     assert.equal(decide(ev("ctx_execute", { language: "python", code: "x", file: ".env" }), CODEX, rules).kind, "deny");
