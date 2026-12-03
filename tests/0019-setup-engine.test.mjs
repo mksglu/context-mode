@@ -5,7 +5,7 @@ import { describe, test } from "node:test";
 import { CONC } from "./_lib/concurrency.mjs";
 import { spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import ts from "typescript";
@@ -352,6 +352,43 @@ rl.on("line", (l) => {
     assert.equal(res.exitCode, 1);
     assert.match(res.error, /lock/);
     assert.equal(readFileSync(codexToml, "utf8"), CODEX_V1);
+  });
+
+  // #1429: a lock names its holder (pid, runId, age) so the user can tell a live run from a left-over lock.
+  test("[#1429] setup: a held lock error names the holder pid, its runId and its age", async (t) => {
+    const s = sandbox(t);
+    put(path.join(s.home, ".context-mode", LOCK_FILE), JSON.stringify({ pid: process.pid, runId: "other", startedAt: Date.now() - 5_000 }));
+    put(path.join(s.home, ".codex", "config.toml"), CODEX_V1);
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["codex"], runId: "r" });
+    assert.equal(res.exitCode, 1);
+    assert.ok(res.error.includes(`pid ${process.pid}`), res.error);
+    assert.ok(res.error.includes("other"), `names the holder runId: ${res.error}`);
+    assert.match(res.error, /\b[0-9]+ ?s\b/, `names the lock age: ${res.error}`);
+  });
+
+  // #1429: a live pid is not proof of a live setup run (pid reused after kill -9 or a closed terminal, pid 1).
+  // A lock older than any setup run is left over: the next run takes it over (ADR-0019: "the next run sees the lock,
+  // finishes or rolls back"), it does not refuse forever.
+  test("[#1429] setup: a lock older than a setup run is taken over, even when its pid is alive", async (t) => {
+    const s = sandbox(t);
+    const lock = put(path.join(s.home, ".context-mode", LOCK_FILE), JSON.stringify({ pid: process.pid, runId: "old", startedAt: Date.now() - 3_600_000 }));
+    const codexToml = put(path.join(s.home, ".codex", "config.toml"), CODEX_V1);
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["codex"], runId: "r" });
+    assert.equal(res.error, undefined, res.error);
+    assert.equal(res.exitCode, 0, JSON.stringify(res, null, 2));
+    assert.notEqual(readFileSync(codexToml, "utf8"), CODEX_V1, "setup applied");
+    assert.equal(existsSync(lock), false, "lock released");
+  });
+
+  test("[#1429] setup: a 2.2.4 lock ({pid, runId}, no start time) older than a setup run is taken over (age from the file)", async (t) => {
+    const s = sandbox(t);
+    const lock = put(path.join(s.home, ".context-mode", LOCK_FILE), JSON.stringify({ pid: process.pid, runId: "old" }));
+    const hourAgo = new Date(Date.now() - 3_600_000);
+    utimesSync(lock, hourAgo, hourAgo);
+    put(path.join(s.home, ".codex", "config.toml"), CODEX_V1);
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["codex"], runId: "r" });
+    assert.equal(res.error, undefined, res.error);
+    assert.equal(res.exitCode, 0, JSON.stringify(res, null, 2));
   });
 
   test("setup: a failed verify rolls that agent back byte for byte", async (t) => {

@@ -461,6 +461,27 @@ describe("ADR-0019 cli", () => {
       assert.match(r.stderr, /gh issue create --repo mksglu\/context-mode/);
     });
 
+    // #1429: a lock held by another live run is a state, not a bug. The Fix line names the real step (setup --repair
+    // takes the same lock and fails the same way), and the report names the lock cause, not an empty "FAIL: run".
+    test("[#1429] cli/lock-held: the Fix line names the holder, never --repair; the report is not an empty FAIL: run", (t) => {
+      const s = sandbox(t);
+      const f = codexHome(s);
+      const lock = path.join(s.home, ".context-mode", "setup.lock");
+      mkdirSync(path.dirname(lock), { recursive: true });
+      writeFileSync(lock, JSON.stringify({ pid: process.pid, runId: "other", startedAt: Date.now() }));
+      fakeBin(s, "gh", `echo "gh $*" >> "$LOG"\nexit 0`);
+      for (const args of [["setup", "--yes", "--agents", "codex"], ["setup", "--repair", "--yes"]]) {
+        const r = run(s, args);
+        assert.equal(r.status, 1, r.stdout + r.stderr);
+        assert.equal(readFileSync(f, "utf8"), CODEX_V1, "nothing written");
+        assert.match(r.stderr, /Fix: /, r.stderr);
+        assert.ok(!r.stderr.includes("--repair"), `no --repair loop: ${r.stderr}`);
+        assert.ok(r.stderr.includes(`pid ${process.pid}`), `names the holder: ${r.stderr}`);
+        assert.ok(!r.stderr.includes("FAIL: run"), `no empty FAIL: run report: ${r.stderr}`);
+      }
+      assert.ok(existsSync(lock), "the live holder's lock is kept");
+    });
+
     test("[M7] cli/report-server-closes-stdin: a server that closes its input is a FAIL row with a report, not a crash (D-CLI-EPIPE-1)", (t) => {
       const s = sandbox(t);
       codexHome(s);
