@@ -297,6 +297,8 @@ var REPORT_POINTER = `ctx_search({queries:["FAIL","PASS","UNKNOWN"], source:${JS
 var GIT_LS_REMOTE_TAG_ARGS = Object.freeze(["--tags", "--refs"]);
 var RELEASE_TAG_PATTERN = "v*";
 var D1_GIT_CHECK_FIX = `git ls-remote --tags --refs ${RELEASE_REPO_URL} "${RELEASE_TAG_PATTERN}"`;
+var D1_PRERELEASE_SEP = "-";
+var D1_DEFAULT_TAG = "latest";
 var D2_NODE_FIX = `nvm install ${NODE_MIN.split(".")[0]}, or install it from https://nodejs.org`;
 function D2_NODE_DETAIL(version) {
   return `Context Mode needs Node ${NODE_MIN} or newer; you have ${version}`;
@@ -340,6 +342,7 @@ var OPS_SPLIT_FILES = Object.freeze([
   "v1-remove.ts",
   "uninstall.ts"
 ]);
+var NODE_VERSION_SEP = ".";
 var unsupported = (h2) => Object.freeze(h2);
 var UNSUPPORTED_HOSTS = Object.freeze([
   unsupported({
@@ -2417,7 +2420,7 @@ var ESC2 = "\x1B";
 var CSI2 = `${ESC2}[`;
 var cursor = {
   to(x2, y) {
-    if (!y)
+    if (y === void 0)
       return `${CSI2}${x2 + 1}G`;
     return `${CSI2}${y + 1};${x2 + 1}H`;
   },
@@ -2433,10 +2436,10 @@ var cursor = {
       ret += `${CSI2}${y}B`;
     return ret;
   },
-  up: (count = 1) => `${CSI2}${count}A`,
-  down: (count = 1) => `${CSI2}${count}B`,
-  forward: (count = 1) => `${CSI2}${count}C`,
-  backward: (count = 1) => `${CSI2}${count}D`,
+  up: (count = 1) => count === 0 ? "" : `${CSI2}${count}A`,
+  down: (count = 1) => count === 0 ? "" : `${CSI2}${count}B`,
+  forward: (count = 1) => count === 0 ? "" : `${CSI2}${count}C`,
+  backward: (count = 1) => count === 0 ? "" : `${CSI2}${count}D`,
   nextLine: (count = 1) => `${CSI2}E`.repeat(count),
   prevLine: (count = 1) => `${CSI2}F`.repeat(count),
   left: `${CSI2}G`,
@@ -6119,9 +6122,9 @@ var Tokenizer = class {
   }
   NUMBER(cp) {
     const start = this.text[this.tokenStart];
-    const sign = start === "+" ? CodePoint.PLUS_SIGN : start === "-" ? CodePoint.DASH : CodePoint.NULL;
+    const sign2 = start === "+" ? CodePoint.PLUS_SIGN : start === "-" ? CodePoint.DASH : CodePoint.NULL;
     if (cp === CodePoint.DIGIT_0) {
-      if (sign === CodePoint.NULL) {
+      if (sign2 === CodePoint.NULL) {
         const startPos = this.codePointIterator.start;
         const nextCp$1 = this.nextCode();
         if (isDigit(nextCp$1)) {
@@ -6160,19 +6163,19 @@ var Tokenizer = class {
       }
       cp = this.nextCode();
       if (cp === CodePoint.LATIN_SMALL_X || cp === CodePoint.LATIN_SMALL_O || cp === CodePoint.LATIN_SMALL_B) {
-        if (sign !== CodePoint.NULL) return this.reportParseError("unexpected-char");
+        if (sign2 !== CodePoint.NULL) return this.reportParseError("unexpected-char");
         return cp === CodePoint.LATIN_SMALL_X ? "HEX" : cp === CodePoint.LATIN_SMALL_O ? "OCTAL" : "BINARY";
       }
       if (cp === CodePoint.LATIN_SMALL_E || cp === CodePoint.LATIN_CAPITAL_E) {
         this.data = {
-          minus: sign === CodePoint.DASH,
+          minus: sign2 === CodePoint.DASH,
           left: [CodePoint.DIGIT_0]
         };
         return "EXPONENT_RIGHT";
       }
       if (cp === CodePoint.DOT) {
         this.data = {
-          minus: sign === CodePoint.DASH,
+          minus: sign2 === CodePoint.DASH,
           absInt: [CodePoint.DIGIT_0]
         };
         return "FRACTIONAL_RIGHT";
@@ -6181,7 +6184,7 @@ var Tokenizer = class {
       return this.back("DATA");
     }
     const { out: out2, nextCp, hasUnderscore } = this.parseDigits(cp, isDigit);
-    if (nextCp === CodePoint.DASH && sign === CodePoint.NULL && !hasUnderscore && out2.length === 4) {
+    if (nextCp === CodePoint.DASH && sign2 === CodePoint.NULL && !hasUnderscore && out2.length === 4) {
       this.data = {
         hasDate: true,
         year: Number(String.fromCodePoint(...out2)),
@@ -6193,7 +6196,7 @@ var Tokenizer = class {
       };
       return "DATE_MONTH";
     }
-    if (nextCp === CodePoint.COLON && sign === CodePoint.NULL && !hasUnderscore && out2.length === 2) {
+    if (nextCp === CodePoint.COLON && sign2 === CodePoint.NULL && !hasUnderscore && out2.length === 2) {
       this.data = {
         hasDate: false,
         year: 0,
@@ -6207,19 +6210,19 @@ var Tokenizer = class {
     }
     if (nextCp === CodePoint.LATIN_SMALL_E || nextCp === CodePoint.LATIN_CAPITAL_E) {
       this.data = {
-        minus: sign === CodePoint.DASH,
+        minus: sign2 === CodePoint.DASH,
         left: out2
       };
       return "EXPONENT_RIGHT";
     }
     if (nextCp === CodePoint.DOT) {
       this.data = {
-        minus: sign === CodePoint.DASH,
+        minus: sign2 === CodePoint.DASH,
         absInt: out2
       };
       return "FRACTIONAL_RIGHT";
     }
-    this.endToken("Integer", "start", sign === CodePoint.DASH ? String.fromCodePoint(CodePoint.DASH, ...out2) : String.fromCodePoint(...out2), 10);
+    this.endToken("Integer", "start", sign2 === CodePoint.DASH ? String.fromCodePoint(CodePoint.DASH, ...out2) : String.fromCodePoint(...out2), 10);
     return this.back("DATA");
   }
   HEX(cp) {
@@ -8201,6 +8204,42 @@ function piSettingsGate(env, home, pkgDir, cwd) {
 // src/core/ops/doctor-env.ts
 import { existsSync as existsSync9, readFileSync as readFileSync6, realpathSync as realpathSync5 } from "node:fs";
 import { isAbsolute as isAbsolute3, join as join10, relative as relative2 } from "node:path";
+function channelOf(version) {
+  const at = version.indexOf(D1_PRERELEASE_SEP);
+  if (at < 0) return D1_DEFAULT_TAG;
+  const pre = version.slice(at + 1);
+  const dot = pre.indexOf(".");
+  const tag = dot < 0 ? pre : pre.slice(0, dot);
+  return tag === "" ? D1_DEFAULT_TAG : tag;
+}
+function digits(s) {
+  if (s === "") return false;
+  for (const ch of s) if (ch < "0" || ch > "9") return false;
+  return true;
+}
+function parseVersion(v) {
+  const at = v.indexOf(D1_PRERELEASE_SEP);
+  const core = (at < 0 ? v : v.slice(0, at)).split(NODE_VERSION_SEP);
+  if (core.length !== 3 || !core.every(digits)) return null;
+  const nums = [Number(core[0]), Number(core[1]), Number(core[2])];
+  if (at < 0) return { core: nums, pre: [] };
+  const pre = v.slice(at + 1).split(NODE_VERSION_SEP);
+  if (pre[0] === "" || digits(pre[0]) || pre.length > 2) return null;
+  if (pre.length === 1) return { core: nums, pre: [pre[0]] };
+  return digits(pre[1]) ? { core: nums, pre: [pre[0], Number(pre[1])] } : null;
+}
+function sign(n3) {
+  return n3 < 0 ? -1 : n3 > 0 ? 1 : 0;
+}
+function compareVersions(a2, b3) {
+  const x2 = parseVersion(a2);
+  const y = parseVersion(b3);
+  if (x2 === null || y === null) return null;
+  for (let k = 0; k < 3; k++) if (x2.core[k] !== y.core[k]) return sign(x2.core[k] - y.core[k]);
+  if (x2.pre.length === 0 || y.pre.length === 0) return sign(y.pre.length - x2.pre.length);
+  if (x2.pre[0] !== y.pre[0]) return x2.pre[0] < y.pre[0] ? -1 : 1;
+  return sign((x2.pre[1] ?? -1) - (y.pre[1] ?? -1));
+}
 
 // src/core/ops/omp-import.ts
 import { join as join11 } from "node:path";
@@ -8524,7 +8563,8 @@ function extensionPlugin(bin, id) {
   };
 }
 var NATIVE_PLUGIN = {
-  codex: { bin: "codex", args: ["plugin", "list", "--json"], plugin: PLUGIN_ID, hooksVia: ".codex-plugin", skillsVia: path6.join("codex", SKILLS_DIR_NAME), format: "codex-json", hookTrust: true },
+  // D-1427-CODEX-PLUGIN-SCOPE-1: scoped to our marketplace, the list does not wait on every other marketplace (codex 0.156.1+).
+  codex: { bin: "codex", args: ["plugin", "list", "--json", "--marketplace", PLUGIN_MARKETPLACE_NAME], plugin: PLUGIN_ID, hooksVia: ".codex-plugin", skillsVia: path6.join("codex", SKILLS_DIR_NAME), format: "codex-json", hookTrust: true },
   qwen: extensionPlugin("qwen", "qwen"),
   gemini: extensionPlugin("gemini", "gemini"),
   // D-R44-ZCODE-NATIVE-1 (host audit zcode-1/2): `zcode plugins install context-mode@context-mode` lists as JSON; ZCode loads
@@ -9805,7 +9845,8 @@ function planRow(row, listed, stale, env, disabled = false) {
   return { edits, cli, refresh };
 }
 function listCheck(row, env) {
-  return listState(row, env).check;
+  const ls = listState(row, env);
+  return ls.noList ? void 0 : ls.check;
 }
 var STATUS_KEY = "Status:";
 var DISABLED_WORD = "disabled";
@@ -9830,9 +9871,9 @@ function statusOf(row, text2) {
 function opencodeVersion(bin, env) {
   const r2 = runBin(bin, ["--version"], env);
   const text2 = `${r2.stdout}${r2.stderr}`;
-  const digits = text2.split("").filter((c3) => c3 >= "0" && c3 <= "9" || c3 === ".").join("");
-  if (!digits.split(".")[0]) return { error: `${bin} --version printed no version: ${text2.trim().split("\n")[0] ?? ""}` };
-  return { major: Number(digits.split(".")[0]) };
+  const digits2 = text2.split("").filter((c3) => c3 >= "0" && c3 <= "9" || c3 === ".").join("");
+  if (!digits2.split(".")[0]) return { error: `${bin} --version printed no version: ${text2.trim().split("\n")[0] ?? ""}` };
+  return { major: Number(digits2.split(".")[0]) };
 }
 function opencodeMajor(bin, env) {
   const v = opencodeVersion(bin, env);
@@ -9889,6 +9930,27 @@ function codexGetCheck(what, r2) {
   const host = `${r2.stderr}`.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 3).join(" ") || `${r2.stdout}`.trim().split("\n")[0] || `exit ${r2.status}`;
   return { name: "list", ok: false, detail: `${what} does not find ${SERVER_KEY}: ${host}` };
 }
+var GEMINI_NO_EXTENSIONS = "No extensions installed.";
+function extensionListAnswered(out2) {
+  return out2.split("\n").some((raw) => {
+    const l = raw.trimEnd();
+    return l === GEMINI_NO_EXTENSIONS || l.length > 0 && !l.startsWith(" ") && l.includes(" (") && l.endsWith(")");
+  });
+}
+var GEMINI_INSTALL_META = ".gemini-extension-install.json";
+function linkedExtension(row, ctx) {
+  const file = path14.join(geminiDirOf(ctx.env, ctx.home), "extensions", SERVER_KEY, GEMINI_INSTALL_META);
+  let doc;
+  try {
+    doc = JSON.parse(readOr(file) ?? "");
+  } catch {
+    doc = void 0;
+  }
+  const linked = isObj5(doc) && doc.type === "link" && typeof doc.source === "string" && path14.resolve(doc.source) === path14.resolve(ctx.pkgDir);
+  if (!linked) return { name: "hook-registered", ok: false, detail: `${file} does not link ${ctx.pkgDir}; run: ${NATIVE_INSTALL.gemini[0]}` };
+  const n3 = row.nativePlugin;
+  return n3 ? diskHookCheck(row, n3, ctx.pkgDir) : { name: "hook-registered", ok: true };
+}
 function listState(row, env) {
   const l = row.listCommand;
   if (!l || !hostBin(l.bin, env).file) return { status: void 0 };
@@ -9903,6 +9965,10 @@ function listState(row, env) {
   }
   if (l.reader === "codex-mcp-get") return { check: codexGetCheck(what, r2), status: void 0 };
   const out2 = `${r2.stdout}${r2.stderr}`;
+  if (row.id === "gemini" && (r2.status !== 0 || !extensionListAnswered(out2) && !out2.includes(SERVER_KEY))) {
+    const host = `${r2.stderr}${r2.stdout}`.split("\n").map((l2) => l2.trim()).filter(Boolean).slice(0, 3).join(" ").slice(0, 300);
+    return { check: { name: "list", ok: true, warn: true, detail: `${what} gave no extension list (exit ${r2.status}): ${host || "no output"}; context-mode checked the linked extension on disk` }, status: void 0, noList: true };
+  }
   const ok = r2.status === 0 && out2.includes("context-mode");
   const check = { name: "list", ok, detail: ok ? void 0 : `${what} does not list context-mode` };
   return { check, status: r2.status === 0 ? statusOf(row, `${r2.stdout}`) : void 0, broken: r2.status === 0 ? void 0 : hostBroken(l.bin, out2) };
@@ -9963,19 +10029,26 @@ function staleCopy(row, pkgDir) {
   if (!Array.isArray(entries)) return void 0;
   const versions = entries.filter(isObj5).map((e) => e.version).filter((v) => typeof v === "string");
   if (!versions.length) return void 0;
-  const old = versions.find((v) => v !== pkg);
-  return old === void 0 ? { name: "copy", ok: true } : { old, pkg };
+  const differ = versions.filter((v) => v !== pkg);
+  if (!differ.length) return { name: "copy", ok: true };
+  const behind = differ.find((v) => compareVersions(v, pkg) !== 1);
+  return behind === void 0 ? { old: differ[0], pkg, ahead: true } : { old: behind, pkg, ahead: false };
+}
+function aheadWarn(c3, r2) {
+  return { name: "copy", ok: true, warn: true, detail: `${c3.host} runs context-mode ${r2.old}, the installed package is ${r2.pkg}; update the package: npm install -g context-mode@${channelOf(r2.old)}` };
 }
 function copyCheck(row, pkgDir) {
   const r2 = staleCopy(row, pkgDir);
   if (r2 === void 0 || "name" in r2) return r2;
   const c3 = row.copy;
+  if (r2.ahead) return aheadWarn(c3, r2);
   return { name: "copy", ok: false, detail: `${c3.host} runs context-mode ${r2.old}, the installed package is ${r2.pkg}; run ${copyFix(c3)}` };
 }
 function copyWarn(row, pkgDir, refreshNotes) {
   const r2 = staleCopy(row, pkgDir);
   if (r2 === void 0 || "name" in r2) return void 0;
   const c3 = row.copy;
+  if (r2.ahead) return aheadWarn(c3, r2);
   const why = refreshNotes.length ? ` (${refreshNotes.join("; ")})` : "";
   return { name: "copy", ok: true, warn: true, detail: `${c3.host} still runs context-mode ${r2.old}, the installed package is ${r2.pkg}${why}; run ${copyFix(c3)}` };
 }
@@ -10317,6 +10390,9 @@ function nativeState(row, env, home) {
     const cmd = [n3.bin, ...n3.args].join(" ");
     return { ...none, stopped: `${cmd} stopped before it finished (${why}); it names ${n3.plugin}, run ${cmd} in a terminal` };
   }
+  if (r2.error?.code === "ETIMEDOUT") {
+    return { ...none, stopped: `${[n3.bin, ...n3.args].join(" ")} did not answer in ${VERIFY_TIMEOUT_MS / 1e3} s (${r2.signal ?? "timeout"}); run it in a terminal` };
+  }
   if (n3.format === "extension") {
     const out2 = `${r2.stdout}${r2.stderr}`;
     const st = r2.status === 0 ? extensionState(n3, out2) : none;
@@ -10564,6 +10640,7 @@ async function enableCopilotHooks(row, ctx, run) {
     throw e;
   }
   assertWritable(row, settings2);
+  makeCopilotDirs([settings2], ctx);
   const raw = readRaw(settings2);
   run.record({ agent: row.id, file: settings2, existed: raw !== void 0 }, raw);
   atomicWrite(settings2, raw === void 0 ? edit.text : withLayout(edit.text, hostLayout(raw)));
@@ -10584,7 +10661,7 @@ async function verifyRow(row, ctx, list2 = () => listState(row, ctx.env)) {
   if (cp) checks.push(cp);
   checks.push(await mcpCheck(row.serverCommand, env));
   if (row.hookCommand) checks.push(hookCheck(row, env));
-  checks.push(hookRegisteredCheck(row, env, l));
+  checks.push(ls.noList ? linkedExtension(row, ctx) : hookRegisteredCheck(row, env, l));
   const en = hookEnabledCheck(row, ls.status);
   if (en) checks.push(en);
   if (row.copilotSettings) checks.push(await copilotEnabledCheck(row, ctx));
@@ -10635,21 +10712,52 @@ function undo(dir, entries, env) {
     else unlinkWithRetry(e.file);
   }
 }
-function takeLock(root, runId) {
+function copilotDirs(ctx) {
+  const own2 = copilotDirOf(ctx.env, ctx.home);
+  const home = path14.join(ctx.home, ".copilot");
+  return own2 === home ? [own2] : [own2, home];
+}
+function makeCopilotDirs(files, ctx) {
+  for (const dir of copilotDirs(ctx)) {
+    if (!existsSync19(dir) && files.some((f2) => f2.startsWith(dir + path14.sep))) mkdirSync5(dir, { recursive: true, mode: 448 });
+  }
+}
+function openCopilotDir(row, ctx) {
+  if (row.id !== "copilot-cli" || process.platform === "win32") return void 0;
+  const dir = copilotDirOf(ctx.env, ctx.home);
+  let mode;
+  try {
+    mode = statSync4(dir).mode;
+  } catch {
+    return void 0;
+  }
+  return (mode & 18) !== 0 ? dir : void 0;
+}
+var LOCK_STALE_MS = 45 * 6e4;
+var LOCK_HELD = "setup lock held";
+function takeLock(root, runId, again) {
   const file = path14.join(root, LOCK_FILE);
   mkdirSync5(root, { recursive: true });
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      writeFileSync3(file, JSON.stringify({ pid: process.pid, runId }), { flag: "wx" });
+      writeFileSync3(file, JSON.stringify({ pid: process.pid, runId, startedAt: Date.now() }), { flag: "wx" });
       return void 0;
     } catch (e) {
       if (e.code !== "EEXIST") throw e;
       let pid = 0;
+      let holder = "?";
+      let startedAt = 0;
       try {
-        pid = Number(JSON.parse(readFileSync14(file, "utf8")).pid);
+        const l = JSON.parse(readFileSync14(file, "utf8"));
+        pid = Number(l.pid);
+        holder = String(l.runId ?? "?");
+        startedAt = typeof l.startedAt === "number" ? l.startedAt : statSync4(file).mtimeMs;
       } catch {
       }
-      if (pid && pidAlive(pid)) return `setup lock ${file} is held by pid ${pid}; wait for that run or remove the lock`;
+      const age = Date.now() - startedAt;
+      if (pid && age < LOCK_STALE_MS && pidAlive(pid)) {
+        return `${LOCK_HELD}: ${file} belongs to pid ${pid} (run ${holder}, started ${Math.max(0, Math.round(age / 1e3))} s ago). Fix: wait for that run to end, then run ${again}`;
+      }
       rmSync2(file, { force: true });
     }
   }
@@ -10678,7 +10786,7 @@ async function runSetup(opts) {
   const ids = opts.agents ?? detectAgents(reg, ctx);
   const root = dataRootOf(ctx.env, ctx.home);
   if (!opts.dryRun) {
-    const held = takeLock(root, runId);
+    const held = takeLock(root, runId, "context-mode setup again");
     if (held) return { exitCode: 1, agents: [], error: held };
   }
   const run = new Run(root, runId);
@@ -10719,11 +10827,13 @@ async function setupRow(row, ctx, run, dryRun, list2 = () => listState(row, ctx.
     res.bin = hb.file;
   }
   if (!row.config && !row.cli) return { ...res, status: "SKIPPED", reason: `${row.id}: no setup path in the registry` };
+  const open = openCopilotDir(row, ctx);
+  if (open) return { ...res, status: "FAIL", reason: `${open} is writable by group or others; Copilot CLI keeps its storage dir private`, fix: `chmod go-w ${open}` };
   let plan;
   try {
     const ls = needsBin ? list2() : { status: void 0, check: void 0, broken: void 0 };
     if (ls.broken) return { ...res, status: "SKIPPED", reason: ls.broken };
-    const listed = ls.check?.ok === true;
+    const listed = ls.check?.ok === true && (!ls.noList || linkedExtension(row, ctx).ok);
     plan = planRow(row, listed, copyCheck(row, ctx.pkgDir)?.ok === false, ctx.env, listed && ls.status === "disabled");
     if (row.id === "omp") planOmpImport(row, plan.edits, ctx);
   } catch (e) {
@@ -10734,6 +10844,7 @@ async function setupRow(row, ctx, run, dryRun, list2 = () => listState(row, ctx.
   res.changes = [...plan.edits.flatMap((e) => e.changes), ...[...plan.cli, ...plan.refresh].map((args) => ({ command: [row.cli.bin, ...args] }))];
   if (dryRun) return res;
   try {
+    makeCopilotDirs(plan.edits.map((e) => e.file), ctx);
     for (const e of plan.edits) {
       assertWritable(row, e.file);
       const raw = readRaw(e.file);
@@ -10909,7 +11020,7 @@ function runRemove(opts) {
   const root = dataRootOf(env, opts.home);
   const base = path14.join(root, BACKUP_DIR);
   if (!existsSync19(base)) return { exitCode: 0, restored: 0 };
-  const held = takeLock(root, "remove");
+  const held = takeLock(root, "remove", "context-mode setup --remove --yes again");
   if (held) return { exitCode: 1, restored: 0, error: held };
   let restored = 0;
   try {
@@ -11197,9 +11308,11 @@ async function finish(ui, command, res, writeReport) {
   else if (ui.clack) ui.clack.note(table(res.agents), "Summary");
   else out(table(res.agents));
   if (ui.f.verbose && !ui.f.json) for (const l of verboseLines(res.agents)) err(l);
-  if (res.error) err(`FAIL ${command}: ${res.error}. Fix: context-mode ${command}${command === "setup" ? " --repair" : ""}`);
+  const lockHeld = res.error?.startsWith(LOCK_HELD) === true;
+  if (lockHeld) err(`${command}: ${res.error}`);
+  else if (res.error) err(`FAIL ${command}: ${res.error}. Fix: context-mode ${command}${command === "setup" ? " --repair" : ""}`);
   for (const l of failLines(res.agents)) err(l);
-  if (res.exitCode !== EXIT_OK) await report(ui, command, res, writeReport);
+  if (res.exitCode !== EXIT_OK && !lockHeld) await report(ui, command, res, writeReport);
   return res.exitCode;
 }
 function list(ui) {
@@ -11243,7 +11356,7 @@ async function remove(ui) {
   const r2 = runRemove({ home: ui.ctx.home, env: ui.ctx.env });
   if (ui.f.json) out(JSON.stringify(r2));
   else out(`Restored ${r2.restored} file(s).`);
-  if (r2.error) err(`FAIL remove: ${r2.error}. Fix: context-mode setup --remove --yes`);
+  if (r2.error) err(r2.error.startsWith(LOCK_HELD) ? `remove: ${r2.error}` : `FAIL remove: ${r2.error}. Fix: context-mode setup --remove --yes`);
   return r2.exitCode;
 }
 function printManual(ui, id) {
@@ -11345,7 +11458,7 @@ async function doctor(ui) {
   }
   return worst;
 }
-function channelOf(version) {
+function channelOf2(version) {
   const dash = version.indexOf("-");
   if (dash < 0) return "latest";
   const pre = version.slice(dash + 1).split(".")[0];
@@ -11354,7 +11467,7 @@ function channelOf(version) {
 async function upgrade(ui) {
   const { f: f2 } = ui;
   const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-  const spec = `context-mode@${f2.tag ?? channelOf(ui.env.version)}`;
+  const spec = `context-mode@${f2.tag ?? channelOf2(ui.env.version)}`;
   const install = `npm i -g ${spec}`;
   const agentArgs = f2.agents ? ["--agents", f2.agents.join(",")] : [];
   const repairArgs = ["setup", "--repair", "--yes", ...agentArgs, ...f2.json ? ["--json"] : [], ...f2.quiet ? ["--quiet"] : []];

@@ -33,7 +33,8 @@ var SHAPE_RETURN_BYTES = 256;
 var REPLACE_CHUNK_BYTES = 48;
 function REPLACE_HANDLE_LINE(intent, handle, bytes5, prefix = "", asked = "") {
   const queries = asked === "" ? [intent] : [intent, asked];
-  return prefix + "ctx_search({queries:[" + queries.map((q) => JSON.stringify(q)).join(",") + "], source:" + JSON.stringify(handle) + "}) searches the whole output (" + bytes5 + " B).";
+  const source = JSON.stringify(handle);
+  return prefix + "ctx_search({queries:[" + queries.map((q) => JSON.stringify(q)).join(",") + "], source:" + source + "}) (" + bytes5 + ' B); queries:[""] is in order.';
 }
 function SUBAGENT_HANDLE_LINE(handle, bytes5, read3) {
   return "The full output (" + bytes5 + " B) is stored as " + handle + "; above is the best-matching part." + (read3 ? " Read the file with offset and limit for other lines." : "");
@@ -217,7 +218,7 @@ var HOOK_TIMEOUT_MS = 5e3;
 var IN_PROCESS_TIMEOUT_MS = 0;
 var MS_PER_DAY = 864e5;
 var PROJECT_KEY_HEX_LEN = 16;
-var SCHEMA_VERSION = 7;
+var SCHEMA_VERSION = 8;
 var RETENTION_SIZE_CAP_BYTES = 524288e3;
 var PROJECTS_DIR_NAME = "projects";
 var DB_FILE_NAME = "context.db";
@@ -423,6 +424,7 @@ function STATS_SUMMARY(allTimePct, sessionPct) {
   return `ctx_stats: ${allTimePct}% kept out all-time, ${sessionPct}% this session.`;
 }
 var STATS_COLUMNS = Object.freeze(["Scope", "Produced", "Returned", "Saved", "Reduction %"]);
+var SUBAGENT_NO_TYPE = "subagent";
 var STATS_NO_DATA = "no data \u2014 no tool calls recorded yet";
 var STATS_WIDTH = 80;
 var STATS_BYTES_PER_TOKEN = 4;
@@ -491,7 +493,7 @@ var DECISION_ANSWERS_KEY = "answers";
 var DECISION_OPTION_KEY = "option";
 var DECISION_LABEL_JOIN = " | ";
 var RELEASE_REPO_URL = "https://github.com/mksglu/context-mode.git";
-var BUNDLE_SHA = true ? "311f2ee5446a465d731b6d4787fc3877564810b4" : void 0;
+var BUNDLE_SHA = true ? "8f80cda7d45674bcbdd21994ad58a3f0e02002c7" : void 0;
 var DOCTOR_CHECK_ORDER = Object.freeze(["D1", "D2", "D3", "D4", "D5", "D5b", "D6", "D7", "D8", "D9", "D10", "D11"]);
 var DOCTOR_LABEL = Object.freeze({
   D1: "version",
@@ -608,6 +610,14 @@ function D7_NO_PROJECT_DETAIL(kind) {
 var DOCTOR_NEEDS_PROJECT_DETAIL = "runs once the project resolves; D7 names the project source";
 function D8_STALE_SCHEMA_DETAIL(got, want) {
   return `stale schema (v${got}, expected v${want})`;
+}
+var selfLabel = (self) => `${self.version === void 0 ? "" : ` ${self.version}`}${self.sha === void 0 ? "" : ` (${self.sha.slice(0, 7)})`}`;
+function D8_NEWER_SCHEMA_DETAIL(got, want, self) {
+  const copy = self === void 0 ? "this copy" : `this copy${selfLabel(self)} at ${self.bundleDir}`;
+  return `context.db is v${got} from a newer context-mode; ${copy} reads v${want}, your data stays as it is`;
+}
+function D8_NEWER_SCHEMA_FIX(self) {
+  return `update or remove the older context-mode${self === void 0 ? "" : ` at ${self.bundleDir}`} with its own install command, then restart the agent`;
 }
 var D8_INTEGRITY_DETAIL = "integrity_check failed";
 var D8_INTEGRITY_FIX = "doctor will heal context.db on the next run";
@@ -4256,7 +4266,21 @@ function commandStarts(glob, text) {
   return matchStarts(tokenize(glob.slice(0, glob.length - PREFIX_RULE.length), false), text, false, ends);
 }
 function matchCommand(glob, text) {
-  return commandStarts(glob, text)[0] === 1;
+  return literalsPresent(glob, text) && commandStarts(glob, text)[0] === 1;
+}
+function literalsPresent(glob, text) {
+  const body = glob.endsWith(PREFIX_RULE) ? glob.slice(0, glob.length - PREFIX_RULE.length) : glob;
+  let run = "";
+  for (let i = 0; i <= body.length; i++) {
+    const c = i < body.length ? body[i] : "*";
+    if (c !== "*" && c !== "?") {
+      run += c;
+      continue;
+    }
+    if (run !== "" && !text.includes(run)) return false;
+    run = "";
+  }
+  return true;
 }
 function denyPatternFromAny(text, patterns, from) {
   for (const pattern of patterns) {
@@ -4552,7 +4576,8 @@ function userDenyHit(canonical, input, cwd, rules) {
     const byFile = file2 === void 0 || file2 === "" ? null : readRule(file2);
     if (byFile !== null) return byFile;
     const code = str(input.code);
-    return isShellLanguage(input.language) && code !== void 0 ? shellHit(code, rules) : null;
+    if (code === void 0) return null;
+    return isShellLanguage(input.language) ? shellHit(code, rules) : matchesAnyDenyPattern(code, rules);
   }
   if (canonical === CTX_BATCH && Array.isArray(input.commands)) {
     for (const c of input.commands) {
@@ -5145,6 +5170,9 @@ UPDATE sources SET unit_lo = g.lo, unit_hi = g.hi
   FROM (SELECT source_id, MIN(rowid) AS lo, MAX(rowid) AS hi FROM line_units GROUP BY source_id) AS g
   WHERE g.source_id = sources.id;
 `;
+var DDL_V8 = `
+ALTER TABLE events ADD COLUMN subagent TEXT;
+`;
 var MIGRATIONS = [
   { version: 1, sql: DDL },
   { version: 2, sql: DDL_V2 },
@@ -5152,7 +5180,8 @@ var MIGRATIONS = [
   { version: 4, sql: DDL_V4 },
   { version: 5, sql: DDL_V5 },
   { version: 6, sql: DDL_V6 },
-  { version: 7, sql: DDL_V7 }
+  { version: 7, sql: DDL_V7 },
+  { version: 8, sql: DDL_V8 }
 ];
 function applyMigrations(db, fromVersion) {
   if (fromVersion === SCHEMA_VERSION2) return;
@@ -5398,7 +5427,7 @@ function betKeyOfLabel(label2) {
 }
 
 // src/core/journal/append.ts
-var COLUMNS = "events(session_id, worktree, agent, kind, tool, key, path, ok, exit_code, bytes, body, turn, sandbox_bytes, returned_bytes, created_at, accessed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+var COLUMNS = "events(session_id, worktree, agent, kind, tool, key, path, ok, exit_code, bytes, body, turn, sandbox_bytes, returned_bytes, created_at, accessed_at, subagent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 var INSERT_SQL = "INSERT INTO " + COLUMNS;
 var INSERT_COST_SQL = "INSERT OR IGNORE INTO " + COLUMNS;
 var COST_SEQ_SQL = "SELECT seq FROM events WHERE kind = 'cost' AND session_id = ? AND turn = ?";
@@ -5422,7 +5451,8 @@ function appendEvent(db, row5, at2) {
       row5.sandbox_bytes,
       row5.returned_bytes,
       now,
-      now
+      now,
+      row5.subagent ?? null
     );
     if (res.changes === 1) return Number(res.lastInsertRowid);
     const kept = h.raw.prepare(COST_SEQ_SQL).get(row5.session_id, row5.turn);
@@ -9811,36 +9841,42 @@ async function postToolUse(ev, row5, project, env, settle) {
   if (result.persistedPath !== void 0) result.bytes = Buffer.byteLength(text);
   if (tool.canonicalName === DECISION_TOOL) askDetached(ev, project, tool, text);
   const kind = journalKind(tool, row5, result.isError);
-  const journal = (returned) => {
-    if (kind === null) return;
-    const key = kind === "cmd" ? canonicalKey(tool.canonicalName, str2(tool.input.command)) : kind === "toolerr" ? tool.canonicalName + ":" + stableJson(tool.input) : null;
+  const journal = (returned, replaced) => {
+    const k = kind ?? (replaced ? "index" : null);
+    if (k === null) return;
+    const path8 = pathOf(tool.input);
+    const key = k === "cmd" ? canonicalKey(tool.canonicalName, str2(tool.input.command)) : k === "toolerr" ? tool.canonicalName + ":" + stableJson(tool.input) : k === "index" ? path8 ?? tool.canonicalName : null;
     appendDetached(project, ev.sessionId, {
       // step 4; body is the whole text (D-M3-H2-6)
       session_id: ev.sessionId,
       worktree: project.worktree,
       agent: ev.agent,
-      kind,
+      kind: k,
       tool: tool.canonicalName,
       key,
-      path: pathOf(tool.input),
+      path: path8,
       ok: result.isError ? 0 : 1,
       exit_code: exitCodeOf(text),
       bytes: result.bytes,
-      body: text,
+      body: k === "index" ? "" : text,
       turn: ev.turn ?? 0,
       sandbox_bytes: result.bytes,
-      returned_bytes: returned
+      returned_bytes: returned,
+      subagent: isSubagentCall(ev) ? ev.agentType || SUBAGENT_NO_TYPE : null
     });
   };
   let decision;
   try {
     decision = await postReplace(ev, row5, project, env, tool, result, text, whole2.file);
   } catch (err) {
-    journal(result.bytes);
+    journal(result.bytes, false);
     throw err;
   }
   const decided = decision;
-  settle.run = (encoded) => journal(encoded && decided.kind === "replace" ? Buffer.byteLength(decided.output) : result.bytes);
+  settle.run = (encoded) => {
+    const replaced = encoded && decided.kind === "replace";
+    journal(replaced ? Buffer.byteLength(decided.output) : result.bytes, replaced);
+  };
   return decision;
 }
 function ownRead(ev, tool, env) {
@@ -26099,7 +26135,7 @@ function orphanFiles(dbPath) {
   }
   return files.length > 0 && !existsSync12(dbPath) ? files : [];
 }
-async function checkDb(project) {
+async function checkDb(project, self) {
   const clean = { schemaStale: false, integrityFailed: false, orphan: [] };
   const orphan = orphanFiles(project.dbPath);
   if (orphan.length > 0) return { row: fail4(D8_ORPHAN_DETAIL(orphan), D8_ORPHAN_FIX), schemaStale: false, integrityFailed: false, orphan };
@@ -26119,6 +26155,7 @@ async function checkDb(project) {
     const schemaStale = got !== null && got !== SCHEMA_VERSION;
     const integrityFailed = failsOnCorrupt(() => !integrityOk(db));
     if (integrityFailed) return { row: fail4(D8_INTEGRITY_DETAIL, D8_INTEGRITY_FIX), schemaStale, integrityFailed, orphan: [] };
+    if (schemaStale && got !== null && got > SCHEMA_VERSION) return { row: fail4(D8_NEWER_SCHEMA_DETAIL(got, SCHEMA_VERSION, self), D8_NEWER_SCHEMA_FIX(self)), schemaStale, integrityFailed, orphan: [] };
     if (schemaStale && got !== null) return { row: fail4(D8_STALE_SCHEMA_DETAIL(got, SCHEMA_VERSION), DOCTOR_FIX_UPGRADE), schemaStale, integrityFailed, orphan: [] };
     return { row: pass3("D8", DOCTOR_PASS_DETAIL), ...clean };
   } catch (err) {
@@ -29001,7 +29038,7 @@ async function runDoctorChecks(ctx, adapter, host0) {
     D6: () => checkMcp(ctx, adapter),
     D7: () => checkProject({ project, adapter, piCwd: host.piCwd }),
     D8: async () => {
-      const r = await checkDb(project);
+      const r = await checkDb(project, { bundleDir: host.bundleDir, version: bundleVersion(host.bundleDir), sha: BUNDLE_SHA });
       integrityFailed = r.integrityFailed;
       orphan = r.orphan;
       return r.row;
@@ -29797,6 +29834,9 @@ function replaceCodePoint(codePoint) {
 function replaceCodePointXML(codePoint) {
   return isInvalidCodePoint(codePoint) ? 65533 : codePoint;
 }
+function codePointToString(codePoint) {
+  return codePoint - 1 >>> 0 < 127 || codePoint - 160 >>> 0 < 55136 ? String.fromCharCode(codePoint) : String.fromCodePoint(replaceCodePoint(codePoint));
+}
 
 // node_modules/entities/dist/internal/decode-shared.js
 var BASE91_INVERSE = /* @__PURE__ */ (() => {
@@ -29957,6 +29997,14 @@ var CharCodes;
   CharCodes3[CharCodes3["LOWER_X"] = 120] = "LOWER_X";
 })(CharCodes || (CharCodes = {}));
 var TO_LOWER_BIT = 32;
+var CONSUMED_SHIFT = 21;
+var CODE_POINT_MASK = 2097151;
+var CONSUMED_OVERFLOW = 2047;
+var longNumericConsumed = 0;
+function unpackConsumed(packed) {
+  const consumed = packed >>> CONSUMED_SHIFT;
+  return consumed === CONSUMED_OVERFLOW ? longNumericConsumed : consumed;
+}
 function isNumber2(code) {
   return code - CharCodes.ZERO >>> 0 <= 9;
 }
@@ -30392,6 +30440,203 @@ function determineBranch(decodeTree, current, nodeIndex, char) {
       return -1;
   }
   return -1;
+}
+function readTrieValue(decodeTree, nodeIndex, valueLength) {
+  if (valueLength === 1) {
+    return String.fromCharCode(decodeTree[nodeIndex] & BinTrieFlags.VALUE_MASK);
+  }
+  if (valueLength === 2) {
+    return String.fromCharCode(decodeTree[nodeIndex + 1]);
+  }
+  return String.fromCharCode(decodeTree[nodeIndex + 1], decodeTree[nodeIndex + 2]);
+}
+function parseNumericEntity(input, numberStart, inputLength) {
+  let offset = numberStart + 1;
+  let cp = 0;
+  let digitStart = offset;
+  if (offset < inputLength && (input.charCodeAt(offset) | TO_LOWER_BIT) === CharCodes.LOWER_X) {
+    offset += 1;
+    digitStart = offset;
+    while (offset < inputLength) {
+      const char = input.charCodeAt(offset);
+      if (isNumber2(char)) {
+        cp = cp * 16 + (char - CharCodes.ZERO);
+      } else if (isHexadecimalCharacter(char)) {
+        cp = cp * 16 + ((char | TO_LOWER_BIT) - CharCodes.LOWER_A + 10);
+      } else {
+        break;
+      }
+      offset += 1;
+    }
+  } else {
+    while (offset < inputLength) {
+      const digit2 = input.charCodeAt(offset) - CharCodes.ZERO;
+      if (digit2 >>> 0 > 9)
+        break;
+      cp = cp * 10 + digit2;
+      offset += 1;
+    }
+  }
+  if (offset === digitStart)
+    return 0;
+  if (offset < inputLength && input.charCodeAt(offset) === CharCodes.SEMI) {
+    offset += 1;
+  }
+  if (cp > 1114111)
+    cp = 1114112;
+  let consumed = offset - numberStart;
+  if (consumed >= CONSUMED_OVERFLOW) {
+    longNumericConsumed = consumed;
+    consumed = CONSUMED_OVERFLOW;
+  }
+  return consumed << CONSUMED_SHIFT | cp;
+}
+function decodeWithTrie(input, isStrict, isAttribute) {
+  const decodeTree = htmlDecodeTree;
+  let offset = input.indexOf("&");
+  if (offset < 0)
+    return input;
+  const inputLength = input.length;
+  let chunkStart = 0;
+  let result = "";
+  const root = decodeTree[0];
+  const rootJumpOffset = root & BinTrieFlags.JUMP_TABLE;
+  const rootBranchCount = (root & BinTrieFlags.BRANCH_LENGTH) >> 7;
+  do {
+    const entityStart = offset + 1;
+    const firstChar = input.charCodeAt(entityStart);
+    let consumed;
+    let value;
+    if (firstChar === CharCodes.NUM) {
+      const packed = parseNumericEntity(input, entityStart, inputLength);
+      consumed = unpackConsumed(packed);
+      if (isStrict && consumed > 0 && input.charCodeAt(entityStart + consumed - 1) !== CharCodes.SEMI) {
+        consumed = 0;
+      }
+      value = consumed === 0 ? "" : codePointToString(packed & CODE_POINT_MASK);
+    } else if (isAlpha2(firstChar)) {
+      consumed = 0;
+      value = "";
+      const rootSlotIndex = firstChar - rootJumpOffset;
+      let nodeIndex;
+      if (rootSlotIndex >>> 0 < rootBranchCount) {
+        const stored = decodeTree[1 + rootSlotIndex];
+        nodeIndex = stored === 0 ? -1 : rootBranchCount + stored & 65535;
+      } else {
+        nodeIndex = -1;
+      }
+      let bestNodeIndex = 0;
+      let bestValueLength = 0;
+      let current = nodeIndex < 0 ? 0 : decodeTree[nodeIndex];
+      let index = entityStart + 1;
+      trie: while (index < inputLength) {
+        while (
+          // Value-less, non-run node with a nonzero jump offset.
+          (current & (BinTrieFlags.VALUE_LENGTH | BinTrieFlags.FLAG13)) === 0 && (current & BinTrieFlags.JUMP_TABLE) !== 0
+        ) {
+          const jumpOffset = current & BinTrieFlags.JUMP_TABLE;
+          const branchCount = (current & BinTrieFlags.BRANCH_LENGTH) >> 7;
+          if (branchCount === 0) {
+            if (input.charCodeAt(index) !== jumpOffset)
+              break trie;
+            nodeIndex += 1;
+          } else {
+            const slot = input.charCodeAt(index) - jumpOffset;
+            if (slot >>> 0 >= branchCount)
+              break trie;
+            const stored = decodeTree[nodeIndex + 1 + slot];
+            if (stored === 0)
+              break trie;
+            nodeIndex = nodeIndex + branchCount + stored & 65535;
+          }
+          current = decodeTree[nodeIndex];
+          index += 1;
+          if (index >= inputLength)
+            break trie;
+        }
+        if ((current & (BinTrieFlags.VALUE_LENGTH | BinTrieFlags.FLAG13)) === BinTrieFlags.FLAG13) {
+          const runLength = (current & BinTrieFlags.BRANCH_LENGTH) >> 7;
+          if (input.charCodeAt(index) !== (current & BinTrieFlags.JUMP_TABLE)) {
+            break;
+          }
+          index += 1;
+          const remaining = runLength - 1;
+          let wordIndex = nodeIndex + 1;
+          let charIndexInPacked = 0;
+          for (; charIndexInPacked + 1 < remaining; charIndexInPacked += 2) {
+            const packed = decodeTree[wordIndex];
+            if (input.charCodeAt(index) !== (packed & 255))
+              break trie;
+            index += 1;
+            if (input.charCodeAt(index) !== (packed >> 8 & 255))
+              break trie;
+            index += 1;
+            wordIndex += 1;
+          }
+          if (charIndexInPacked < remaining) {
+            if (input.charCodeAt(index) !== (decodeTree[wordIndex] & 255))
+              break;
+            index += 1;
+          }
+          nodeIndex += 1 + (runLength >> 1);
+          current = decodeTree[nodeIndex];
+          continue;
+        }
+        const valueLength = current >>> 14;
+        const char = input.charCodeAt(index);
+        if (valueLength !== 0) {
+          if (char === CharCodes.SEMI) {
+            consumed = index - entityStart + 1;
+            value = valueLength === 1 ? String.fromCharCode(current & BinTrieFlags.VALUE_MASK) : readTrieValue(decodeTree, nodeIndex, valueLength);
+            break;
+          }
+          if (!isStrict && (current & BinTrieFlags.FLAG13) === 0) {
+            consumed = index - entityStart;
+            bestNodeIndex = nodeIndex;
+            bestValueLength = valueLength;
+          }
+          if (valueLength === 1)
+            break;
+        }
+        const next = determineBranch(decodeTree, current, nodeIndex + (valueLength || 1), char);
+        if (next < 0)
+          break;
+        nodeIndex = next;
+        current = decodeTree[nodeIndex];
+        index += 1;
+      }
+      if (value === "") {
+        const finalVL = current >>> 14;
+        if (finalVL !== 0 && !isStrict && (current & BinTrieFlags.FLAG13) === 0) {
+          consumed = index - entityStart;
+          bestNodeIndex = nodeIndex;
+          bestValueLength = finalVL;
+        }
+        if (consumed > 0) {
+          value = readTrieValue(decodeTree, bestNodeIndex, bestValueLength);
+        }
+      }
+    } else {
+      consumed = 0;
+      value = "";
+    }
+    if (consumed === 0 || isAttribute && firstChar !== CharCodes.NUM && input.charCodeAt(entityStart + consumed - 1) !== CharCodes.SEMI && entityStart + consumed < inputLength && isEntityInAttributeInvalidEnd(input.charCodeAt(entityStart + consumed))) {
+      offset = entityStart;
+    } else {
+      if (chunkStart < offset) {
+        result += input.slice(chunkStart, offset);
+      }
+      result += value;
+      offset = chunkStart = entityStart + consumed;
+    }
+    if (input.charCodeAt(offset) !== CharCodes.AMP) {
+      offset = input.indexOf("&", offset);
+    }
+  } while (offset >= 0);
+  return result + input.slice(chunkStart);
+}
+function decodeHTMLAttribute(htmlAttribute) {
+  return decodeWithTrie(htmlAttribute, false, true);
 }
 
 // node_modules/htmlparser2/dist/Tokenizer.js
@@ -32646,32 +32891,133 @@ var elementNames = new Map("altGlyph altGlyphDef altGlyphItem animateColor anima
 var attributeNames = new Map("definitionURL attributeName attributeType baseFrequency baseProfile calcMode clipPathUnits diffuseConstant edgeMode filterUnits glyphRef gradientTransform gradientUnits kernelMatrix kernelUnitLength keyPoints keySplines keyTimes lengthAdjust limitingConeAngle markerHeight markerUnits markerWidth maskContentUnits maskUnits numOctaves pathLength patternContentUnits patternTransform patternUnits pointsAtX pointsAtY pointsAtZ preserveAlpha preserveAspectRatio primitiveUnits refX refY repeatCount repeatDur requiredExtensions requiredFeatures specularConstant specularExponent spreadMethod startOffset stdDeviation stitchTiles surfaceScale systemLanguage tableValues targetX targetY textLength viewBox viewTarget xChannelSelector yChannelSelector zoomAndPan".split(" ").map((name) => [name.toLowerCase(), name]));
 
 // node_modules/dom-serializer/dist/index.js
-var unencodedElements = new Set("style script xmp iframe noembed noframes plaintext noscript".split(" "));
+var unencodedElements = new Set("style script xmp iframe noembed noframes plaintext".split(" "));
 var voidElements2 = new Set("area base basefont br col command embed frame hr img input isindex keygen link meta param source track wbr".split(" "));
 var foreignElements = /* @__PURE__ */ new Set(["svg", "math"]);
 var foreignModeIntegrationPoints = new Set("mi mo mn ms mtext annotation-xml foreignObject desc title".split(" "));
+var mathIntegrationPoints = /* @__PURE__ */ new Set(["mi", "mo", "mn", "ms", "mtext"]);
+var reHtmlEncoding = /^(?:text\/html|application\/xhtml\+xml)$/i;
 function render2(node, options = {}) {
-  const nodes = "length" in node ? node : [node];
-  const xmlMode = options.xmlMode ?? false;
-  let output = "";
-  for (let index = 0; index < nodes.length; index++) {
-    output += renderNode(nodes[index], options, xmlMode);
+  let nodes = "length" in node ? node : [node];
+  const first = nodes.length === 1 ? nodes[0] : void 0;
+  if (first?.type === Root) {
+    nodes = first.children;
   }
-  return output;
+  if (nodes.length === 0)
+    return "";
+  const xmlMode = options.xmlMode ?? false;
+  return renderChildren(nodes, options, xmlMode);
 }
 var dist_default = render2;
-function renderChildren(children, options, xmlMode) {
+function renderChildren(nodes, options, mode) {
   let output = "";
-  for (let index = 0; index < children.length; index++) {
-    output += renderNode(children[index], options, xmlMode);
+  let index = 0;
+  let close = "";
+  let stack2;
+  let htmlAnnotations;
+  while (true) {
+    siblings: while (index < nodes.length) {
+      const node = nodes[index++];
+      switch (node.type) {
+        case Tag:
+        case Script:
+        case Style: {
+          const element2 = node;
+          let xmlMode = mode;
+          if (typeof xmlMode === "string") {
+            if (xmlMode === "foreign") {
+              element2.name = elementNames.get(element2.name) ?? element2.name;
+            }
+            const parent = element2.parent;
+            if (parent) {
+              if (options.xmlMode === "foreign") {
+                if (foreignModeIntegrationPoints.has(parent.name)) {
+                  xmlMode = false;
+                }
+              } else if (xmlMode === "foreign") {
+                switch (parent.name) {
+                  case "foreignObject":
+                  case "desc":
+                  case "title": {
+                    xmlMode = false;
+                  }
+                }
+              } else if (mathIntegrationPoints.has(parent.name) && // `mglyph` and `malignmark` stay MathML there
+              element2.name !== "mglyph" && element2.name !== "malignmark") {
+                xmlMode = false;
+              } else if (parent.name === "annotation-xml") {
+                if (element2.name === "svg") {
+                  xmlMode = "foreign";
+                } else {
+                  let isHtml = htmlAnnotations?.get(parent);
+                  if (isHtml === void 0) {
+                    isHtml = hasHtmlEncoding(parent.attribs, options);
+                    if (parent.children.length > 1) {
+                      htmlAnnotations ??= /* @__PURE__ */ new Map();
+                      htmlAnnotations.set(parent, isHtml);
+                    }
+                  }
+                  if (isHtml)
+                    xmlMode = false;
+                }
+              }
+            }
+          }
+          if (!xmlMode && foreignElements.has(element2.name)) {
+            xmlMode = element2.name === "math" && options.xmlMode !== "foreign" ? "math" : "foreign";
+          }
+          const { name, children } = element2;
+          const isVoid = !xmlMode && voidElements2.has(name);
+          let tag2 = `<${name}${formatAttributes(element2.attribs, options, xmlMode)}`;
+          if (children.length === 0 && (xmlMode ? options.selfClosingTags !== false || // `</br>` would be parsed as another `<br>`, also in foreign content
+          xmlMode !== true && name === "br" : options.selfClosingTags && isVoid)) {
+            tag2 += xmlMode ? "/>" : " />";
+          } else {
+            tag2 += ">";
+            if (children.length === 1 && children[0].type === Text) {
+              tag2 += renderText(children[0], options, xmlMode);
+              if (!isVoid)
+                tag2 += `</${name}>`;
+            } else if (children.length > 0) {
+              const end = isVoid ? "" : `</${name}>`;
+              if (index < nodes.length) {
+                stack2 = { nodes, index, mode, close, parent: stack2 };
+                close = end;
+              } else {
+                close = end + close;
+              }
+              nodes = children;
+              index = 0;
+              mode = xmlMode;
+            } else if (!isVoid) {
+              tag2 += `</${name}>`;
+            }
+          }
+          output += tag2;
+          continue siblings;
+        }
+        case Root: {
+          if (index < nodes.length) {
+            stack2 = { nodes, index, mode, close, parent: stack2 };
+            close = "";
+          }
+          nodes = node.children;
+          index = 0;
+          continue siblings;
+        }
+        default: {
+          output += renderNode(node, options, mode);
+        }
+      }
+    }
+    output += close;
+    if (!stack2)
+      return output;
+    ({ nodes, index, mode, close, parent: stack2 } = stack2);
   }
-  return output;
 }
 function renderNode(node, options, xmlMode) {
   switch (node.type) {
-    case Root: {
-      return renderChildren(node.children, options, xmlMode);
-    }
     case Directive: {
       return `<${node.data}>`;
     }
@@ -32681,63 +33027,47 @@ function renderNode(node, options, xmlMode) {
     case CDATA: {
       return `<![CDATA[${node.children[0].data}]]>`;
     }
-    case Script:
-    case Style:
-    case Tag: {
-      return renderTag(node, options, xmlMode);
-    }
     case Text: {
-      const element2 = node;
-      const data = element2.data || "";
-      if ((options.encodeEntities ?? options.decodeEntities) !== false && !(!xmlMode && element2.parent && unencodedElements.has(element2.parent.name))) {
-        return xmlMode || options.encodeEntities !== "utf8" ? encodeXML(data) : escapeText(data);
-      }
-      return data;
+      return renderText(node, options, xmlMode);
     }
   }
 }
-function renderTag(element2, options, xmlMode) {
-  if (xmlMode === "foreign") {
-    element2.name = elementNames.get(element2.name) ?? element2.name;
-    if (element2.parent && foreignModeIntegrationPoints.has(element2.parent.name)) {
-      xmlMode = false;
-    }
+function renderText(element2, options, xmlMode) {
+  const data = element2.data || "";
+  if ((options.encodeEntities ?? options.decodeEntities) !== false && !(!xmlMode && element2.parent && unencodedElements.has(element2.parent.name))) {
+    return (xmlMode || options.encodeEntities !== "utf8" ? encodeXML : escapeText)(data);
   }
-  if (!xmlMode && foreignElements.has(element2.name)) {
-    xmlMode = "foreign";
-  }
-  const { name, children } = element2;
-  const isVoid = !xmlMode && voidElements2.has(name);
-  let tag2 = `<${name}${formatAttributes(element2.attribs, options, xmlMode)}`;
-  if (children.length === 0 && (xmlMode ? options.selfClosingTags !== false : options.selfClosingTags && isVoid)) {
-    tag2 += xmlMode ? "/>" : " />";
-  } else {
-    tag2 += ">";
-    if (children.length > 0) {
-      tag2 += renderChildren(children, options, xmlMode);
-    }
-    if (!isVoid) {
-      tag2 += `</${name}>`;
-    }
-  }
-  return tag2;
+  return data;
 }
 function replaceQuotes(value) {
   return value.replaceAll('"', "&quot;");
+}
+function hasHtmlEncoding(attributes, options) {
+  for (const key in attributes) {
+    if (!Object.hasOwn(attributes, key) || key.toLowerCase() !== "encoding") {
+      continue;
+    }
+    let value = String(attributes[key]);
+    if ((options.encodeEntities ?? options.decodeEntities) === false) {
+      value = decodeHTMLAttribute(value);
+    }
+    return value === "text/html" || value === "application/xhtml+xml" || reHtmlEncoding.test(value);
+  }
+  return false;
 }
 function formatAttributes(attributes, options, xmlMode) {
   if (!attributes)
     return "";
   const encode11 = (options.encodeEntities ?? options.decodeEntities) === false ? replaceQuotes : xmlMode || options.encodeEntities !== "utf8" ? encodeXML : escapeAttribute;
-  const isForeign = xmlMode === "foreign";
-  const showEmpty = !!(options.emptyAttrs ?? xmlMode);
+  const isForeign = typeof xmlMode === "string";
+  const isShowEmpty = !!(options.emptyAttrs ?? xmlMode);
   let result = "";
   for (const key in attributes) {
     if (!Object.hasOwn(attributes, key))
       continue;
     const value = attributes[key];
     const k = isForeign ? attributeNames.get(key) ?? key : key;
-    result += !showEmpty && (value == null || value === "") ? ` ${k}` : ` ${k}="${encode11(value == null ? "" : String(value))}"`;
+    result += !isShowEmpty && (value == null || value === "") ? ` ${k}` : ` ${k}="${encode11(value == null ? "" : String(value))}"`;
   }
   return result;
 }
@@ -33794,7 +34124,7 @@ var ctxStatsSchema = external_exports.object({}, {
   error: (issue2) => issue2.code === "unrecognized_keys" ? STATS_UNKNOWN_FIELD_LINE : void 0
 }).strict();
 var CALLS = "tool IS NOT NULL AND kind <> 'cost' AND tool <> 'ctx_stats'";
-var GROUPS = `SELECT session_id, agent, COUNT(*) AS calls, COALESCE(SUM(sandbox_bytes), 0) AS produced, COALESCE(SUM(returned_bytes), 0) AS returned FROM events WHERE ${CALLS} GROUP BY session_id, agent ORDER BY agent, session_id`;
+var GROUPS = `SELECT session_id, agent, subagent, COUNT(*) AS calls, COALESCE(SUM(sandbox_bytes), 0) AS produced, COALESCE(SUM(returned_bytes), 0) AS returned FROM events WHERE ${CALLS} GROUP BY session_id, agent, subagent ORDER BY agent, session_id, subagent`;
 var TOOLS = `SELECT tool, COUNT(*) AS calls, COALESCE(SUM(sandbox_bytes), 0) AS produced, COALESCE(SUM(returned_bytes), 0) AS returned FROM events WHERE ${CALLS} GROUP BY tool`;
 var KINDS = "SELECT kind, COALESCE(SUM(session_id = ?), 0) AS s, COUNT(*) AS p FROM events WHERE kind <> 'cost' AND (tool IS NULL OR tool <> 'ctx_stats') GROUP BY kind";
 var META = `SELECT COUNT(DISTINCT session_id) AS sessions, COUNT(DISTINCT agent) AS agents, COUNT(DISTINCT created_at / ${MS_PER_DAY}) AS days FROM events WHERE ${CALLS}`;
@@ -33844,7 +34174,12 @@ function totals(r) {
   return { calls: Number(r.calls), produced, returned, saved: Math.max(0, produced - returned) };
 }
 function readFacts(raw, sessionId) {
-  const groups = raw.prepare(GROUPS).all().map((r) => ({ session: String(r.session_id), agent: String(r.agent), ...totals(r) }));
+  const groups = raw.prepare(GROUPS).all().map((r) => ({
+    session: String(r.session_id),
+    agent: String(r.agent),
+    subagent: r.subagent === null ? null : String(r.subagent),
+    ...totals(r)
+  }));
   const tools = raw.prepare(TOOLS).all().map((r) => ({ name: String(r.tool), ...totals(r) }));
   const kinds = /* @__PURE__ */ new Map();
   for (const r of raw.prepare(KINDS).all(sessionId)) kinds.set(String(r.kind), { session: Number(r.s), project: Number(r.p) });
@@ -33870,6 +34205,11 @@ function readFacts(raw, sessionId) {
     redirected: Number(runs.n),
     week: readWeek(raw, last2)
   };
+}
+function subagentsOf(groups, agent) {
+  const subs = /* @__PURE__ */ new Map();
+  for (const g of groups) if (g.agent === agent && g.subagent !== null) subs.set(g.subagent, [...subs.get(g.subagent) ?? [], g]);
+  return [...subs].map(([name, gs]) => ({ name, ...sum(gs) })).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 }
 function sum(groups) {
   return groups.reduce((t, g) => ({
@@ -34073,7 +34413,10 @@ function report(f, sessionId, agent) {
   const agents = /* @__PURE__ */ new Map();
   for (const g of f.groups) agents.set(g.agent, sum([agents.get(g.agent) ?? EMPTY6, g]));
   if (!agents.has(agent)) agents.set(agent, EMPTY6);
-  lines.push("By agent (this project)", ...table2("Agent", [...agents].map(([name, t]) => ({ name, ...t })).sort(bySaved)), "");
+  const hostRows = [...agents].map(([name, t]) => ({ name, ...t })).sort(bySaved);
+  const [agentHead, ...agentLines] = table2("Agent", hostRows);
+  const subLines = hostRows.map((h) => table2("", subagentsOf(f.groups, h.name).map((s) => ({ ...s, name: "  " + s.name }))).slice(1));
+  lines.push("By agent (this project)", agentHead, ...agentLines.flatMap((l, i) => [l, ...subLines[i]]), "");
   const maxKind = Math.max(0, ...[...f.kinds.values()].map((k) => k.project));
   lines.push("Kept in the session journal", "  " + "Journal".padEnd(LABEL_W) + right("Session", STATS_KIND_W) + right("Project", STATS_KIND_W));
   for (const [kind, name] of STATS_KIND_LABELS) {
@@ -34117,7 +34460,11 @@ async function handler7(_input, ctx) {
     tableRow("session", session),
     tableRow("project", project),
     tableRow("all-time", allTime),
-    ...agentIds.map((a) => tableRow("agent " + a, sum(groups.filter((g) => g.agent === a))))
+    ...agentIds.flatMap((a) => [
+      tableRow("agent " + a, sum(groups.filter((g) => g.agent === a))),
+      ...subagentsOf(groups, a).map((s) => tableRow("agent " + a + "/" + s.name, s))
+      // D-1437-STATS-ROW-1
+    ])
   ].join("\n");
   const summary = STATS_SUMMARY(reductionPct(allTime), reductionPct(session));
   const text = summary + "\n\n```text\n" + report(facts, ctx.sessionId, ctx.project.agent) + "\n```\n\n" + mdTable;
@@ -34587,20 +34934,73 @@ function callExample(tool) {
   const b = tool.description.indexOf("`", a + 1);
   return a < 0 || b < 0 ? tool.name + "({})" : tool.description.slice(a + 1, b);
 }
-function invalidCallLine(tool, issues) {
+var EXAMPLE_ARGS = /* @__PURE__ */ new Map();
+function exampleArgs(tool) {
+  const cached2 = EXAMPLE_ARGS.get(tool.name);
+  if (cached2 !== void 0) return cached2;
+  const call = callExample(tool);
+  const src = call.slice(tool.name.length + 1, -1);
+  let json2 = "";
+  let inString = false;
+  let keyStart = -1;
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (inString) {
+      json2 += c;
+      if (c === "\\") json2 += src[++i] ?? "";
+      else if (c === '"') inString = false;
+    } else if (keyStart >= 0) {
+      if (c === ":") {
+        json2 += '"' + src.slice(keyStart, i) + '":';
+        keyStart = -1;
+      }
+    } else {
+      json2 += c;
+      if (c === '"') inString = true;
+      else if ((c === "{" || c === ",") && src[i + 1] !== void 0 && src[i + 1] !== '"' && src[i + 1] !== "}" && src[i + 1] !== "{" && src[i + 1] !== "[") keyStart = i + 1;
+    }
+  }
+  let args = {};
+  try {
+    const v = JSON.parse(json2 === "" ? "{}" : json2);
+    if (v !== null && typeof v === "object" && !Array.isArray(v)) args = v;
+  } catch {
+  }
+  EXAMPLE_ARGS.set(tool.name, args);
+  return args;
+}
+var CORRECTED_CALL_CAP = 300;
+function correctedCall(tool, input) {
+  const example = callExample(tool);
+  if (input === null || typeof input !== "object" || Array.isArray(input)) return example;
+  let args = { ...exampleArgs(tool) };
+  if (!tool.schema.safeParse(args).success) return example;
+  for (const [key, value] of Object.entries(input)) {
+    const next = { ...args, [key]: value };
+    if (tool.schema.safeParse(next).success) args = next;
+  }
+  const call = tool.name + "({" + Object.entries(args).map(([k, v]) => k + ":" + JSON.stringify(v)).join(",") + "})";
+  return call.length <= CORRECTED_CALL_CAP ? call : example;
+}
+function invalidCallLine(tool, issues, input) {
+  const given = input !== null && typeof input === "object" && !Array.isArray(input) ? input : void 0;
   const parts = [];
+  let onlyMissing = given !== void 0 && issues.length > 0;
+  for (const issue2 of issues) {
+    if (issue2.path.length !== 1 || issue2.path[0] in (given ?? {})) onlyMissing = false;
+  }
   for (const issue2 of issues.slice(0, 3)) {
     const where = issue2.path.length === 0 ? "" : issue2.path.map(String).join(".") + ": ";
-    let one = (where + issue2.message).split("\n").join(" ").trim();
+    let one = (where + (onlyMissing ? "missing" : issue2.message)).split("\n").join(" ").trim();
     while (one.endsWith(".")) one = one.slice(0, -1);
     parts.push(one);
   }
   const detail = parts.length === 0 ? "Invalid arguments" : parts.join("; ");
-  return tool.name + ": " + detail + ". Correct call: " + callExample(tool);
+  return tool.name + ": " + detail + ". Correct call: " + (onlyMissing ? correctedCall(tool, given) : callExample(tool));
 }
 function checkCall(tool, input) {
   const parsed = tool.schema.safeParse(input);
-  return parsed.success ? { ok: true, data: parsed.data } : { ok: false, line: invalidCallLine(tool, parsed.error.issues) };
+  return parsed.success ? { ok: true, data: parsed.data } : { ok: false, line: invalidCallLine(tool, parsed.error.issues, input) };
 }
 
 // src/entries/opencode.ts
