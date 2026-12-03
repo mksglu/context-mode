@@ -1788,6 +1788,23 @@ describe("PRD-v2 section 8: stage 1 (concurrent)", { concurrency: CONC }, () => 
         } finally { rmSync(root, { recursive: true, force: true }); }
       });
 
+      // #1442: ctx_index path= with source stores the file under that label, like content= does (v1 parity:
+      // `source ?? resolvedPath`). A later ctx_search source:<label> finds it; the reply still names the file.
+      test("#1442: ctx_index path= with source stores under the source label; ctx_search source finds it", async () => {
+        const root = realpathSync(mkdtempSync(join(tmpdir(), "cm-plabel-src-")));
+        try {
+          const ctx = ctxFor(root);
+          mkdirSync(join(root, "docs"));
+          writeFileSync(join(root, "docs", "topic.md"), "# Topic\n\nquillzedtoken is the deploy note\n");
+          const ix = await ctxIndex.handler({ path: "docs/topic.md", source: "notes:topic" }, ctx);
+          assert.equal(ix.isError, false, ix.text);
+          assert.ok(ix.text.includes("Label: notes:topic"), ix.text);
+          assert.ok(ix.text.includes("docs/topic.md"), "the reply names the file: " + ix.text);
+          const out = await ctxSearch.handler({ queries: ["quillzedtoken"], source: "notes:topic" }, ctx);
+          assert.ok(out.text.includes("notes:topic #0") && out.text.includes("quillzedtoken is the deploy note"), out.text);
+        } finally { rmSync(root, { recursive: true, force: true }); }
+      });
+
       // The same case with the real Windows separator: it runs on the windows-latest CI job (the path is built by node:path there).
       test("D-PATH-LABEL-1: Windows only: an absolute and a backslash path index under the forward-slash label", { skip: process.platform !== "win32" }, async () => {
         const root = realpathSync(mkdtempSync(join(tmpdir(), "cm-plabel3-")));
