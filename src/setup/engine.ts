@@ -21,6 +21,7 @@ import { nodeTooOld } from "../core/hooks/fallback.ts";
 import { ADAPTERS, getAdapter } from "../adapters/table.ts";
 import type { AgentId, HostConfigFormat, V1Finding } from "../core/contracts/types.ts";
 import { detectV1 } from "../core/ops/detect-v1.ts";
+import { channelOf, compareVersions } from "../core/ops/doctor-env.ts";
 import { isNativeOpencodeEntry, OPENCODE_PACKAGE_DIR_HINT, opencodeDirPlugin, opencodeDirPlugins, opencodePluginDirs, opencodeProjectDir } from "../core/ops/doctor-config.ts";
 import { atomicWriteFile, renameWithRetry, unlinkWithRetry } from "../core/ops/atomic-file.ts";
 import { editHostConfigText, hostConfigValueAt, parseHostConfig } from "../core/ops/host-config.ts";
@@ -589,8 +590,9 @@ function copyFix(c: NonNullable<CheckRow["copy"]>): string {
   return `${c.profile}${c.bin} ${c.marketplace.join(" ")} && ${c.profile}${c.bin} ${c.refresh.join(" ")}`;
 }
 
-/** The recorded copy version that differs from the package, when there is one. */
-function staleCopy(row: CheckRow, pkgDir: string): { old: string; pkg: string } | undefined | Check {
+/** The recorded copy version that differs from the package, when there is one. #1434: `ahead` when every differing
+ *  copy is newer than the package (compareVersions): then the package is the old side and npm's own update fixes it. */
+function staleCopy(row: CheckRow, pkgDir: string): { old: string; pkg: string; ahead: boolean } | undefined | Check {
   const c = row.copy;
   const pkg = packageVersion(pkgDir);
   const text = c ? readOr(c.file) : undefined;
@@ -603,8 +605,15 @@ function staleCopy(row: CheckRow, pkgDir: string): { old: string; pkg: string } 
   if (!Array.isArray(entries)) return undefined;
   const versions = entries.filter(isObj).map((e) => e.version).filter((v): v is string => typeof v === "string");
   if (!versions.length) return undefined;
-  const old = versions.find((v) => v !== pkg);
-  return old === undefined ? { name: "copy", ok: true } : { old, pkg };
+  const differ = versions.filter((v) => v !== pkg);
+  if (!differ.length) return { name: "copy", ok: true };
+  const behind = differ.find((v) => compareVersions(v, pkg) !== 1);
+  return behind === undefined ? { old: differ[0], pkg, ahead: true } : { old: behind, pkg, ahead: false };
+}
+
+/** #1434: the host runs a newer copy than the installed package. The plugin works; npm's update brings the package level. */
+function aheadWarn(c: NonNullable<CheckRow["copy"]>, r: { old: string; pkg: string }): Check {
+  return { name: "copy", ok: true, warn: true, detail: `${c.host} runs context-mode ${r.old}, the installed package is ${r.pkg}; update the package: npm install -g context-mode@${channelOf(r.old)}` };
 }
 
 /** D-US-1: a host that runs a copy of the package must run the installed version. No record, no check: list covers it. */
@@ -612,6 +621,7 @@ function copyCheck(row: CheckRow, pkgDir: string): Check | undefined {
   const r = staleCopy(row, pkgDir);
   if (r === undefined || "name" in r) return r;
   const c = row.copy as NonNullable<CheckRow["copy"]>;
+  if (r.ahead) return aheadWarn(c, r);
   return { name: "copy", ok: false, detail: `${c.host} runs context-mode ${r.old}, the installed package is ${r.pkg}; run ${copyFix(c)}` };
 }
 
@@ -620,6 +630,7 @@ function copyWarn(row: CheckRow, pkgDir: string, refreshNotes: string[]): Check 
   const r = staleCopy(row, pkgDir);
   if (r === undefined || "name" in r) return undefined;
   const c = row.copy as NonNullable<CheckRow["copy"]>;
+  if (r.ahead) return aheadWarn(c, r);
   const why = refreshNotes.length ? ` (${refreshNotes.join("; ")})` : "";
   return { name: "copy", ok: true, warn: true, detail: `${c.host} still runs context-mode ${r.old}, the installed package is ${r.pkg}${why}; run ${copyFix(c)}` };
 }
