@@ -20,7 +20,7 @@
 |---|---|
 | Replace | PostToolUse returns a short stub instead of the tool output. The whole output is stored and indexed first (NO-LOSSY-CUT.md). |
 | Stub | What the model gets: a 96 B selection (REPLACE_RETURN_BYTES) of 48 B chunks (REPLACE_CHUNK_BYTES) plus the handle line. |
-| Handle line | `ctx_search({queries:[...], source:"sN"}) searches the whole output (N B).` (REPLACE_HANDLE_LINE). |
+| Handle line | `ctx_search({queries:[...], source:"sN"}) (N B); queries:[""] is in order.` (REPLACE_HANDLE_LINE): the ranked call, then the ordered read (D-1439-ORDERED-HANDLE-1). |
 | Trigger | The output size over which a replace happens: 4096 B (REPLACE_TRIGGER_BYTES_DEFAULT). Today the env var `CTX_REPLACE_TRIGGER_BYTES` can move it. |
 | Bet | The replace decision. It wins when the agent finishes without the hidden bytes. |
 | Lost bet | The agent needs the hidden bytes and calls again to get them. |
@@ -128,7 +128,7 @@ A lost bet costs at most one extra call per tool key per session, and no data is
 | ID | Requirement | Status |
 |---|---|---|
 | FR1 | Every replaced output can be read back in order, byte for byte, in ceil(size / page) calls, page about OUTPUT_CAP. | Done for ctx_search (D-1372-ORDERED-READ-1). |
-| FR2 | The stub names the exact way back that the caller can call: `ctx_search` with the source for the main session; the file path for a full Read (`Read` with offset and limit); the persisted file for a large Bash (D-CC-POINTER-6). | Partly done. Full Read: [proposed]. |
+| FR2 | The stub names the exact way back that the caller can call: `ctx_search` with the source for the main session; the file path for a full Read (`Read` with offset and limit); the persisted file for a large Bash (D-CC-POINTER-6). | Partly done. Main session: done, the handle line names the ranked call and the ordered read (D-1439-ORDERED-HANDLE-1). Full Read: [proposed]. |
 | FR3 | `CTX_REPLACE_TRIGGER_BYTES` is not read. The trigger is the constant 4096. | Lane r90 (on its branch). |
 | FR4 | Doctor shows one INFO line when `CTX_REPLACE_TRIGGER_BYTES` is set in the process env or in a Claude Code settings `env` block: it is no longer read; large outputs are stored and come back with ctx_search; the line can go. | Lane r90. |
 | FR5 | Lost-bet memory: when a replaced source is paged in (ordered read reaches 50% or more of it, or 2 or more follow-ups on it), or when the same file gets a ranged Read after its full Read was replaced, the tool key or file is marked for the session. Later outputs with that key pass whole up to OUTPUT_CAP. | [proposed] |
@@ -439,7 +439,7 @@ Rollback: each step is one commit range on main. Reverting step 3 restores today
 |---|---|---|
 | A user says "output is cut and my agent loops" | `ctx_stats` lost bets per class (after FR6); doctor INFO line for the env var | If one key loops after a lost bet, D3 did not mark it: collect the journal rows (kind, key, bytes) and open a bug. |
 | A user still sets CTX_REPLACE_TRIGGER_BYTES | Doctor D4 INFO line | Remove the line from settings; nothing else is needed. |
-| ctx_search reply is not in order | The query has words that match the source | Ranked by design; the pointer with no matching words reads in order. |
+| ctx_search reply is not in order | The query has words that match the source | Ranked by design; the handle line also names the ordered read, `queries:[""]` on the same source (D-1439-ORDERED-HANDLE-1, #1439). |
 | Saving dropped in a release | Replay corpus per class | Find the class; revert the step that changed it. |
 
 ## 20. Action items

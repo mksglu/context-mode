@@ -49,9 +49,14 @@ export const REPLACE_CHUNK_BYTES = 48; // D-M7-SV-3: was 256; two whole chunks f
 // D-R4-HANDLE-LABEL-1: no label text; the short id is the only name the line carries.
 // D-HL-NAMES-1: the tool name carries the host's toolNamePrefix; the intent is never rewritten.
 // D-HA-GEMINI-HINT-1: `asked` (prompt words the output holds) is a second query; the intent query stays as is.
+// D-1439-ORDERED-HANDLE-1 (#1439, ADR-0027 FR2): the line also names the ordered read (D-1372-ORDERED-READ-1): the same
+// call with queries:[""] gives the output back from byte 0 in order (a responseId at its head, a quote). Only the
+// changed argument is named and "searches the whole output" goes (the call says it), so the line keeps its byte length:
+// the selection and the stub size stay the same, byte for byte.
 export function REPLACE_HANDLE_LINE(intent: string, handle: string, bytes: number, prefix = "", asked = ""): string {
   const queries = asked === "" ? [intent] : [intent, asked];
-  return prefix + "ctx_search({queries:[" + queries.map((q) => JSON.stringify(q)).join(",") + "], source:" + JSON.stringify(handle) + "}) searches the whole output (" + bytes + " B).";
+  const source = JSON.stringify(handle);
+  return prefix + "ctx_search({queries:[" + queries.map((q) => JSON.stringify(q)).join(",") + "], source:" + source + "}) (" + bytes + " B); queries:[\"\"] is in order.";
 }
 // D-CC-POINTER-1 (#1342, ADR-0016 line 16): the handle line of a subagent replace in case B or C. It names no ctx
 // tool (the subagent cannot call one). It states the size and the short id; it names Read with offset and limit
