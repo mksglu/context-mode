@@ -287,6 +287,39 @@ describe("ADR-0007 call shape on every host", () => {
     });
   }
 
+  // #1438: Pi 1.7.0 (pi-agent-core agent-loop.js prepareToolCallArguments -> validateToolArguments) checks the
+  // JSON Schema BEFORE execute, so for a missing required field the model got Pi's own refusal, never our line.
+  // Pi runs tool.prepareArguments(args) first, inside the same try; a throw becomes the tool-result text.
+  // This mirrors that order with ajv on the exact `parameters` Pi receives. Reporter's case: {code} only.
+  async function piHostRefusal(piTool, args) {
+    const { default: Ajv2020 } = await import("ajv/dist/2020.js");
+    try {
+      const prepared = typeof piTool.prepareArguments === "function" ? piTool.prepareArguments(args) : args;
+      const check = new Ajv2020({ strict: false, allErrors: true }).compile(piTool.parameters);
+      if (check(prepared)) return "VALID";
+      return `Validation failed for tool "${piTool.name}":\n` + check.errors.map((e) => `  - ${e.instancePath} ${e.message}`).join("\n");
+    } catch (err) {
+      return err.message;
+    }
+  }
+
+  test("#1438 Pi ctx_execute {code} only: the host refusal is our one line with a corrected call that keeps the caller's code", async () => {
+    const pi = await fakePi();
+    const tool = pi.get("ctx_execute");
+    assert.ok(tool.parameters.required.includes("language"), "language stays required (ADR-0021 surface unchanged)");
+    const text = await piHostRefusal(tool, { code: "echo repro-1438" });
+    assert.ok(oneLine(text), text);
+    assert.ok(text.startsWith("ctx_execute: "), text);
+    assert.match(text, /Correct call: ctx_execute\(\{language:"[a-z]+",code:"echo repro-1438"\}\)$/);
+  });
+
+  test("#1438 checkCall ctx_execute {code} only: the corrected call is a copy of the caller's args plus language", () => {
+    const out = checkCall(TOOLS.find((t) => t.name === "ctx_execute"), { code: "echo repro-1438" });
+    assert.equal(out.ok, false);
+    assert.ok(oneLine(out.line), out.line);
+    assert.ok(out.line.includes('Correct call: ctx_execute({language:"shell",code:"echo repro-1438"})'), out.line);
+  });
+
   // #1354, #1353: Pi with a JSON-schema model fills every optional field with its zero value.
   // The inputs are the reporter's payload from #1354 (source:"", offset:0, after:0).
   test("Pi whole-schema zero payloads: ctx_search offset:0/after:0/source:\"\" and ctx_resume session:\"\" answer", async () => {
