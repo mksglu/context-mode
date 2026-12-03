@@ -151,7 +151,8 @@ function extensionPlugin(bin: string, id: AgentId): NativePlugin {
 }
 
 const NATIVE_PLUGIN: Partial<Record<AgentId, NativePlugin>> = {
-  codex: { bin: "codex", args: ["plugin", "list", "--json"], plugin: PLUGIN_ID, hooksVia: ".codex-plugin", skillsVia: path.join("codex", SKILLS_DIR_NAME), format: "codex-json", hookTrust: true },
+  // D-1427-CODEX-PLUGIN-SCOPE-1: scoped to our marketplace, the list does not wait on every other marketplace (codex 0.156.1+).
+  codex: { bin: "codex", args: ["plugin", "list", "--json", "--marketplace", PLUGIN_MARKETPLACE_NAME], plugin: PLUGIN_ID, hooksVia: ".codex-plugin", skillsVia: path.join("codex", SKILLS_DIR_NAME), format: "codex-json", hookTrust: true },
   qwen: extensionPlugin("qwen", "qwen"),
   gemini: extensionPlugin("gemini", "gemini"),
   // D-R44-ZCODE-NATIVE-1 (host audit zcode-1/2): `zcode plugins install context-mode@context-mode` lists as JSON; ZCode loads

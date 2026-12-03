@@ -1292,7 +1292,7 @@ kill -9 $$`);
     const doc = await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["codex"] });
     const a = doc.agents[0];
     assert.equal(a.status, "FAIL", JSON.stringify(a, null, 2));
-    assert.equal(a.reason, "codex plugin list --json stopped before it finished (SIGKILL); it names context-mode@context-mode, run codex plugin list --json in a terminal");
+    assert.equal(a.reason, "codex plugin list --json --marketplace context-mode stopped before it finished (SIGKILL); it names context-mode@context-mode, run codex plugin list --json --marketplace context-mode in a terminal");
     assert.equal(existsSync(path.join(s.home, ".codex", "config.toml")), false, "doctor writes nothing");
   });
 

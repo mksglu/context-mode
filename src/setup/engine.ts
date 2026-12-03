@@ -979,6 +979,10 @@ function nativeState(row: CheckRow, env: SetupContext["env"], home: string): Nat
     const cmd = [n.bin, ...n.args].join(" ");
     return { ...none, stopped: `${cmd} stopped before it finished (${why}); it names ${n.plugin}, run ${cmd} in a terminal` };
   }
+  // D-1427-CODEX-PLUGIN-SCOPE-1: a list killed at the budget said nothing; the setup-path fallback would hide the timeout.
+  if ((r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
+    return { ...none, stopped: `${[n.bin, ...n.args].join(" ")} did not answer in ${VERIFY_TIMEOUT_MS / 1000} s (${r.signal ?? "timeout"}); run it in a terminal` };
+  }
   if (n.format === "extension") {
     // Gemini 0.65.0 writes the extension list to stderr (D-INST-2).
     const out = `${r.stdout}${r.stderr}`;
