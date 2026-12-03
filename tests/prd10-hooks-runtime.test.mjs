@@ -565,6 +565,33 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
     assert.ok(s.saved > 0, "Saved > 0 for the replaced call: " + reply.text);
   });
 
+  // #1437: every output the hook replaced counts in ctx_stats (PRD §12 one formula, D-STATS-VALUE-1 (2)), also a
+  // clean Read, which has no journal kind of its own (A25 covered the compaction journal, not the saving).
+  test("#1437: a replaced Read journals a row with its bytes, and ctx_stats shows the saving", async () => {
+    const text = bigText(160000);
+    const p = cc({ hook_event_name: "PostToolUse", tool_name: "Read", tool_input: { file_path: "/big.log", description: "needle target" }, tool_use_id: "toolu_r1437", tool_response: text });
+    const out = parsed(await handleHook("claude-code", p, env));
+    const replaced = replacedText(out.updatedToolOutput);
+    const rows = await waitRows("SELECT sandbox_bytes, returned_bytes FROM events WHERE session_id = ? AND tool = 'Read'", [p.session_id], 1);
+    assert.deepEqual(rows.map((r) => ({ ...r })), [{ sandbox_bytes: Buffer.byteLength(text), returned_bytes: Buffer.byteLength(replaced) }]);
+    const s = statsSession((await ctxStats.handler({}, searchCtx(p.session_id))).text, p.session_id);
+    assert.deepEqual(s, { produced: Buffer.byteLength(text), returned: Buffer.byteLength(replaced), saved: Buffer.byteLength(text) - Buffer.byteLength(replaced) });
+  });
+
+  // #1437: "By agent" shows each subagent type under its host; the host row stays the sum of all its calls.
+  test("#1437: a replaced subagent call shows as its own row under the host in ctx_stats By agent", async () => {
+    const text = bigText(160000);
+    const p = cc({ hook_event_name: "PostToolUse", agent_id: "sub-1437", agent_type: "sheller", tool_name: "Bash", tool_input: { command: "cat big.log", description: "needle target" }, tool_use_id: "toolu_s1437", tool_response: { stdout: text, stderr: "", interrupted: false, isImage: false } });
+    const replaced = replacedText(parsed(await handleHook("claude-code", p, env)).updatedToolOutput);
+    await waitRows("SELECT 1 FROM events WHERE session_id = ? AND kind = 'cmd'", [p.session_id], 1);
+    const reply = (await ctxStats.handler({}, searchCtx(p.session_id))).text;
+    const line = reply.split("\n").find((l) => l.startsWith("| agent claude-code/sheller |"));
+    assert.ok(line !== undefined, "no subagent row in the table: " + reply);
+    const [made, sent] = line.split("|").slice(2, 4).map((c) => Number(c.trim().split(" ")[0]));
+    assert.ok(made >= Buffer.byteLength(text) && sent >= Buffer.byteLength(replaced), line);
+    assert.ok(reply.slice(reply.indexOf("By agent (this project)")).includes("\n    sheller "), "report row under the host: " + reply);
+  });
+
   test("D-STATS-RET-1: an allowed small output journals returned_bytes = its bytes", async () => {
     const text = "x".repeat(REPLACE_TRIGGER_BYTES - 10);
     const p = mainBashPost(text);
