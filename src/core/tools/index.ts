@@ -39,7 +39,7 @@ const DEFAULT_CONTENT_LABEL = "content";
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
 // One text to index. `read` runs only when the item is stored, so a folder never holds every file at once.
-interface Item { sourceKind: SourceKind; label: string; kind: ChunkKind; read(): string | undefined; base?: string; }
+interface Item { sourceKind: SourceKind; label: string; kind: ChunkKind; read(): string | undefined; base?: string; file?: string; }
 
 // ADR-0009 §8.2: "decision" is the reserved ctx_search source; a user text with that label is renamed
 // once, for every branch, so the reserved label only ever names decision rows.
@@ -91,10 +91,13 @@ function pathItems(input: CtxIndexInput & { path: string }, project: ProjectCont
       read: () => readUtf8(f.absPath),
     }));
   }
-  return [{ sourceKind: "path", label: pathLabel(base === "" ? input.path : base), kind: kindOfPath(abs), read: () => readUtf8(abs) }];
+  // #1442: a single file is stored under the given `source`, like content= (v1 parity: `source ?? resolvedPath`);
+  // its path stays in the reply and the journal row.
+  const file = pathLabel(base === "" ? input.path : base);
+  return [{ sourceKind: "path", label: input.source ?? file, kind: kindOfPath(abs), read: () => readUtf8(abs), ...(input.source === undefined ? {} : { file }) }];
 }
 
-async function itemsOf(input: CtxIndexInput, ctx: ToolContext): Promise<{ items: Item[]; from: string }> {
+async function itemsOf(input: CtxIndexInput, ctx: ToolContext): Promise<{ items: Item[]; from: string; file?: string }> {
   if (input.content !== undefined) {
     const text = input.content;
     const label = input.source ?? DEFAULT_CONTENT_LABEL;
@@ -104,7 +107,7 @@ async function itemsOf(input: CtxIndexInput, ctx: ToolContext): Promise<{ items:
   }
   if (input.path !== undefined) {
     const items = pathItems({ ...input, path: input.path }, ctx.project, ctx.hostRoots);
-    return { items, from: items.length === 1 ? items[0].label : pathLabel(input.path) };
+    return { items, from: items.length === 1 ? items[0].label : pathLabel(input.path), ...(items[0]?.file === undefined ? {} : { file: items[0].file }) };
   }
   // url: safeFetch owns proxy env and the per-hop SSRF check; its CtxError is the reply (P1, one path).
   // 00 §5.2 step 3 / Q8: the handler runs under cancel and EXEC_TIMEOUT_MS, so a server that never
@@ -169,14 +172,14 @@ async function handler(input: CtxIndexInput, ctx: ToolContext): Promise<ToolRepl
     // shown as its byte size and a short head (indexedLabelLine). Many sources (a folder) -> the folder label.
     const head = "Indexed " + sources + " source(s), " + chunks + " chunk(s) from ";
     const first = sources === 1 && lastId > 0
-      ? head + sourceHandle(lastId) + ". " + indexedLabelLine(from, lastId)
+      ? head + sourceHandle(lastId) + ". " + indexedLabelLine(from, lastId) + (got.file === undefined ? "" : " (file: " + got.file + ")")
       : head + shownLabel(from, null) + ".";
     const line = [first, ...notes].join("\n");
     return {
       text: capBytes(line, OUTPUT_CAP).text,
       isError: false,
       sandboxBytes: bytes,
-      journal: { kind: "index", key: from, path: from, exit_code: null },
+      journal: { kind: "index", key: from, path: got.file ?? from, exit_code: null },
     };
   } catch (err) {
     if (err instanceof CtxError) return { text: err.toLine(), isError: true, sandboxBytes: 0, ...(err.code === "OUTSIDE_ROOT" ? { outsideRoot: true as const } : {}) };
