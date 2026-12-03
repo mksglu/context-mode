@@ -171,7 +171,7 @@ var SQLITE_NOTADB_CODE = 26;
 var HOOK_TIMEOUT_MS = 5e3;
 var IN_PROCESS_TIMEOUT_MS = 0;
 var PROJECT_KEY_HEX_LEN = 16;
-var SCHEMA_VERSION = 8;
+var SCHEMA_VERSION = 9;
 var PROJECTS_DIR_NAME = "projects";
 var DB_FILE_NAME = "context.db";
 var GIT_DIR_NAME = ".git";
@@ -1919,6 +1919,10 @@ UPDATE sources SET unit_lo = g.lo, unit_hi = g.hi
 var DDL_V8 = `
 ALTER TABLE events ADD COLUMN subagent TEXT;
 `;
+var DDL_V9 = `
+ALTER TABLE events ADD COLUMN call_id TEXT;
+CREATE INDEX IF NOT EXISTS idx_events_call_id ON events(call_id) WHERE call_id IS NOT NULL;
+`;
 var MIGRATIONS = [
   { version: 1, sql: DDL },
   { version: 2, sql: DDL_V2 },
@@ -1927,7 +1931,8 @@ var MIGRATIONS = [
   { version: 5, sql: DDL_V5 },
   { version: 6, sql: DDL_V6 },
   { version: 7, sql: DDL_V7 },
-  { version: 8, sql: DDL_V8 }
+  { version: 8, sql: DDL_V8 },
+  { version: 9, sql: DDL_V9 }
 ];
 function applyMigrations(db, fromVersion) {
   if (fromVersion === SCHEMA_VERSION2) return;
