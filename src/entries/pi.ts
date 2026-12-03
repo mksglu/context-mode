@@ -151,7 +151,7 @@ export function hostExtension(pi: PiApi, host: PiHostId = "pi"): void {
   // base + payload, byte-identical between compactions. "" until a successful delivery (§3.3 step 8).
   let payload = "";
   const journal = ownJournal(); // D-HF-INPROC-JOURNAL-1
-  let toolsRegistered = false; // #1098: a failed registration retries on the next before_agent_start
+  let toolsRegistered = false; // #1098: a failed registration at load retries on the next before_agent_start
   // D-OMP-TURN-1 (O2c): the prompt of the open agent run. OMP re-runs before_agent_start in one prompt when its
   // base changed during the call (agent-session.ts:9413-9432); the same event.prompt with no input, agent_end or
   // session_compact in between is that re-run: no new turn, no second SessionStart. Pi never re-runs, so Pi is unchanged.
@@ -292,7 +292,8 @@ export function hostExtension(pi: PiApi, host: PiHostId = "pi"): void {
     return undefined;
   });
 
-  // D-OMP-TURN-1 (O2c probe): OMP gets its tools at load, so the first before_agent_start leaves the base as it is.
-  // The Pi entry keeps registering in the first before_agent_start (Pi request bytes unchanged, ADR-0021).
-  if (host === "omp") registerTools();
+  // D-OMP-TURN-1 (O2c probe), D-1435-PI-LOAD-1: both entries register the tools at load, so call 1 of every turn
+  // carries them, also on hosts that build call 1 before before_agent_start (#1435). Pi request bytes stay the
+  // same (ADR-0021); the before_agent_start call above is the #1098 retry.
+  registerTools();
 }

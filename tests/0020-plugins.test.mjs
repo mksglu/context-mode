@@ -512,10 +512,12 @@ describe("ADR-0020 plugins", () => {
       };
     }
 
-    test("#534/#809 pi-help-skip-bootstrap: loading the extension registers no tool and runs no hook", () => {
+    // #1435 (D-1435-PI-LOAD-1): the in-process tools register at load; no child process exists (next test), so
+    // `pi --help` still starts nothing and runs no hook.
+    test("#534/#809 pi-help-skip-bootstrap: loading the extension registers the in-process tools and runs no hook", () => {
       const pi = mockPi();
       piExtension(pi);
-      assert.deepEqual(pi.registered, []);
+      assert.equal(pi.registered.length, 9);
       assert.ok(pi.handlers.before_agent_start?.length >= 1, "bootstrap is bound to before_agent_start");
     });
 
@@ -679,8 +681,9 @@ describe("ADR-0020 plugins", () => {
     });
 
     test("before_agent_start: a registerTool failure is retried on the next turn (#1098)", async () => {
-      const { pi, handlers, tools } = fakePi({ failRegister: { n: 1 } });
+      const { pi, handlers, tools } = fakePi({ failRegister: { n: 2 } }); // #1435: load and turn 1 both fail
       piExtension(pi);
+      assert.equal(tools.size, 0, "the load registration failed");
       await handlers.get("before_agent_start")({ systemPrompt: "" }, ctxFor("s3"));
       assert.equal(tools.size, 0);
       await handlers.get("before_agent_start")({ systemPrompt: "" }, ctxFor("s3"));

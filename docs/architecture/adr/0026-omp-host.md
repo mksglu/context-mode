@@ -218,7 +218,7 @@ Each test is red on `fea7780d` or pins today's Pi bytes.
 - T8: re-run in one prompt with a grown base -> output = new base + payload once; one turn counted (O2c).
 - T9: OMP entry -> `handleHook` gets `omp`; Pi entry -> `pi`.
 - T10: Pi entry with `PI_CODING_AGENT_DIR` and `PI_CONFIG_DIR` set -> stays `pi`.
-- T11: OMP entry calls `registerTool` 9 times at load; Pi entry calls it in the first `before_agent_start` (unchanged).
+- T11: OMP entry and Pi entry each call `registerTool` 9 times at load; `before_agent_start` registers none twice (#1435, D-1435-PI-LOAD-1).
 - T12: two prompts -> turns 1 and 2 on both entries.
 - T13: OMP entry, `api.pi.settings` with `contextMode.excludeTools: ["read"]` -> `read` result kept; no settings -> `[]`.
 - T14: each registered tool has `loadMode: "essential"`; every other field deep-equals `fea7780d`.
