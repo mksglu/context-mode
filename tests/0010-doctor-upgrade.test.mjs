@@ -847,6 +847,30 @@ describe("ADR-0010 doctor D8, D9: database and index checks", { concurrency: CON
     assert.equal(r.integrityFailed, false);
   });
 
+  // #1425 D-1425-D8-NEWER-1: a context.db written by a newer context-mode (user_version above SCHEMA_VERSION) means this
+  // copy is the older one, e.g. a second npm global install next to the Codex plugin. "run ctx_upgrade" updates only the
+  // plugin copy, so D8 names this copy (dir, version, sha) and never tells the user to downgrade or rewrite the db.
+  test("[D-1425-D8-NEWER-1] D8 on a db from a newer context-mode names this older copy and leaves the db as it is", async (t) => {
+    const p = project(t);
+    await freshDb(p);
+    const raw = new DatabaseSync(p.dbPath);
+    raw.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`);
+    raw.close();
+    const before = sha256(readFileSync(p.dbPath));
+    const self = { bundleDir: "/home/u/.nvm/versions/node/v24.22.2/lib/node_modules/context-mode", version: "2.2.4", sha: "9cb2aaa5e1f0c3d2b4a69788776655443322110f" };
+    const r = await checkDb(p, self);
+    assert.equal(r.row.status, "FAIL");
+    assert.ok(!r.row.detail.startsWith("stale schema"), r.row.detail);
+    assert.ok(r.row.detail.includes(`v${SCHEMA_VERSION + 1}`) && r.row.detail.includes(`v${SCHEMA_VERSION}`), r.row.detail);
+    assert.ok(r.row.detail.includes("newer context-mode"), r.row.detail);
+    assert.ok(r.row.detail.includes(self.bundleDir), r.row.detail);
+    assert.ok(r.row.detail.includes("2.2.4 (9cb2aaa)"), r.row.detail);
+    assert.notEqual(r.row.fixCommand, "run ctx_upgrade");
+    assert.ok(r.row.fixCommand.includes(self.bundleDir), r.row.fixCommand);
+    assert.equal(r.integrityFailed, false);
+    assert.equal(sha256(readFileSync(p.dbPath)), before, "D8 never writes a db from a newer version");
+  });
+
   test("[M5] doctor-db/D8-integrity-check-FAIL-is-a-distinct-cause", async (t) => {
     const p = project(t);
     const raw = new DatabaseSync(p.dbPath);
