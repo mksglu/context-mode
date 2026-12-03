@@ -1661,6 +1661,72 @@ exit 0`;
     assert.ok(hr && !hr.ok && `${hr.detail}`.includes(path.join("hooks", "hooks.json")), JSON.stringify(a.checks, null, 2));
   });
 
+  // #1428 (ADR-0023 point 4, ADR-0019 section 3 verify, D-1378-GEMINI-DISK-1, D-1386-OC-LIST-EXIT-1): setup links the
+  // package (`gemini extensions link <pkgDir> --consent`), then `gemini extensions list` gives no list: an auth answer
+  // (402, exit 0) or a host error exit (52: ~/.gemini/settings.json does not parse). Setup said "FAIL list: gemini
+  // extensions list does not list context-mode; hook-registered: ... (rolled back)" and removed a link whose mcp, hook and
+  // hook-runs checks passed. A list with no answer says nothing about our entry: the list check is a WARN that quotes the
+  // host's lines, hook-registered reads the link on disk (.gemini-extension-install.json + <pkgDir>/hooks/hooks.json).
+  // A list that prints other extensions and not ours stays a FAIL with rollback.
+  function geminiLinkFake(s, listCase) {
+    const log = path.join(s.root, "gemini.log");
+    const ext = path.join(s.home, ".gemini", "extensions", "context-mode");
+    mkdirSync(path.join(s.pkgDir, "hooks"), { recursive: true });
+    cpSync(path.join(import.meta.dirname, "..", "hooks", "hooks.json"), path.join(s.pkgDir, "hooks", "hooks.json"));
+    const install = JSON.stringify({ source: s.pkgDir, type: "link" });
+    fakeBin(s.root, "gemini", `echo "$@" >> "${log}"
+case "$1 $2" in
+  "extensions list") ${listCase} ;;
+  "extensions link") mkdir -p "${ext}"; printf '%s' '${install}' > "${ext}/.gemini-extension-install.json" ;;
+  "extensions uninstall") rm -rf "${ext}" ;;
+esac
+exit 0`);
+    return { log, ext };
+  }
+  const GEMINI_SETTINGS_ERR = "Error in /h/.gemini/settings.json: Unexpected token } in JSON at position 12. Please fix the configuration file(s) and try again.";
+  const GEMINI_NO_LIST = [
+    ["auth answer, exit 0", `echo '${GEMINI_402}' >&2`, "402"],
+    ["host error, exit 52", `echo '${GEMINI_SETTINGS_ERR}' >&2; exit 52`, "Please fix the configuration file"],
+  ];
+  for (const [variant, listCase, quote] of GEMINI_NO_LIST) {
+    test(`[#1428] setup: gemini link whose extensions list gives no list (${variant}) keeps the link; list is a WARN with gemini's answer, hook-registered reads the link on disk`, geminiDiskSkip, async (t) => {
+      const s = sandbox(t);
+      const { log, ext } = geminiLinkFake(s, listCase);
+      const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["gemini"], runId: "r" });
+      const a = res.agents[0];
+      assert.equal(a.rolledBack, undefined, JSON.stringify(a, null, 2));
+      assert.equal(a.status, "PASS", JSON.stringify(a, null, 2));
+      assert.equal(res.exitCode, 0);
+      const list = a.checks.find((c) => c.name === "list");
+      assert.ok(list && list.ok && list.warn && `${list.detail}`.includes("gemini extensions list") && `${list.detail}`.includes(quote), JSON.stringify(a.checks, null, 2));
+      for (const n of ["mcp", "hook-registered", "hook-runs"]) assert.ok(a.checks.some((c) => c.name === n && c.ok), `${n}: ${JSON.stringify(a.checks, null, 2)}`);
+      assert.ok(existsSync(path.join(ext, ".gemini-extension-install.json")), "the link setup made stays on disk");
+      assert.ok(!readFileSync(log, "utf8").includes("extensions uninstall"), readFileSync(log, "utf8"));
+    });
+  }
+
+  test("[#1428] setup: gemini link whose extensions list prints other extensions and not context-mode still fails and rolls back", geminiDiskSkip, async (t) => {
+    const s = sandbox(t);
+    const { log } = geminiLinkFake(s, `printf '✓ other-ext (1.0.0)\\n ID: abc\\n Enabled (User): true\\n' >&2`);
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["gemini"], runId: "r" });
+    const a = res.agents[0];
+    assert.equal(a.status, "FAIL", JSON.stringify(a, null, 2));
+    assert.equal(a.rolledBack, true, JSON.stringify(a, null, 2));
+    assert.ok(a.checks.some((c) => c.name === "list" && !c.ok), JSON.stringify(a.checks, null, 2));
+    assert.ok(readFileSync(log, "utf8").includes("extensions uninstall"), readFileSync(log, "utf8"));
+  });
+
+  test("[#1428] setup: gemini link with no list answer and no hook file in the package fails on hook-registered and names the file", geminiDiskSkip, async (t) => {
+    const s = sandbox(t);
+    geminiLinkFake(s, `echo '${GEMINI_402}' >&2`);
+    rmSync(path.join(s.pkgDir, "hooks", "hooks.json"));
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["gemini"], runId: "r" });
+    const a = res.agents[0];
+    assert.equal(a.status, "FAIL", JSON.stringify(a, null, 2));
+    const hr = a.checks.find((c) => c.name === "hook-registered");
+    assert.ok(hr && !hr.ok && `${hr.detail}`.includes(path.join("hooks", "hooks.json")), JSON.stringify(a.checks, null, 2));
+  });
+
   // D-R44-ZCODE-NATIVE-1 (host audit zcode-1/2): `zcode plugins install` lists as JSON; setup writes nothing, doctor passes.
   const ZC_LIST = (enabled, agent) => JSON.stringify([{ id: "context-mode@context-mode", enabled, hookDetails: [{ event: "PreToolUse", command: `node "\${CLAUDE_PLUGIN_ROOT}/hook.mjs" --agent ${agent}` }] }]);
   const ZC_FAKE = (json, log) => `echo "$@" >> "${log}"\ncase "$1 $2" in\n  "plugins list") printf '%s' '${json}' ;;\nesac\nexit 0`;
