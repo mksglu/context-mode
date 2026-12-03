@@ -1296,6 +1296,44 @@ kill -9 $$`);
     assert.equal(existsSync(path.join(s.home, ".codex", "config.toml")), false, "doctor writes nothing");
   });
 
+  // #1427 (D-1427-CODEX-PLUGIN-SCOPE-1): the unscoped `codex plugin list --json` waits on every marketplace and ran past the
+  // 10 s budget. nativeState got ETIMEDOUT with no stdout, returned "no answer" and doctor fell back to the setup path: a
+  // clean HOME said "not set up", the reporter's HOME (old setup entries) said PASS with no plugin hook-trust check.
+  // codex-cli 0.156.1+ has `plugin list --marketplace <name>` (same JSON); live, empty CODEX_HOME: 0.09 s unscoped, 0.03 s scoped.
+  function codexSlowList(s, log, scoped) {
+    cpSync(path.join(import.meta.dirname, "..", "skills"), path.join(s.pkgDir, "codex", "skills"), { recursive: true });
+    fakeBin(s.root, "codex", `echo "$*" >> "${log}"
+case "$*" in
+  "plugin list --json --marketplace context-mode") ${scoped} printf '%s\\n' '${codexListJson([codexEntry("context-mode@context-mode", true)])}' ;;
+  "plugin list --json") sleep 12; printf '%s\\n' '${codexListJson([codexEntry("context-mode@context-mode", true)])}' ;;
+  "mcp list") echo "context-mode  node  ./server.mjs --agent codex  enabled" ;;
+esac
+exit 0`);
+  }
+
+  test("[#1427] doctor: codex reads its plugin scoped to the context-mode marketplace, so a slow unscoped list does not decide the result (D-1427-CODEX-PLUGIN-SCOPE-1)", SKIP_SH_EARLY, async (t) => {
+    const s = sandbox(t);
+    const log = path.join(s.root, "codex.log");
+    codexSlowList(s, log, "");
+    const doc = await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["codex"] });
+    assert.equal(doc.agents[0].status, "PASS", JSON.stringify(doc.agents[0], null, 2));
+    const ran = readFileSync(log, "utf8").split("\n");
+    assert.ok(ran.includes("plugin list --json --marketplace context-mode"), ran.join("\n"));
+    assert.ok(!ran.includes("plugin list --json"), ran.join("\n"));
+  });
+
+  test("[#1427] doctor: a codex plugin list killed at the budget is a FAIL that names the command and the timeout, never the setup-path result (D-1427-CODEX-PLUGIN-SCOPE-1)", SKIP_SH_EARLY, async (t) => {
+    const s = sandbox(t);
+    const log = path.join(s.root, "codex.log");
+    codexSlowList(s, log, "sleep 12;");
+    const toml = put(path.join(s.home, ".codex", "config.toml"), CODEX_V1); // the reporter's HOME holds old setup-path entries
+    const doc = await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["codex"] });
+    const a = doc.agents[0];
+    assert.equal(a.status, "FAIL", JSON.stringify(a, null, 2));
+    assert.equal(a.reason, "codex plugin list --json --marketplace context-mode did not answer in 10 s (SIGTERM); run it in a terminal");
+    assert.equal(readFileSync(toml, "utf8"), CODEX_V1, "doctor writes nothing");
+  });
+
   // D-NI-CODEX-TRUST-1: after `codex plugin add context-mode@context-mode` Codex 0.156.1 lists the plugin hooks "untrusted"
   // (hooks/list: key "<plugin>:.codex-plugin/hooks.json:<event>:0:0", currentHash) and never runs them. A
   // [hooks.state."<key>"] trusted_hash = <currentHash> entry in $CODEX_HOME/config.toml flips them to "trusted" (live probe).
