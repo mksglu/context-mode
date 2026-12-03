@@ -63,7 +63,7 @@ export const ctxStatsSchema = z.object({}, {
 }).strict();
 
 interface Totals { calls: number; produced: number; returned: number; saved: number; }
-interface Group extends Totals { session: string; agent: string; }
+interface Group extends Totals { session: string; agent: string; subagent: string | null; }
 interface Named extends Totals { name: string; }
 type WayKey = (typeof STATS_WAYS)[number][0];
 // D-STATS-VALUE-1: one UTC day of "Last 7 days": calls counted and bytes saved per way of saving.
@@ -90,9 +90,9 @@ interface Facts {
 // reply made every call lower the percent a little.
 const CALLS = "tool IS NOT NULL AND kind <> 'cost' AND tool <> 'ctx_stats'";
 const GROUPS =
-  "SELECT session_id, agent, COUNT(*) AS calls, COALESCE(SUM(sandbox_bytes), 0) AS produced," +
+  "SELECT session_id, agent, subagent, COUNT(*) AS calls, COALESCE(SUM(sandbox_bytes), 0) AS produced," +
   ` COALESCE(SUM(returned_bytes), 0) AS returned FROM events WHERE ${CALLS}` +
-  " GROUP BY session_id, agent ORDER BY agent, session_id";
+  " GROUP BY session_id, agent, subagent ORDER BY agent, session_id, subagent";
 const TOOLS =
   "SELECT tool, COUNT(*) AS calls, COALESCE(SUM(sandbox_bytes), 0) AS produced," +
   ` COALESCE(SUM(returned_bytes), 0) AS returned FROM events WHERE ${CALLS} GROUP BY tool`;
@@ -170,7 +170,9 @@ function totals(r: Row): Totals {
 // more than it produced kept nothing out, so it adds 0, never a negative. Every scope and agent row is a
 // sum of whole units, so session <= project <= all-time and agent rows sum to all-time by construction.
 function readFacts(raw: DatabaseSync, sessionId: string): Facts {
-  const groups = (raw.prepare(GROUPS).all() as Row[]).map((r) => ({ session: String(r.session_id), agent: String(r.agent), ...totals(r) }));
+  const groups = (raw.prepare(GROUPS).all() as Row[]).map((r) => ({
+    session: String(r.session_id), agent: String(r.agent), subagent: r.subagent === null ? null : String(r.subagent), ...totals(r),
+  }));
   const tools = (raw.prepare(TOOLS).all() as Row[]).map((r) => ({ name: String(r.tool), ...totals(r) }));
   const kinds = new Map<string, { session: number; project: number }>();
   for (const r of raw.prepare(KINDS).all(sessionId) as Row[]) kinds.set(String(r.kind), { session: Number(r.s), project: Number(r.p) });
@@ -191,6 +193,14 @@ function readFacts(raw: DatabaseSync, sessionId: string): Facts {
     redirected: Number(runs.n),
     week: readWeek(raw, last),
   };
+}
+
+// D-1437-STATS-ROW-1: the subagent types of one host, each with its own sum, sorted by name. The host row stays
+// the sum of all its calls, main session and subagents together.
+function subagentsOf(groups: Group[], agent: string): Named[] {
+  const subs = new Map<string, Group[]>();
+  for (const g of groups) if (g.agent === agent && g.subagent !== null) subs.set(g.subagent, [...(subs.get(g.subagent) ?? []), g]);
+  return [...subs].map(([name, gs]) => ({ name, ...sum(gs) })).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
 function sum(groups: Totals[]): Totals {
@@ -440,7 +450,11 @@ function report(f: Facts, sessionId: string, agent: string): string {
   const agents = new Map<string, Totals>();
   for (const g of f.groups) agents.set(g.agent, sum([agents.get(g.agent) ?? EMPTY, g]));
   if (!agents.has(agent)) agents.set(agent, EMPTY);
-  lines.push("By agent (this project)", ...table("Agent", [...agents].map(([name, t]) => ({ name, ...t })).sort(bySaved)), "");
+  // D-1437-STATS-ROW-1: each host row is followed by its subagent rows, indented under it.
+  const hostRows = [...agents].map(([name, t]) => ({ name, ...t })).sort(bySaved);
+  const [agentHead, ...agentLines] = table("Agent", hostRows);
+  const subLines = hostRows.map((h) => table("", subagentsOf(f.groups, h.name).map((s) => ({ ...s, name: "  " + s.name }))).slice(1));
+  lines.push("By agent (this project)", agentHead, ...agentLines.flatMap((l, i) => [l, ...subLines[i]]), "");
 
   const maxKind = Math.max(0, ...[...f.kinds.values()].map((k) => k.project));
   lines.push("Kept in the session journal", "  " + "Journal".padEnd(LABEL_W) + right("Session", STATS_KIND_W) + right("Project", STATS_KIND_W));
@@ -494,7 +508,10 @@ async function handler(_input: CtxStatsInput, ctx: ToolContext): Promise<ToolRep
     tableRow("session", session),
     tableRow("project", project),
     tableRow("all-time", allTime),
-    ...agentIds.map((a) => tableRow("agent " + a, sum(groups.filter((g) => g.agent === a)))),
+    ...agentIds.flatMap((a) => [
+      tableRow("agent " + a, sum(groups.filter((g) => g.agent === a))),
+      ...subagentsOf(groups, a).map((s) => tableRow("agent " + a + "/" + s.name, s)), // D-1437-STATS-ROW-1
+    ]),
   ].join("\n");
   const summary = STATS_SUMMARY(reductionPct(allTime), reductionPct(session)); // step 7 first line
   // D-STATS-REPORT-1: summary line, the report for people (code block keeps the columns), the table for agents.

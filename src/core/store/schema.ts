@@ -151,6 +151,12 @@ UPDATE sources SET unit_lo = g.lo, unit_hi = g.hi
   WHERE g.source_id = sources.id;
 `;
 
+// Version 8 (D-1437-STATS-ROW-1, #1437): the subagent type of a host call, so ctx_stats shows it under its host.
+// NULL = a main-session call (every existing row); a plain ADD COLUMN, no row is touched.
+export const DDL_V8: string = `
+ALTER TABLE events ADD COLUMN subagent TEXT;
+`;
+
 // Ascending by version; step N brings the DB from N-1 to N.
 const MIGRATIONS: ReadonlyArray<{ version: number; sql: string }> = [
   { version: 1, sql: DDL },
@@ -160,6 +166,7 @@ const MIGRATIONS: ReadonlyArray<{ version: number; sql: string }> = [
   { version: 5, sql: DDL_V5 },
   { version: 6, sql: DDL_V6 },
   { version: 7, sql: DDL_V7 },
+  { version: 8, sql: DDL_V8 },
 ];
 
 export function applyMigrations(db: DatabaseSync, fromVersion: number): void {

@@ -50,6 +50,7 @@ export interface JournalRow {
   kind: EventKind; tool: string | null; key: string | null; path: string | null;
   ok: 0 | 1; exit_code: number | null; bytes: number; body: string; turn: number;
   sandbox_bytes: number; returned_bytes: number; created_at: number; accessed_at: number;
+  subagent?: string | null; // D-1437-STATS-ROW-1: subagent type of a host call (NULL = main session); agent stays the host id
 }
 export type NewJournalRow = Omit<JournalRow, "seq" | "created_at" | "accessed_at">;
 

@@ -6,7 +6,7 @@ import { withWrite } from "../store/db.ts";
 
 const COLUMNS =
   "events(session_id, worktree, agent, kind, tool, key, path, ok, exit_code, bytes, body, turn," +
-  " sandbox_bytes, returned_bytes, created_at, accessed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+  " sandbox_bytes, returned_bytes, created_at, accessed_at, subagent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 const INSERT_SQL = "INSERT INTO " + COLUMNS;
 // D-M5-arch-2, impl/06 A-stats-dedup-mechanism: one `cost` row per (session_id, turn), kept by the
 // partial unique index idx_events_cost_session_turn (schema v2). A duplicate is ignored, not an error.
@@ -25,7 +25,7 @@ export function appendEvent(db: DbHandle, row: NewJournalRow, at?: number): numb
       .prepare(isCost ? INSERT_COST_SQL : INSERT_SQL)
       .run(
         row.session_id, row.worktree, row.agent, row.kind, row.tool, row.key, row.path, row.ok,
-        row.exit_code, row.bytes, row.body, row.turn, row.sandbox_bytes, row.returned_bytes, now, now,
+        row.exit_code, row.bytes, row.body, row.turn, row.sandbox_bytes, row.returned_bytes, now, now, row.subagent ?? null,
       );
     // Read inside the same transaction, before commit (§10 step 3).
     if (res.changes === 1) return Number(res.lastInsertRowid);
