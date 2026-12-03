@@ -424,7 +424,8 @@ function planRow(row: CheckRow, listed: boolean, stale: boolean, env: SetupConte
 // ---------- verify ----------
 
 function listCheck(row: CheckRow, env: SetupContext["env"]): Check | undefined {
-  return listState(row, env).check;
+  const ls = listState(row, env);
+  return ls.noList ? undefined : ls.check;
 }
 
 const STATUS_KEY = "Status:";
@@ -523,7 +524,32 @@ function codexGetCheck(what: string, r: ReturnType<typeof spawnSync>): Check {
   return { name: "list", ok: false, detail: `${what} does not find ${SERVER_KEY}: ${host}` };
 }
 
-type ListState = { check?: Check; status: PluginStatus; broken?: string };
+/** noList: #1428 D-1428-GEMINI-LINK-LIST-1, the host list command gave no extension list (an error answer or exit). */
+type ListState = { check?: Check; status: PluginStatus; broken?: string; noList?: true };
+
+/** gemini-cli `extensions list`: "No extensions installed." or a block per extension whose header starts in column 0 as
+ *  "<mark> <name> (<version>)". Any other answer (a 402 auth JSON with exit 0, a settings error) is no list. */
+const GEMINI_NO_EXTENSIONS = "No extensions installed.";
+function extensionListAnswered(out: string): boolean {
+  return out.split("\n").some((raw) => {
+    const l = raw.trimEnd();
+    return l === GEMINI_NO_EXTENSIONS || (l.length > 0 && !l.startsWith(" ") && l.includes(" (") && l.endsWith(")"));
+  });
+}
+
+const GEMINI_INSTALL_META = ".gemini-extension-install.json";
+/** #1428 D-1428-GEMINI-LINK-LIST-1: `gemini extensions link <pkgDir>` writes <gemini dir>/extensions/<name>/
+ *  .gemini-extension-install.json { source: <pkgDir>, type: "link" }. With no list answer, that file and the package hook
+ *  file show what gemini loads. */
+function linkedExtension(row: CheckRow, ctx: SetupContext): Check {
+  const file = path.join(geminiDirOf(ctx.env, ctx.home), "extensions", SERVER_KEY, GEMINI_INSTALL_META);
+  let doc: unknown;
+  try { doc = JSON.parse(readOr(file) ?? ""); } catch { doc = undefined; }
+  const linked = isObj(doc) && doc.type === "link" && typeof doc.source === "string" && path.resolve(doc.source) === path.resolve(ctx.pkgDir);
+  if (!linked) return { name: "hook-registered", ok: false, detail: `${file} does not link ${ctx.pkgDir}; run: ${NATIVE_INSTALL.gemini[0]}` };
+  const n = row.nativePlugin;
+  return n ? diskHookCheck(row, n, ctx.pkgDir) : { name: "hook-registered", ok: true };
+}
 /** One run of the host list command (claude plugin list takes ~1.8 s): the list check and the plugin status share it. */
 function listState(row: CheckRow, env: SetupContext["env"]): ListState {
   const l = row.listCommand;
@@ -541,6 +567,12 @@ function listState(row: CheckRow, env: SetupContext["env"]): ListState {
   if (l.reader === "codex-mcp-get") return { check: codexGetCheck(what, r), status: undefined };
   // Gemini 0.65.0 writes the list to stderr (D-INST-2), so both streams count.
   const out = `${r.stdout}${r.stderr}`;
+  // #1428 D-1428-GEMINI-LINK-LIST-1 (as D-1386-OC-LIST-EXIT-1): no list says nothing about our entry. The list check is a
+  // WARN that quotes gemini's own lines; hook-registered reads the link on disk. A list without our entry stays red.
+  if (row.id === "gemini" && (r.status !== 0 || !extensionListAnswered(out))) {
+    const host = `${r.stderr}${r.stdout}`.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 3).join(" ").slice(0, 300);
+    return { check: { name: "list", ok: true, warn: true, detail: `${what} gave no extension list (exit ${r.status}): ${host || "no output"}; context-mode checked the linked extension on disk` }, status: undefined, noList: true };
+  }
   const ok = r.status === 0 && out.includes("context-mode");
   const check: Check = { name: "list", ok, detail: ok ? undefined : `${what} does not list context-mode` };
   return { check, status: r.status === 0 ? statusOf(row, `${r.stdout}`) : undefined, broken: r.status === 0 ? undefined : hostBroken(l.bin, out) };
@@ -1226,7 +1258,7 @@ async function verifyRow(row: CheckRow, ctx: SetupContext, list: () => ListState
   if (cp) checks.push(cp);
   checks.push(await mcpCheck(row.serverCommand, env));
   if (row.hookCommand) checks.push(hookCheck(row, env));
-  checks.push(hookRegisteredCheck(row, env, l));
+  checks.push(ls.noList ? linkedExtension(row, ctx) : hookRegisteredCheck(row, env, l));
   const en = hookEnabledCheck(row, ls.status);
   if (en) checks.push(en);
   if (row.copilotSettings) checks.push(await copilotEnabledCheck(row, ctx));
@@ -1406,7 +1438,7 @@ async function setupRow(row: CheckRow, ctx: SetupContext, run: Run, dryRun: bool
   try {
     const ls = needsBin ? list() : { status: undefined, check: undefined, broken: undefined };
     if (ls.broken) return { ...res, status: "SKIPPED", reason: ls.broken };
-    const listed = ls.check?.ok === true;
+    const listed = ls.check?.ok === true && (!ls.noList || linkedExtension(row, ctx).ok);
     plan = planRow(row, listed, copyCheck(row, ctx.pkgDir)?.ok === false, ctx.env, listed && ls.status === "disabled");
     if (row.id === "omp") planOmpImport(row, plan.edits, ctx);
   } catch (e) { return { ...res, status: "FAIL", reason: (e as Error).message }; }
