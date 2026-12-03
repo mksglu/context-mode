@@ -2514,7 +2514,7 @@ describe("ADR-0015 repo: README stats job and brand (D-README-STATS-1)", () => {
     datedRow("D-README-ADOPT-1", "Adaption cok altlarda kalmis");
   });
 
-  test("README top: four badges, a one-line count from stats.json under them, the plugin named as the free part (D-README-COUNT-1)", () => {
+  test("README top: four badges, a one-line count from stats.json under them, the plugin named as the free part (D-README-COUNT-1)", async () => {
     // Owner 2026-11-02: "Adaption cok altlarda kalmis"; "FREE'den ayri bir urun oldugunu bilmeleri gerek".
     const readme = readRepo("README.md");
     const lines = readme.split("\n");
@@ -2522,7 +2522,7 @@ describe("ADR-0015 repo: README stats job and brand (D-README-STATS-1)", () => {
     assert.equal(badges.split("[![").length - 1, 4, "badge row: npm downloads, stars, Discord, license");
     for (const bad of ["Hacker%20News", "GitHub-Trending"]) assert.ok(!badges.includes(bad), `badge row has ${bad}; the Adoption bullets hold it`);
     const stats = JSON.parse(readRepo("stats.json"));
-    const k = (n) => Math.round(n / 1000) + "K";
+    const { fmtK: k } = await import("../build/npm-downloads.mjs"); // the formatter build/readme-stats.mjs writes with (1M past 999,500)
     const count = lines.find((l) => l.startsWith("**" + k(stats.stars) + " GitHub stars"));
     assert.ok(count && lines.indexOf(count) < lines.findIndex((l) => l.startsWith("## ")), "a count line from stats.json sits above the first section");
     for (const need of [k(stats.npm_downloads) + " npm downloads", stats.read_at, "(stats.json)", "#adoption-stars-and-npm-downloads"]) assert.ok(count.includes(need), `count line lacks ${need}`);
