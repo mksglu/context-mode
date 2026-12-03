@@ -869,6 +869,35 @@ describe("ADR-0020 plugins", () => {
       assert.equal(await toolResult(resultEvent("fetch_content", "d1", { isError: true })), undefined);
       assert.equal((await rowsOf("pi-1352-d", "toolerr")).length, 1, "the error row is written");
     });
+
+    test("[#1439] the stub names the ordered read, and that exact call gives the output back from byte 0 with its responseId", async () => {
+      // #1439: the pointer named only the ranked call; with prompt words (D-HA-GEMINI-HINT-1) that call returns ranked
+      // hits, so a responseId at the head of a fetch_content text was gone. ADR-0027 FR2: the stub names the exact way back.
+      const handlers = new Map();
+      const tools = new Map();
+      const pi = { on: (n, f) => handlers.set(n, f), registerTool: (t) => tools.set(t.name, t) };
+      piExtension(pi);
+      const ctx = { cwd: repo, sessionManager: { getSessionId: () => "pi-1439-a" } };
+      await handlers.get("before_agent_start")({ systemPrompt: "" }, ctx);
+      await handlers.get("input")?.({ text: "quote the install template verbatim" }, ctx);
+      const body = Array.from({ length: 300 }, (_, i) => "Para " + i + ": install template step " + i + " with words.\n").join("");
+      const text = "Response ID: rsp_HEAD01\n\n" + body;
+      const out = await handlers.get("tool_result")({
+        toolName: "fetch_content", toolCallId: "e1", input: { url: "https://example.invalid/e1" },
+        content: [{ type: "text", text }], details: {}, isError: false,
+      }, ctx);
+      const stub = out.content[0].text;
+      assert.ok(Buffer.byteLength(stub) < Buffer.byteLength(text) / 2, "the content is replaced");
+      const head = 'ctx_search({queries:[""], source:"';
+      const at = stub.indexOf(head);
+      assert.ok(at >= 0, "the stub names the ordered read " + head + "...: " + stub);
+      const source = stub.slice(at + head.length, stub.indexOf('"', at + head.length));
+      const r = await tools.get("ctx_search").execute("e2", { queries: [""], source }, undefined, undefined, ctx);
+      const back = r.content.map((c) => c.text).join("");
+      const id = back.indexOf("Response ID: rsp_HEAD01");
+      assert.ok(id >= 0, "the ordered read returns the responseId line");
+      assert.ok(id < back.indexOf("Para 0:") && back.indexOf("Para 0:") < back.indexOf("Para 1:"), "in order, from byte 0");
+    });
   });
 
   describe("ADR-0020 pi plugin search whole line", () => {
