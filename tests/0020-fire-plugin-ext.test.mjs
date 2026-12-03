@@ -110,7 +110,8 @@ describe("ADR-0020 fire, plugin and extension hosts", { concurrency: CONC }, () 
       }));
       const env = { ...process.env, PWD: work, HOME: home, XDG_CONFIG_HOME: join(home, ".config"), XDG_DATA_HOME: join(home, ".local", "share"), XDG_CACHE_HOME: join(home, ".cache"), XDG_STATE_HOME: join(home, ".local", "state"), OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_DISABLE_AUTOUPDATE: "1" };
       await new Promise((resolveRun) => {
-        const debug = process.env.CM_OC_DEBUG ? ["--print-logs", "--log-level", "INFO"] : [];
+        // D-OC-HOST-LOG-1: always print host logs to the log file, so a run with 0 model requests shows why.
+        const debug = ["--print-logs", "--log-level", "INFO"];
         const args = ["run", ...(host.args.length ? host.args : debug), "-m", "fake/fake-model", "show the log"];
         const c = spawn(host.bin, args, { cwd: work, env, stdio: ["ignore", openSync(logFile, "w"), openSync(logFile, "a")] });
         const t = setTimeout(() => c.kill("SIGKILL"), 150000);
