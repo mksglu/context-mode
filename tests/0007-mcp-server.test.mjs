@@ -525,6 +525,39 @@ describe("ADR-0007 call shape on every host", () => {
     await client.close();
   });
 
+  // #1440 (ADR-0009 §0, ADR-0016 Q23, D-1437-STATS-ROW-1): a Claude Code subagent's own ctx_* call. The server writes the
+  // row; its tools/call _meta carries only "claudecode/toolUseId" (Claude Code 2.1.274, no agent marker). The PostToolUse
+  // hook for that same call carries agent_id + agent_type (2.1.274 hook input) and the same tool_use_id. ctx_stats By
+  // agent shows the subagent type under its host, and each call counts once.
+  test("#1440 claude-code: a subagent's ctx_execute shows as its own row under the host in ctx_stats By agent, each call once", async (t) => {
+    const sid = "sess-cc-e2e-1440";
+    const client = await ccClient(t, { CLAUDE_CODE_SESSION_ID: sid });
+    const ccTool = "mcp__plugin_context-mode_context-mode__ctx_execute";
+    const run = async (toolUseId, agent) => {
+      const args = { language: "javascript", code: "console.log('r1440 ' + 'x'.repeat(200))" };
+      const r = await client.request("tools/call", { name: "ctx_execute", arguments: args, _meta: { ...CC_ENVELOPE, "claudecode/toolUseId": toolUseId } });
+      assert.notEqual(r.isError, true, r.content[0].text);
+      const payload = { session_id: sid, transcript_path: join(root, "t.jsonl"), cwd: repo, permission_mode: "default", hook_event_name: "PostToolUse",
+        ...agent, tool_name: ccTool, tool_input: args, tool_response: r.content, tool_use_id: toolUseId };
+      const hook = spawnSync(process.execPath, [join(bundleDir, "hook.mjs"), "--agent", "claude-code"], {
+        cwd: repo, env: { HOME: root, USERPROFILE: root, CLAUDE_PROJECT_DIR: repo, CLAUDE_CODE_SESSION_ID: sid, PATH: process.env.PATH ?? "" }, encoding: "utf8", input: JSON.stringify(payload),
+      });
+      assert.equal(hook.status, 0, hook.stderr);
+    };
+    await run("toolu_main1440", {});
+    await run("toolu_sub1440", { agent_id: "a1b2c3", agent_type: "general-purpose" });
+    let text = "";
+    for (const end = Date.now() + 5000; ;) {
+      text = (await client.request("tools/call", { name: "ctx_stats", arguments: {}, _meta: CC_ENVELOPE })).content[0].text;
+      if (text.includes("| agent claude-code/general-purpose |") || Date.now() > end) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.ok(text.split("\n").some((l) => l.startsWith("| agent claude-code/general-purpose |")), "no subagent row in the table: " + text);
+    assert.ok(text.slice(text.indexOf("By agent (this project)")).includes("\n    general-purpose "), "report row under the host: " + text);
+    assert.ok(text.includes("This session · 2 calls"), "each call counts once: " + text);
+    await client.close();
+  });
+
   test("#1398 claude-code: a call inside the project completes in one round (no roots round trip)", async (t) => {
     writeFileSync(join(repo, "r1398-in.md"), "# In project\n");
     const client = await ccClient(t);
