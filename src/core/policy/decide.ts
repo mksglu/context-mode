@@ -130,7 +130,9 @@ function userDenyHit(canonical: string, input: Record<string, unknown>, cwd: str
     const byFile = file === undefined || file === "" ? null : readRule(file);
     if (byFile !== null) return byFile;
     const code = str(input.code);
-    return isShellLanguage(input.language) && code !== undefined ? shellHit(code, rules) : null;
+    if (code === undefined) return null;
+    // D-1433-DENY-CODE-1: a non-shell language gets the Bash rules on its whole code text (the call text, not an OS sandbox).
+    return isShellLanguage(input.language) ? shellHit(code, rules) : matchesAnyDenyPattern(code, rules);
   }
   if (canonical === CTX_BATCH && Array.isArray(input.commands)) {
     for (const c of input.commands) {

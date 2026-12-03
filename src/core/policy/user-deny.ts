@@ -173,7 +173,26 @@ function commandStarts(glob: string, text: string): Uint8Array {
 }
 
 function matchCommand(glob: string, text: string): boolean {
-  return commandStarts(glob, text)[0] === 1;
+  return literalsPresent(glob, text) && commandStarts(glob, text)[0] === 1;
+}
+
+/**
+ * D-1433-DENY-CODE-1: fast no. In command mode * and ? match any chars, so every literal run of the glob must
+ * appear in the text for a match; a missing run skips the O(tokens x text) pass (long ctx_execute code).
+ */
+function literalsPresent(glob: string, text: string): boolean {
+  const body = glob.endsWith(PREFIX_RULE) ? glob.slice(0, glob.length - PREFIX_RULE.length) : glob;
+  let run = "";
+  for (let i = 0; i <= body.length; i++) {
+    const c = i < body.length ? body[i] : "*";
+    if (c !== "*" && c !== "?") {
+      run += c;
+      continue;
+    }
+    if (run !== "" && !text.includes(run)) return false;
+    run = "";
+  }
+  return true;
 }
 
 /**

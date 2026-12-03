@@ -1019,8 +1019,10 @@ describe("ADR-0008 decide rule table and golden rows", () => {
     for (const language of ["shell", "bash", "sh", "zsh", "dash", "ksh", "fish", "/bin/bash", "BASH", "bash.exe"]) {
       assert.deepEqual(decide(ev("ctx_execute", { language, code: "rm -rf ./dummy" }), CC, rules), { kind: "deny", reason: USER_DENY_REASON_PREFIX + "Bash(rm -rf:*)" }, language);
     }
+    // D-1433-DENY-CODE-1: other languages get the rules on the whole code text, no shell parse; a cmd:* rule
+    // anchors at the code start, so a shell word inside a string stays allowed.
     for (const language of ["python", "javascript", "typescript", "powershell", "bashful"]) {
-      assert.equal(decide(ev("ctx_execute", { language, code: "rm -rf ./dummy" }), CC, rules).kind, "allow", language);
+      assert.equal(decide(ev("ctx_execute", { language, code: "print('rm -rf ./dummy')" }), CC, rules).kind, "allow", language);
     }
   });
 
