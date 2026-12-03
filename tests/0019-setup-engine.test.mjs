@@ -1192,6 +1192,39 @@ exit 0`);
     assert.ok(doc.agents[0].reason.endsWith(`run ${q}claude plugin marketplace update context-mode && ${q}claude plugin update context-mode@context-mode`), doc.agents[0].reason);
   });
 
+  // #1434 (D-US-1 order): the Claude Code plugin copy is 2.2.4 and the npm global package is 2.1.5. The plugin is the newer
+  // side, so `claude plugin update` cannot help. Setup runs no plugin refresh; doctor gives a WARN that names the npm
+  // package as the old side with npm's own update command, never a FAIL.
+  test("[US] claude-code (#1434): a plugin copy newer than the installed package is a WARN naming npm's update, and setup runs no plugin update", { skip: process.platform === "win32" && "fake agent binaries are sh scripts" }, async (t) => {
+    const s = sandbox(t);
+    const log = path.join(s.root, "claude.log");
+    put(path.join(s.home, ".claude", "plugins", "installed_plugins.json"), installedPlugins(s.home, "2.2.4"));
+    writeFileSync(path.join(s.pkgDir, "package.json"), JSON.stringify({ name: "context-mode", version: "2.1.5" }));
+    fakeClaude(s.root, s.bin, `echo "$@" >> "${log}"
+case "$1 $2" in
+  "plugin list") echo "context-mode@context-mode" ;;
+esac
+exit 0`);
+    const opts = { home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["claude-code"] };
+    const doc = await runDoctor(opts);
+    assert.notEqual(doc.agents[0].status, "FAIL", JSON.stringify(doc.agents[0], null, 2));
+    const copy = doc.agents[0].checks.find((c) => c.name === "copy");
+    assert.ok(copy?.ok && copy.warn, JSON.stringify(copy));
+    assert.match(copy.detail, /2\.2\.4/);
+    assert.match(copy.detail, /2\.1\.5/);
+    assert.ok(copy.detail.includes("npm install -g context-mode@"), copy.detail);
+    assert.equal(copy.detail.includes("claude plugin update"), false, copy.detail);
+    writeFileSync(log, "");
+    const res = await runSetup({ ...opts, runId: "r" });
+    assert.equal(res.agents[0].status, "PASS", JSON.stringify(res.agents[0], null, 2));
+    assert.equal(res.agents[0].rolledBack, undefined);
+    const calls = readFileSync(log, "utf8");
+    assert.equal(calls.includes("plugin update"), false, calls);
+    assert.equal(calls.includes("plugin marketplace update"), false, calls);
+    const scopy = res.agents[0].checks.find((c) => c.name === "copy");
+    assert.ok(scopy?.ok && scopy.warn && scopy.detail.includes("npm install -g context-mode@"), JSON.stringify(scopy));
+  });
+
   // D-NI-CODEX-DOCTOR-1 (ADR-0023): `codex plugin add context-mode@context-mode` installs the npm package as a Codex plugin.
   // The plugin ships the MCP server, hooks (.codex-plugin) and skills (codex/skills); setup writes nothing under ~/.codex.
   // Live run (codex-cli 0.156.1, temp HOME): codex plugin list showed "installed, enabled", doctor said "not set up".
