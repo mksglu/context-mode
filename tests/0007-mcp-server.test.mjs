@@ -452,8 +452,8 @@ describe("ADR-0007 call shape on every host", () => {
     "io.modelcontextprotocol/clientInfo": { name: "claude-code", title: "Claude Code", version: "2.1.331" },
     "io.modelcontextprotocol/clientCapabilities": { roots: { listChanged: true }, elicitation: { form: {}, url: {} } },
   };
-  const ccClient = async (t) => {
-    const client = spawnBundle(join(bundleDir, "server.mjs"), { HOME: root, USERPROFILE: root, CLAUDE_PROJECT_DIR: repo, PATH: process.env.PATH ?? "" }, ["--agent", "claude-code"], { cwd: repo });
+  const ccClient = async (t, env = {}) => {
+    const client = spawnBundle(join(bundleDir, "server.mjs"), { HOME: root, USERPROFILE: root, CLAUDE_PROJECT_DIR: repo, PATH: process.env.PATH ?? "", ...env }, ["--agent", "claude-code"], { cwd: repo });
     t.after(() => client.kill());
     await client.request("server/discover", { _meta: CC_ENVELOPE });
     return client;
@@ -531,6 +531,59 @@ describe("ADR-0007 call shape on every host", () => {
     const { r, round } = await ccCall(client, "ctx_index", { path: "r1398-in.md" }, [repo]);
     assert.notEqual(r.isError, true, r.content[0].text);
     assert.equal(round, 1, "an in-project call must not ask the host for roots");
+    await client.close();
+  });
+
+  // #1436: Claude Code gives each session a scratchpad folder outside the project and tells the agent to use it for
+  // temp files ("Scratchpad files for current session are allowed for reading/writing", no prompt). Claude Code 2.1.331
+  // builds it as <CLAUDE_CODE_TMPDIR or /tmp>/claude-<uid>/<cwd slug>/<CLAUDE_CODE_SESSION_ID>/scratchpad (mode 0700)
+  // and does not list it in roots/list, so it is a host-granted folder the #1398 roots path never sees. The current
+  // session's scratchpad is inside the boundary by default (one round, no roots round trip); another session's
+  // scratchpad and the rest of the tmp root stay OUTSIDE_ROOT.
+  const ccScratch = (t, sid, file, text) => {
+    const tmpRoot = realpathSync.native(mkdtempSync(join(tmpdir(), "cm-1436-")));
+    t.after(() => rmSync(tmpRoot, { recursive: true, force: true }));
+    const slug = [...repo].map((c) => ("0" <= c && c <= "9") || ("A" <= c && c <= "Z") || ("a" <= c && c <= "z") ? c : "-").join("");
+    const pad = (id) => {
+      const d = join(tmpRoot, `claude-${process.getuid()}`, slug, id, "scratchpad");
+      mkdirSync(d, { recursive: true, mode: 0o700 });
+      writeFileSync(join(d, file), text);
+      return d;
+    };
+    return { tmpRoot, pad: pad(sid), otherPad: pad(sid + "-other"), env: { CLAUDE_CODE_TMPDIR: tmpRoot, CLAUDE_CODE_SESSION_ID: sid } };
+  };
+  const posixOnly = { skip: process.platform === "win32" ? "Claude Code's scratchpad path uses the POSIX uid" : false };
+
+  test("#1436 claude-code: ctx_index indexes a file in the session scratchpad in one round, with no roots round trip", posixOnly, async (t) => {
+    const s = ccScratch(t, "sess-1436-a", "log.md", "# Log\n\nr1436 scratchpad\n");
+    const client = await ccClient(t, s.env);
+    const { r, round } = await ccCall(client, "ctx_index", { path: join(s.pad, "log.md") }, [repo]);
+    assert.notEqual(r.isError, true, r.content[0].text);
+    assert.ok(r.content[0].text.startsWith("Indexed "), r.content[0].text);
+    assert.equal(round, 1, "the session scratchpad must not need a roots round trip");
+    await client.close();
+  });
+
+  test("#1436 claude-code: ctx_execute(file=) reads a file in the session scratchpad", posixOnly, async (t) => {
+    const s = ccScratch(t, "sess-1436-b", "notes.txt", "r1436-marker\n");
+    const client = await ccClient(t, s.env);
+    const code = "console.log(require('fs').readFileSync(process.env.CTX_FILE, 'utf8').trim())";
+    const { r, round } = await ccCall(client, "ctx_execute", { language: "javascript", code, file: join(s.pad, "notes.txt") }, [repo]);
+    assert.notEqual(r.isError, true, r.content[0].text);
+    assert.ok(r.content[0].text.includes("r1436-marker"), r.content[0].text);
+    assert.equal(round, 1, "the session scratchpad must not need a roots round trip");
+    await client.close();
+  });
+
+  test("#1436 claude-code: another session's scratchpad and the rest of the tmp root stay outside", posixOnly, async (t) => {
+    const s = ccScratch(t, "sess-1436-c", "log.md", "# Log\n");
+    writeFileSync(join(s.tmpRoot, "loose.md"), "# loose\n");
+    const client = await ccClient(t, s.env);
+    for (const p of [join(s.otherPad, "log.md"), join(s.tmpRoot, "loose.md")]) {
+      const { r } = await ccCall(client, "ctx_index", { path: p }, [repo]);
+      assert.equal(r.isError, true, p + ": " + r.content[0].text);
+      assert.ok(oneLine(r.content[0].text), r.content[0].text);
+    }
     await client.close();
   });
 
