@@ -5,8 +5,8 @@
 // One instance per session (impl/12 A22): all state lives in this closure, none at module level, so a
 // reload leaves nothing behind (#983). No console writes: Pi owns the terminal (#868).
 import { z } from "zod/v4";
-import { checkPermission } from "../adapters/pi.ts";
-import { INTERNAL_ERROR_LINE } from "../core/contracts/constants.ts";
+import { TOOL_NAME_PREFIX, checkPermission } from "../adapters/pi.ts";
+import { INTERNAL_ERROR_LINE, RESUME_HINT, TOOL_PREFIX_SLOT } from "../core/contracts/constants.ts";
 import { CtxError } from "../core/contracts/errors.ts";
 import type { AgentId } from "../core/contracts/agents.ts";
 import type { HookOutput, ProjectContext, ToolContext, ToolReply } from "../core/contracts/types.ts";
@@ -74,6 +74,9 @@ function appendPayload(base: unknown, payload: string): string | unknown[] {
 // the section bytes repeat each turn, so Pi sends no diff and the prefix stays stable (ADR-0021). A host with no
 // sections channel (Pi 0.73.1, Pi-Bolt, OMP), or a prompt another extension already forced, gets base + payload.
 const SECTION = "context_mode";
+
+// D-1431-PI-RESTART-1: the SessionStart resume hint as Pi gets it (bare tool names, dispatch withPrefix).
+const RESUME_TEXT = RESUME_HINT.split(TOOL_PREFIX_SLOT).join(TOOL_NAME_PREFIX);
 
 function deliver(event: PiEvent, payload: string): { systemPrompt?: string | unknown[] } {
   const options = event.systemPromptOptions;
@@ -241,7 +244,12 @@ export function hostExtension(pi: PiApi, host: PiHostId = "pi"): void {
     if (payload === "" || compactTurn) {
       // First delivery, or a compact turn (the history is new, so the prefix is written anyway): the
       // payload is INSTRUCTIONS plus this hook's text, in system role, never user (#1264, #1263).
-      payload = [INSTRUCTIONS, out.stdout].filter((s) => s !== "").join("\n\n");
+      // D-1431-PI-RESTART-1: the first start of a session takes the resume marker and gets the hint. A later
+      // process of the same session (restart, `pi --session`) finds the marker taken and gets "", so it adds
+      // the same hint itself: the payload depends on the session, not on the process, and the system prompt
+      // keeps its bytes across restarts (ADR-0021 Decision 2).
+      const text = compactTurn || out.stdout !== "" || sessionId === "" ? out.stdout : RESUME_TEXT;
+      payload = [INSTRUCTIONS, text].filter((s) => s !== "").join("\n\n");
     } else if (out.stdout !== "") {
       payload += "\n\n" + out.stdout; // appended once, never edits earlier bytes
     }
