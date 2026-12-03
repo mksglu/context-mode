@@ -157,6 +157,14 @@ export const DDL_V8: string = `
 ALTER TABLE events ADD COLUMN subagent TEXT;
 `;
 
+// Version 9 (D-1440-CC-SUBAGENT-1, #1440): the host's call id of an own ctx_* call (Claude Code tool_use_id). The MCP
+// server sees no subagent marker; the PostToolUse hook of the same call does, and names the subagent on this row.
+// NULL on every existing row; a plain ADD COLUMN and a partial index, no row is touched.
+export const DDL_V9: string = `
+ALTER TABLE events ADD COLUMN call_id TEXT;
+CREATE INDEX IF NOT EXISTS idx_events_call_id ON events(call_id) WHERE call_id IS NOT NULL;
+`;
+
 // Ascending by version; step N brings the DB from N-1 to N.
 const MIGRATIONS: ReadonlyArray<{ version: number; sql: string }> = [
   { version: 1, sql: DDL },
@@ -167,6 +175,7 @@ const MIGRATIONS: ReadonlyArray<{ version: number; sql: string }> = [
   { version: 6, sql: DDL_V6 },
   { version: 7, sql: DDL_V7 },
   { version: 8, sql: DDL_V8 },
+  { version: 9, sql: DDL_V9 },
 ];
 
 export function applyMigrations(db: DatabaseSync, fromVersion: number): void {

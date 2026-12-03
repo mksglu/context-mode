@@ -436,7 +436,15 @@ function pathOf(input: Record<string, unknown>): string | null {
 
 async function postToolUse(ev: CanonicalHookEvent, row: AdapterRow, project: ProjectContext, env: NodeJS.ProcessEnv, settle: Settle): Promise<Decision> {
   const tool = ev.tool;
-  if (tool === undefined || tool.canonicalName.startsWith(OWN_TOOL_PREFIX)) return ALLOW; // step 1 (ADR-0009 §0)
+  if (tool === undefined) return ALLOW;
+  if (tool.canonicalName.startsWith(OWN_TOOL_PREFIX)) { // step 1 (ADR-0009 §0): the server wrote this call's row
+    // D-1440-CC-SUBAGENT-1 (#1440): the server sees no subagent marker; this hook does. It names the subagent on the
+    // server's row by call id (same detached write and spool as a journal row); it writes no row of its own.
+    if (isSubagentCall(ev) && tool.callId !== undefined) {
+      writeDetached(project, { t: "sub", callId: tool.callId, agent: ev.agent, subagent: ev.agentType || SUBAGENT_NO_TYPE }, "journal");
+    }
+    return ALLOW;
+  }
   const result = ev.result ?? { isError: false, bytes: 0 };
   const whole = wholeOutput(result, ev.sessionId, env);
   const text = whole.text;

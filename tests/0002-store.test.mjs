@@ -486,7 +486,7 @@ describe("ADR-0002: schema", { concurrency: CONC }, () => {
 
   test("SCHEMA_VERSION equals the constants.ts SCHEMA_VERSION", () => {
     assert.equal(SCHEMA_VERSION, C.SCHEMA_VERSION);
-    assert.equal(SCHEMA_VERSION, 8); // D-1437-STATS-ROW-1: v8 events.subagent; D-1401-UNITS-SPAN-1: v7 per-source line unit rowid span; D-PATH-LABEL-1: v6 path labels use forward slashes; D-M5-arch-2: v2 adds the cost dedup index; D-SEARCH-3: v3 chunks title + porter; D-SEARCH-4: v4 trigram; r3-ledger: v5 line_units
+    assert.equal(SCHEMA_VERSION, 9); // D-1440-CC-SUBAGENT-1: v9 events.call_id; D-1437-STATS-ROW-1: v8 events.subagent; D-1401-UNITS-SPAN-1: v7 per-source line unit rowid span; D-PATH-LABEL-1: v6 path labels use forward slashes; D-M5-arch-2: v2 adds the cost dedup index; D-SEARCH-3: v3 chunks title + porter; D-SEARCH-4: v4 trigram; r3-ledger: v5 line_units
   });
 
   test("v2 (D-M5-arch-2): a fresh DB has the partial unique index events(session_id, turn) WHERE kind = 'cost'", () => {
@@ -683,6 +683,29 @@ describe("ADR-0002: schema", { concurrency: CONC }, () => {
   // The v7 parts (D-1401-UNITS-SPAN-1) off a fresh DB: the shape of a version-6 store.
   const UNDO_V7 = "DROP INDEX idx_sources_session; ALTER TABLE sources DROP COLUMN unit_lo; ALTER TABLE sources DROP COLUMN unit_hi;";
   const UNDO_V8 = "ALTER TABLE events DROP COLUMN subagent;";
+  const UNDO_V9 = "DROP INDEX idx_events_call_id; ALTER TABLE events DROP COLUMN call_id;";
+
+  // D-1440-CC-SUBAGENT-1 (#1440): a version-8 store gets a NULL events.call_id on every row; no row is lost or changed.
+  test("v9 (D-1440-CC-SUBAGENT-1): a version-8 DB keeps every events row and reads call_id NULL", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cm-schema-"));
+    try {
+      const db = freshDb(dir);
+      applyMigrations(db, 0);
+      db.exec(UNDO_V9);
+      db.exec("PRAGMA user_version = 8");
+      const ins = db.prepare("INSERT INTO events(session_id, worktree, agent, kind, tool, turn, sandbox_bytes, returned_bytes, created_at, accessed_at, subagent) VALUES ('s','w','claude-code','cmd','Bash',?,?,?,1,1,?)");
+      for (let i = 0; i < 3; i++) ins.run(i, 1000 + i, 10 + i, i === 1 ? "general-purpose" : null);
+      const before = db.prepare("SELECT * FROM events ORDER BY seq").all();
+      applyMigrations(db, 8);
+      assert.equal(db.prepare("PRAGMA user_version").get().user_version, SCHEMA_VERSION);
+      const after = db.prepare("SELECT * FROM events ORDER BY seq").all();
+      assert.deepEqual(after.map(({ call_id, ...r }) => r), before.map((r) => ({ ...r })));
+      assert.ok(after.every((r) => r.call_id === null));
+      db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   // D-1437-STATS-ROW-1 (#1437): a version-7 store gets a NULL events.subagent on every row; no row is lost or changed.
   test("v8 (D-1437-STATS-ROW-1): a version-7 DB keeps every events row and reads subagent NULL", () => {
@@ -690,7 +713,7 @@ describe("ADR-0002: schema", { concurrency: CONC }, () => {
     try {
       const db = freshDb(dir);
       applyMigrations(db, 0);
-      db.exec(UNDO_V8);
+      db.exec(UNDO_V9 + UNDO_V8);
       db.exec("PRAGMA user_version = 7");
       const ins = db.prepare("INSERT INTO events(session_id, worktree, agent, kind, tool, turn, sandbox_bytes, returned_bytes, created_at, accessed_at) VALUES ('s','w','claude-code','cmd','Bash',?,?,?,1,1)");
       for (let i = 0; i < 3; i++) ins.run(i, 1000 + i, 10 + i);
@@ -698,8 +721,8 @@ describe("ADR-0002: schema", { concurrency: CONC }, () => {
       applyMigrations(db, 7);
       assert.equal(db.prepare("PRAGMA user_version").get().user_version, SCHEMA_VERSION);
       const after = db.prepare("SELECT * FROM events ORDER BY seq").all();
-      assert.deepEqual(after.map(({ subagent, ...r }) => r), before.map((r) => ({ ...r })));
-      assert.ok(after.every((r) => r.subagent === null));
+      assert.deepEqual(after.map(({ subagent, call_id, ...r }) => r), before.map((r) => ({ ...r })));
+      assert.ok(after.every((r) => r.subagent === null && r.call_id === null));
       db.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -713,7 +736,7 @@ describe("ADR-0002: schema", { concurrency: CONC }, () => {
     try {
       const db = freshDb(dir);
       applyMigrations(db, 0);
-      db.exec(UNDO_V8 + UNDO_V7);
+      db.exec(UNDO_V9 + UNDO_V8 + UNDO_V7);
       db.exec("PRAGMA user_version = 6");
       const src = db.prepare("INSERT INTO sources(session_id, worktree, agent, kind, label, bytes_total, chunk_count, created_ts, created_at, accessed_ts) VALUES (?,'w','claude-code','content',?,1,1,1,'t',1)");
       src.run("a", "a1");
@@ -749,7 +772,7 @@ describe("ADR-0002: schema", { concurrency: CONC }, () => {
     try {
       const db = freshDb(dir);
       applyMigrations(db, 0);
-      db.exec(UNDO_V8 + UNDO_V7);
+      db.exec(UNDO_V9 + UNDO_V8 + UNDO_V7);
       db.exec("PRAGMA user_version = 5");
       const src = db.prepare("INSERT INTO sources(session_id, worktree, agent, kind, label, bytes_total, chunk_count, created_ts, created_at, accessed_ts) VALUES ('s','w','claude-code',?,?,1,1,1,'t',1)");
       src.run("path", "data\\sqlite-fts5-docs.html");
@@ -959,8 +982,8 @@ describe("ADR-0002: cost row dedup", { concurrency: CONC }, () => {
     };
   }
 
-  test("[M5] SCHEMA_VERSION is 8 after the Usage/cost dedup migration (2), the search title + porter migration (3, D-SEARCH-3), the trigram table (4, D-SEARCH-4), line units (5, r3-ledger), path labels (6, D-PATH-LABEL-1), unit spans (7, D-1401-UNITS-SPAN-1) and events.subagent (8, D-1437-STATS-ROW-1)", () => {
-    assert.equal(SCHEMA_VERSION, 8);
+  test("[M5] SCHEMA_VERSION is 9 after the Usage/cost dedup migration (2), the search title + porter migration (3, D-SEARCH-3), the trigram table (4, D-SEARCH-4), line units (5, r3-ledger), path labels (6, D-PATH-LABEL-1), unit spans (7, D-1401-UNITS-SPAN-1) events.subagent (8, D-1437-STATS-ROW-1) and events.call_id (9, D-1440-CC-SUBAGENT-1)", () => {
+    assert.equal(SCHEMA_VERSION, 9);
   });
 
   test("[M5] cost-dedup/usage-events-idempotent-per-turn: 3 step-finish events in one turn journal once", async (t) => {

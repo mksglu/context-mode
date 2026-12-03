@@ -6,7 +6,8 @@ import { withWrite } from "../store/db.ts";
 
 const COLUMNS =
   "events(session_id, worktree, agent, kind, tool, key, path, ok, exit_code, bytes, body, turn," +
-  " sandbox_bytes, returned_bytes, created_at, accessed_at, subagent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+  " sandbox_bytes, returned_bytes, created_at, accessed_at, subagent, call_id)" +
+  " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 const INSERT_SQL = "INSERT INTO " + COLUMNS;
 // D-M5-arch-2, impl/06 A-stats-dedup-mechanism: one `cost` row per (session_id, turn), kept by the
 // partial unique index idx_events_cost_session_turn (schema v2). A duplicate is ignored, not an error.
@@ -26,6 +27,7 @@ export function appendEvent(db: DbHandle, row: NewJournalRow, at?: number): numb
       .run(
         row.session_id, row.worktree, row.agent, row.kind, row.tool, row.key, row.path, row.ok,
         row.exit_code, row.bytes, row.body, row.turn, row.sandbox_bytes, row.returned_bytes, now, now, row.subagent ?? null,
+        row.call_id ?? null,
       );
     // Read inside the same transaction, before commit (§10 step 3).
     if (res.changes === 1) return Number(res.lastInsertRowid);
@@ -89,5 +91,15 @@ export function ownCallRow(project: ProjectContext, ctx: ToolContext, name: stri
     turn: ctx.turn,
     sandbox_bytes: reply.sandboxBytes,
     returned_bytes: Buffer.byteLength(reply.text, "utf8"),
+    call_id: ctx.callId ?? null, // D-1440-CC-SUBAGENT-1
   };
+}
+
+// D-1440-CC-SUBAGENT-1 (#1440): the PostToolUse hook of an own ctx_* call names the subagent on the row the server wrote
+// for that call. Only a main-session row of this host changes; no row is added, so calls and savings stay the same.
+const TAG_SUBAGENT_SQL = "UPDATE events SET subagent = ? WHERE call_id = ? AND agent = ? AND subagent IS NULL";
+
+/** Set `subagent` on the own-call row with this call id. Returns the number of rows changed (0 or 1). */
+export function tagSubagent(db: DbHandle, callId: string, agent: string, subagent: string): number {
+  return withWrite(db, (h) => Number(h.raw.prepare(TAG_SUBAGENT_SQL).run(subagent, callId, agent).changes));
 }

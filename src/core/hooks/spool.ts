@@ -10,7 +10,7 @@ import {
 } from "../contracts/constants.ts";
 import type { Chunk, DbHandle, NewJournalRow, ProjectContext } from "../contracts/types.ts";
 import { metaGet, metaSet, openDb, withWrite } from "../store/db.ts";
-import { appendEvent } from "../journal/append.ts";
+import { appendEvent, tagSubagent } from "../journal/append.ts";
 import { deleteChunkRows, insertChunks, insertUnits, reserveSource, type SourceDraft } from "../store/fts.ts";
 import { chunkText } from "../index/chunk.ts";
 import { buildUnits } from "../index/units.ts";
@@ -20,7 +20,8 @@ import { buildUnits } from "../index/units.ts";
 export type SpoolOp =
   | { t: "row"; row: NewJournalRow; at: number }
   | { t: "src"; id: number | null; src: SourceDraft; text: string; max: number; units: boolean }
-  | { t: "seen"; key: string; add: Array<number | string> };
+  | { t: "seen"; key: string; add: Array<number | string> }
+  | { t: "sub"; callId: string; agent: string; subagent: string }; // D-1440-CC-SUBAGENT-1
 
 // D-1401-SEEN-SPOOL-1: a "seen" op (recall's sent-once list) carries this tag in its file name, so readSeen reads
 // only those small files back, never an output text.
@@ -69,6 +70,10 @@ export function spool(project: ProjectContext, op: SpoolOp): void {
 function runOp(db: DbHandle, op: SpoolOp, chunks: Chunk[] | undefined, cur: { op: SpoolOp }): number | null {
   if (op.t === "row") {
     appendEvent(db, op.row, op.at);
+    return null;
+  }
+  if (op.t === "sub") {
+    tagSubagent(db, op.callId, op.agent, op.subagent);
     return null;
   }
   if (op.t === "seen") {

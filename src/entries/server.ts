@@ -163,6 +163,8 @@ function grantedFromInput(responses: Record<string, unknown> | undefined): strin
 // Another session's scratchpad and the rest of the tmp root stay OUTSIDE_ROOT. A found folder is kept per process.
 const CC_AGENT: AgentId = "claude-code";
 const CC_SESSION_META = "claudecode/sessionId";
+// D-1440-CC-SUBAGENT-1: the call id Claude Code puts in tools/call _meta; its PostToolUse hook carries the same tool_use_id.
+const CC_CALL_META = "claudecode/toolUseId";
 const CC_TMP_ENV = "CLAUDE_CODE_TMPDIR";
 const CC_TMP_DEFAULT = "/tmp";
 const CC_USER_DIR_PREFIX = "claude-";
@@ -353,6 +355,7 @@ export async function startServer(argv: string[], env: NodeJS.ProcessEnv): Promi
         },
         sessionId: sessionIdOf(meta, agent, env, serverId),
         turn: metaNumber(meta, "turn") ?? 0,
+        ...(agent === CC_AGENT && metaString(meta, CC_CALL_META) !== undefined ? { callId: metaString(meta, CC_CALL_META) } : {}),
         signal: req.mcpReq.signal,
         clientInfo: server.server.getClientVersion(),
         protocolVersion: server.server.getNegotiatedProtocolVersion() ?? "",

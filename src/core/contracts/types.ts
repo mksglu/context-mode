@@ -51,6 +51,7 @@ export interface JournalRow {
   ok: 0 | 1; exit_code: number | null; bytes: number; body: string; turn: number;
   sandbox_bytes: number; returned_bytes: number; created_at: number; accessed_at: number;
   subagent?: string | null; // D-1437-STATS-ROW-1: subagent type of a host call (NULL = main session); agent stays the host id
+  call_id?: string | null; // D-1440-CC-SUBAGENT-1: the host's call id of an own ctx_* call (Claude Code tool_use_id), so its hook can name the subagent
 }
 export type NewJournalRow = Omit<JournalRow, "seq" | "created_at" | "accessed_at">;
 
@@ -65,7 +66,7 @@ export interface ProjectContext {
 }
 export type ProjectSourceKind = "env:CLAUDE_PROJECT_DIR" | "arg:--agent+cwd" | "arg:workspaceFolder" | "spawn-cwd" | "pi:ctx.cwd";
 
-export interface ToolContext { project: ProjectContext; sessionId: string; turn: number; signal: AbortSignal; clientInfo?: { name: string; version: string }; protocolVersion: string; piCwd?: string; hostPermission?: HostPermission; agent?: AgentId; hostRoots?: readonly string[]; } // hostRoots: folders the host granted this call besides the project (D-1398-HOST-ROOTS-1); piCwd: Pi ctx.cwd (D-R38-PI-D7-1); hostPermission: D-1331-OC-PERM-1; agent: the --agent id, so ctx_doctor answers when project throws (D-1410-DOCTOR-NO-PROJECT-1)
+export interface ToolContext { project: ProjectContext; sessionId: string; turn: number; signal: AbortSignal; clientInfo?: { name: string; version: string }; protocolVersion: string; piCwd?: string; hostPermission?: HostPermission; agent?: AgentId; hostRoots?: readonly string[]; callId?: string; } // callId: the host's id of this call (D-1440-CC-SUBAGENT-1); hostRoots: folders the host granted this call besides the project (D-1398-HOST-ROOTS-1); piCwd: Pi ctx.cwd (D-R38-PI-D7-1); hostPermission: D-1331-OC-PERM-1; agent: the --agent id, so ctx_doctor answers when project throws (D-1410-DOCTOR-NO-PROJECT-1)
 /** D-1331-OC-PERM-1: "wired" = the host permission check runs before each ctx_* tool; "missing" = the host build has no plugin permission API. */
 export type HostPermission = "wired" | "missing";
 // DEVIATIONS D-M2-2: the handler supplies the journal facts only it knows; the server stays the one
