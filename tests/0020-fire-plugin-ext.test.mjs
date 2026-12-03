@@ -118,6 +118,8 @@ describe("ADR-0020 fire, plugin and extension hosts", { concurrency: CONC }, () 
       });
       srv.close();
       const log = existsSync(logFile) ? readFileSync(logFile, "utf8") : "";
+      // D-OC-HOST-LOG-1: when the model got no tool message, the host log is the only witness (it is deleted with the temp dir).
+      if (bodies.length < 2) process.stderr.write("opencode fire: " + host.bin + " made " + bodies.length + " model request(s); host log tail:\n" + log.slice(-3000) + "\n");
       rmSync(d, { recursive: true, force: true });
       // opencode also sends side requests (title); the one that carries the tool result is the one to read
       const tools = bodies.flatMap((b) => JSON.parse(b).messages.filter((m) => m.role === "tool"));
