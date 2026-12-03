@@ -2,7 +2,7 @@
 // inlined (src/prompt/_generated.ts, impl/13 §2.2 step 3). M1 wires the store (DEVIATIONS D-M1-10,
 // D-M1-11, D-M1-T10-1); adapters (M3) and the tool modules (M2-M5) come with their own milestones.
 import { randomUUID } from "node:crypto";
-import { existsSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CLIENT_CAPABILITIES_META_KEY, McpServer, inputRequired, inputResponse, type ServerContext, type StandardSchemaWithJSON } from "@modelcontextprotocol/server";
@@ -155,6 +155,50 @@ function grantedFromInput(responses: Record<string, unknown> | undefined): strin
   return out;
 }
 
+// D-1436-CC-SCRATCHPAD-1 (#1436): Claude Code gives each session a scratchpad folder outside the project, lets the agent
+// read and write it with no prompt and tells it to keep temp files there, but does not list it in roots/list. Claude Code
+// 2.1.331 makes it as <CLAUDE_CODE_TMPDIR or /tmp>/claude-<uid>/<project slug>/<session id>/scratchpad (mode 0700). The
+// current session's scratchpad is a folder the host granted, by default with no setting; it is found by that structure
+// (one entry under claude-<uid> that holds <session id>/scratchpad, a real folder this uid owns), never by a pattern.
+// Another session's scratchpad and the rest of the tmp root stay OUTSIDE_ROOT. A found folder is kept per process.
+const CC_AGENT: AgentId = "claude-code";
+const CC_SESSION_META = "claudecode/sessionId";
+const CC_TMP_ENV = "CLAUDE_CODE_TMPDIR";
+const CC_TMP_DEFAULT = "/tmp";
+const CC_USER_DIR_PREFIX = "claude-";
+const CC_SCRATCHPAD_DIR = "scratchpad";
+const scratchpads = new Map<string, string>();
+
+function scratchpadOf(meta: Record<string, unknown> | undefined, env: NodeJS.ProcessEnv): string | undefined {
+  const uid = process.getuid?.();
+  const envKey = HOST_SESSION_ENV[CC_AGENT];
+  const sid = metaString(meta, CC_SESSION_META) ?? (envKey === undefined ? undefined : env[envKey]);
+  if (uid === undefined || sid === undefined || sid === "" || sid === "." || sid === ".." || sid.includes("/")) return undefined;
+  const userDir = join(env[CC_TMP_ENV] || CC_TMP_DEFAULT, CC_USER_DIR_PREFIX + uid);
+  const key = userDir + "\0" + sid;
+  const hit = scratchpads.get(key);
+  if (hit !== undefined) return hit;
+  if (!ownDir(userDir, uid)) return undefined;
+  for (const slug of readdirSync(userDir)) {
+    const sessionDir = join(userDir, slug, sid);
+    const dir = join(sessionDir, CC_SCRATCHPAD_DIR);
+    if (!ownDir(dir, uid) || !ownDir(sessionDir, uid) || !ownDir(join(userDir, slug), uid)) continue;
+    scratchpads.set(key, dir);
+    return dir;
+  }
+  return undefined;
+}
+
+// A real folder (not a link) that this uid owns: no step of the scratchpad path can lead elsewhere.
+function ownDir(p: string, uid: number): boolean {
+  try {
+    const st = lstatSync(p);
+    return st.isDirectory() && st.uid === uid;
+  } catch {
+    return false;
+  }
+}
+
 // The SDK types the 2026-07-28 envelope as {}; the client capabilities ride in it under CLIENT_CAPABILITIES_META_KEY.
 function listsRoots(envelope: object | undefined): boolean {
   const caps = (envelope as Record<string, unknown> | undefined)?.[CLIENT_CAPABILITIES_META_KEY];
@@ -282,7 +326,16 @@ export async function startServer(argv: string[], env: NodeJS.ProcessEnv): Promi
       const callArgv = fromRoots === undefined ? argv : [...argv, WORKSPACE_FOLDER_FLAG, fromRoots];
       // D-1398-HOST-ROOTS-1: Codex sends its grants on every call; Claude Code's roots arrive on the MRTR retry.
       const fromInput = grantedFromInput(req.mcpReq.inputResponses);
-      const hostRoots = [...grantedFromMeta(meta), ...(fromInput ?? [])];
+      const granted = [...grantedFromMeta(meta), ...(fromInput ?? [])];
+      // D-1436-CC-SCRATCHPAD-1: looked up only when a tool reads hostRoots (a path= / file= call), at most once per call.
+      let hostRoots: readonly string[] | undefined;
+      const hostRootsOf = (): readonly string[] | undefined => {
+        if (hostRoots === undefined) {
+          const scratchpad = agent === CC_AGENT ? scratchpadOf(meta, env) : undefined;
+          hostRoots = scratchpad === undefined ? granted : [...granted, scratchpad];
+        }
+        return hostRoots.length === 0 ? undefined : hostRoots;
+      };
       // §5 step 6a, 7a: resolved lazily, at most once per call, never cached across calls.
       let project: ProjectContext | undefined;
       const projectOf = (): ProjectContext => {
@@ -295,7 +348,9 @@ export async function startServer(argv: string[], env: NodeJS.ProcessEnv): Promi
           return projectOf();
         },
         ...(agent === undefined ? {} : { agent }), // D-1410-DOCTOR-NO-PROJECT-1
-        ...(hostRoots.length === 0 ? {} : { hostRoots }), // D-1398-HOST-ROOTS-1
+        get hostRoots(): readonly string[] | undefined {
+          return hostRootsOf(); // D-1398-HOST-ROOTS-1, D-1436-CC-SCRATCHPAD-1
+        },
         sessionId: sessionIdOf(meta, agent, env, serverId),
         turn: metaNumber(meta, "turn") ?? 0,
         signal: req.mcpReq.signal,
