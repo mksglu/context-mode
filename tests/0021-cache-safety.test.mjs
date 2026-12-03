@@ -577,6 +577,24 @@ describe("ADR-0021 Pi cache break guard", () => {
     for (let i = 1; i < seen.length; i++) assert.equal(seen[i], seen[0], "turn " + (i + 1) + " system prompt differs from turn 1");
   });
 
+  test("pi cache: a restart or resume of the same session sends the same system prompt bytes (#1431)", async () => {
+    // A prior session in this project leaves history, so the first start of a session gets the resume hint.
+    const old = fakeHost("cache-1431-old");
+    await old.input("earlier work");
+    await old.turn();
+    const first = fakeHost("cache-1431"); // process 1
+    await first.input("first prompt");
+    const t1 = await first.turn();
+    await first.input("second prompt");
+    assert.equal(await first.turn(), t1, "turn 2 of process 1 differs from turn 1");
+    const resumed = fakeHost("cache-1431"); // process 2: pi --session on the same session file
+    await resumed.input("resumed prompt");
+    const r1 = await resumed.turn();
+    assert.ok(r1.includes(INSTRUCTIONS), "INSTRUCTIONS stay in the system prompt after a restart");
+    assert.equal(Buffer.byteLength(r1), Buffer.byteLength(t1), "restart changes the system prompt size");
+    assert.equal(r1, t1, "restart of the same session changes the system prompt");
+  });
+
   test("pi cache: after a compaction the new system prompt stays byte-identical on every later turn", async () => {
     const host = fakeHost("cache-s2");
     await host.input("first prompt");
