@@ -5,7 +5,7 @@ import { describe, test } from "node:test";
 import { CONC } from "./_lib/concurrency.mjs";
 import { spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import ts from "typescript";
@@ -1040,6 +1040,41 @@ exit 127`);
       assert.ok(doc.agents[0].reason.startsWith("copilot not installed: run npm install -g @github/copilot"), doc.agents[0].reason);
     });
   }
+
+  // D-COPILOT-PRIVATE-DIR-1 (#1432): Copilot CLI refuses a storage dir that group or others can write ("The storage
+  // directory is writable by group or other users ..."), and makes ~/.copilot itself with mode 700. The VS Code hook file
+  // and the shared skills dir live under ~/.copilot (ADR-0020), so setup makes that dir the same private way, under any
+  // umask. A dir that is already open to group or others is named with its one fix, from its mode bits.
+  test("setup: under umask 002 a vscode setup leaves ~/.copilot private (700), the mode Copilot CLI makes it with (D-COPILOT-PRIVATE-DIR-1, #1432)", { skip: process.platform === "win32" && "POSIX dir modes" }, async (t) => {
+    const s = sandbox(t);
+    const old = process.umask(0o002); // the Linux user-private-group default
+    t.after(() => process.umask(old));
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["vscode"], runId: "u" });
+    assert.equal(res.exitCode, 0, JSON.stringify(res.agents));
+    const dir = path.join(s.home, ".copilot");
+    assert.equal(existsSync(dir), true, "the vscode hook file sits under ~/.copilot");
+    assert.equal((statSync(dir).mode & 0o777).toString(8), "700", "Copilot CLI refuses a group- or other-writable storage dir");
+  });
+
+  test("setup and doctor: a group-writable ~/.copilot is FAIL with the one fix chmod go-w <dir>, not setup again (D-COPILOT-PRIVATE-DIR-1, #1432)", { skip: process.platform === "win32" && "fake agent binaries are sh scripts" }, async (t) => {
+    const s = sandbox(t);
+    const dir = path.join(s.home, ".copilot");
+    mkdirSync(dir, { recursive: true });
+    chmodSync(dir, 0o775);
+    // The host check of Copilot CLI 1.0.119: the storage dir (not HOME, not its subdirs) must not be group/other-writable.
+    fakeBin(s.root, "copilot", `if [ -n "$(find "${dir}" -maxdepth 0 \\( -perm -020 -o -perm -002 \\))" ]; then
+  echo "Error: The storage directory is writable by group or other users. Choose a private COPILOT_HOME, or review write permissions on a directory you own; preserve installation metadata." >&2
+  exit 1
+fi
+exit 0`);
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["copilot-cli"], runId: "p" });
+    const a = res.agents[0];
+    assert.equal(a.status, "FAIL", JSON.stringify(a, null, 2));
+    assert.equal(a.fix, `chmod go-w ${dir}`, JSON.stringify(a, null, 2));
+    const doc = await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["copilot-cli"] });
+    assert.equal(doc.agents[0].status, "FAIL", JSON.stringify(doc.agents[0], null, 2));
+    assert.equal(doc.agents[0].fix, `chmod go-w ${dir}`, JSON.stringify(doc.agents[0], null, 2));
+  });
 
   // D-US-1 (upgrade-sync): Claude Code runs a copy of the package under ~/.claude/plugins/cache/<mp>/context-mode/<version>
   // and records it in ~/.claude/plugins/installed_plugins.json. npm i -g does not refresh that copy.
