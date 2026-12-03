@@ -1187,6 +1187,7 @@ async function enableCopilotHooks(row: CheckRow, ctx: SetupContext, run: Run): P
   try { edit = editHostConfigText(row.id, settings, text ?? "", "jsonc", [[["disabledHooks"], next]]); }
   catch (e) { if (e instanceof CtxError) throw new Error(parseFail(row, settings)); throw e; }
   assertWritable(row, settings);
+  makeCopilotDirs([settings], ctx);
   const raw = readRaw(settings);
   run.record({ agent: row.id, file: settings, existed: raw !== undefined }, raw);
   atomicWrite(settings, raw === undefined ? edit.text : withLayout(edit.text, hostLayout(raw)));
@@ -1257,6 +1258,28 @@ function undo(dir: string, entries: Entry[], env: SetupContext["env"]): void {
     if (e.existed && e.backup) atomicWrite(e.file, readFileSync(path.join(dir, e.backup), "utf8"));
     else unlinkWithRetry(e.file); // D-WIN-ATOMIC-4
   }
+}
+
+/** D-COPILOT-PRIVATE-DIR-1 (#1432): Copilot CLI makes its storage dir (COPILOT_HOME, else ~/.copilot) with mode 700 and refuses
+ *  one that group or others can write. The VS Code hook file sits under ~/.copilot too (ADR-0020), so setup makes a missing
+ *  storage dir the same private way, under any umask. */
+function copilotDirs(ctx: SetupContext): string[] {
+  const own = copilotDirOf(ctx.env, ctx.home);
+  const home = path.join(ctx.home, ".copilot");
+  return own === home ? [own] : [own, home];
+}
+function makeCopilotDirs(files: string[], ctx: SetupContext): void {
+  for (const dir of copilotDirs(ctx)) {
+    if (!existsSync(dir) && files.some((f) => f.startsWith(dir + path.sep))) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+}
+/** The Copilot CLI storage dir when group or others can write it (mode bits; POSIX only), else undefined. */
+function openCopilotDir(row: CheckRow, ctx: SetupContext): string | undefined {
+  if (row.id !== "copilot-cli" || process.platform === "win32") return undefined;
+  const dir = copilotDirOf(ctx.env, ctx.home);
+  let mode: number;
+  try { mode = statSync(dir).mode; } catch { return undefined; }
+  return (mode & 0o022) !== 0 ? dir : undefined;
 }
 
 /** #1429 D-1429-LOCK-1: a setup run ends well before this (every agent at INSTALL_TIMEOUT_MS plus its verify). A lock
@@ -1362,6 +1385,8 @@ async function setupRow(row: CheckRow, ctx: SetupContext, run: Run, dryRun: bool
     res.bin = hb.file;
   }
   if (!row.config && !row.cli) return { ...res, status: "SKIPPED", reason: `${row.id}: no setup path in the registry` };
+  const open = openCopilotDir(row, ctx); // D-COPILOT-PRIVATE-DIR-1: the host refuses this dir, so its mode is the one fix
+  if (open) return { ...res, status: "FAIL", reason: `${open} is writable by group or others; Copilot CLI keeps its storage dir private`, fix: `chmod go-w ${open}` };
   let plan: Plan;
   try {
     const ls = needsBin ? list() : { status: undefined, check: undefined, broken: undefined };
@@ -1376,6 +1401,7 @@ async function setupRow(row: CheckRow, ctx: SetupContext, run: Run, dryRun: bool
   res.changes = [...plan.edits.flatMap((e) => e.changes), ...[...plan.cli, ...plan.refresh].map((args) => ({ command: [row.cli!.bin, ...args] }))];
   if (dryRun) return res;
   try {
+    makeCopilotDirs(plan.edits.map((e) => e.file), ctx);
     for (const e of plan.edits) {
       assertWritable(row, e.file);
       const raw = readRaw(e.file); // the backup holds the bytes as they were, BOM and CRLF included
