@@ -633,8 +633,10 @@ describe("ADR-0020 plugins", () => {
       assert.equal(tools.size, 9);
       for (const [name, t] of tools) {
         assert.equal(t.loadMode, "essential", name);
-        const { loadMode, execute, ...rest } = t;
+        // D-1438-CORRECTED-CALL-1: prepareArguments runs before Pi's own schema check so a bad call gets checkCall's line.
+        const { loadMode, execute, prepareArguments, ...rest } = t;
         assert.equal(typeof execute, "function", name);
+        assert.equal(typeof prepareArguments, "function", name);
         assert.deepEqual(Object.keys(rest), ["name", "label", "description", "parameters"], name);
         assert.equal(rest.label, name);
         assert.equal(typeof rest.description, "string");
