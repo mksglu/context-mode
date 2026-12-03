@@ -136,7 +136,7 @@ export async function runDoctorChecks(ctx: ToolContext, adapter: AdapterRow, hos
     D6: () => checkMcp(ctx, adapter),
     D7: () => checkProject({ project, adapter, piCwd: host.piCwd }),
     D8: async () => {
-      const r = await checkDb(project);
+      const r = await checkDb(project, { bundleDir: host.bundleDir, version: bundleVersion(host.bundleDir), sha: BUNDLE_SHA }); // D-1425-D8-NEWER-1
       integrityFailed = r.integrityFailed;
       orphan = r.orphan;
       return r.row;

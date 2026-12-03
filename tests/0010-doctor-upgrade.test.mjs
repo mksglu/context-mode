@@ -2243,7 +2243,7 @@ describe("ADR-0010 ctx_doctor tool: all checks and order", { concurrency: CONC }
     const { ctx } = await doctor(home);
     mkdirSync(ctx.project.projectDir, { recursive: true });
     const db = new DatabaseSync(ctx.project.dbPath);
-    db.exec("PRAGMA user_version = 999;"); // stale schema
+    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION - 1};`); // stale schema: an older db; a higher one is D-1425-D8-NEWER-1
     db.close();
     const stale = (await doctor(home)).rows.find((r) => r.id === "D8");
     assert.equal(stale.status, "FAIL");

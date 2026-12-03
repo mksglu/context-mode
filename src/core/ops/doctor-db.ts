@@ -6,11 +6,11 @@
 import { existsSync, statSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import {
-  D2_SQLITE_DETAIL, D8_INTEGRITY_DETAIL, D8_ORPHAN_DETAIL, D8_ORPHAN_FIX, DB_SHM_SUFFIX, DB_WAL_SUFFIX, D8_INTEGRITY_FIX, D8_STALE_SCHEMA_DETAIL, D9_INDEX_DETAIL,
+  D2_SQLITE_DETAIL, D8_INTEGRITY_DETAIL, D8_ORPHAN_DETAIL, D8_ORPHAN_FIX, DB_SHM_SUFFIX, DB_WAL_SUFFIX, D8_INTEGRITY_FIX, D8_NEWER_SCHEMA_DETAIL, D8_NEWER_SCHEMA_FIX, D8_STALE_SCHEMA_DETAIL, D9_INDEX_DETAIL,
   DB_TIMEOUT_MS, DOCTOR_FIX_UPGRADE, DOCTOR_LABEL, DOCTOR_PASS_DETAIL, INTEGRITY_OK, PRAGMA_INTEGRITY_CHECK,
   SCHEMA_VERSION, SQLITE_CORRUPT_CODE, SQLITE_MODULE, SQLITE_NOTADB_CODE, SQLITE_PRIMARY_CODE_MASK,
 } from "../contracts/constants.ts";
-import type { OrphanFile } from "../contracts/constants.ts";
+import type { DbSelf, OrphanFile } from "../contracts/constants.ts";
 import type { DoctorRow, ProjectContext } from "../contracts/types.ts";
 import { openReadOnlyHandle } from "../store/open-read.ts";
 
@@ -49,7 +49,7 @@ function openRead(sqlite: SqliteModule, path: string): DatabaseSync {
 // One cell of a one-column PRAGMA/SELECT row.
 const cell = (row: unknown): unknown => Object.values(row as Record<string, unknown>)[0];
 
-/** Sub-check 1: PRAGMA user_version against SCHEMA_VERSION. Any other value is stale (D-M5-D4-1). */
+/** Sub-check 1: PRAGMA user_version against SCHEMA_VERSION. Lower is stale (D-M5-D4-1); higher is a newer copy's db (D-1425-D8-NEWER-1). */
 function readSchema(raw: DatabaseSync): number {
   return Number(cell(raw.prepare("PRAGMA user_version").get()));
 }
@@ -80,7 +80,8 @@ function orphanFiles(dbPath: string): OrphanFile[] {
   return files.length > 0 && !existsSync(dbPath) ? files : [];
 }
 
-export async function checkDb(project: ProjectContext): Promise<DbCheck> {
+/** `self` is the running copy (bundleDir, package.json version, build sha); D8 names it when the db is newer (D-1425-D8-NEWER-1). */
+export async function checkDb(project: ProjectContext, self?: DbSelf): Promise<DbCheck> {
   const clean = { schemaStale: false, integrityFailed: false, orphan: [] as OrphanFile[] };
   // D-ORPHAN-WAL-1: openDb answers DB_GONE in this state, so D8 names it; the doctor run then moves the files aside.
   const orphan = orphanFiles(project.dbPath);
@@ -103,6 +104,7 @@ export async function checkDb(project: ProjectContext): Promise<DbCheck> {
     const integrityFailed = failsOnCorrupt(() => !integrityOk(db));
     // Both failed: the integrity cause shows, because the heal runs first; stale shows next run (D-M5-D4-3).
     if (integrityFailed) return { row: fail(D8_INTEGRITY_DETAIL, D8_INTEGRITY_FIX), schemaStale, integrityFailed, orphan: [] };
+    if (schemaStale && got !== null && got > SCHEMA_VERSION) return { row: fail(D8_NEWER_SCHEMA_DETAIL(got, SCHEMA_VERSION, self), D8_NEWER_SCHEMA_FIX(self)), schemaStale, integrityFailed, orphan: [] };
     if (schemaStale && got !== null) return { row: fail(D8_STALE_SCHEMA_DETAIL(got, SCHEMA_VERSION), DOCTOR_FIX_UPGRADE), schemaStale, integrityFailed, orphan: [] };
     return { row: pass("D8", DOCTOR_PASS_DETAIL), ...clean };
   } catch (err) {

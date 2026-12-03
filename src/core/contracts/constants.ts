@@ -630,6 +630,18 @@ export const D7_FIX = "restart the agent in the correct directory";
 export function D7_NO_PROJECT_DETAIL(kind: string): string { return `Project source ${kind} is missing`; } // D-1410-DOCTOR-NO-PROJECT-1
 export const DOCTOR_NEEDS_PROJECT_DETAIL = "runs once the project resolves; D7 names the project source"; // D-1410-DOCTOR-NO-PROJECT-1
 export function D8_STALE_SCHEMA_DETAIL(got: number, want: number): string { return `stale schema (v${got}, expected v${want})`; }
+// D-1425-D8-NEWER-1 (#1425): user_version above SCHEMA_VERSION means a newer context-mode wrote the db and this copy is
+// the older one (e.g. an npm global install next to the Codex plugin). The store never downgrades (impl/02 §184), so
+// D8 names this copy; its own update or remove brings both copies to one version. The db stays as it is.
+export interface DbSelf { bundleDir: string; version?: string; sha?: string; }
+const selfLabel = (self: DbSelf): string => `${self.version === undefined ? "" : ` ${self.version}`}${self.sha === undefined ? "" : ` (${self.sha.slice(0, 7)})`}`;
+export function D8_NEWER_SCHEMA_DETAIL(got: number, want: number, self?: DbSelf): string {
+  const copy = self === undefined ? "this copy" : `this copy${selfLabel(self)} at ${self.bundleDir}`;
+  return `context.db is v${got} from a newer context-mode; ${copy} reads v${want}, your data stays as it is`;
+}
+export function D8_NEWER_SCHEMA_FIX(self?: DbSelf): string {
+  return `update or remove the older context-mode${self === undefined ? "" : ` at ${self.bundleDir}`} with its own install command, then restart the agent`;
+}
 export const D8_INTEGRITY_DETAIL = "integrity_check failed";
 export const D8_INTEGRITY_FIX = "doctor will heal context.db on the next run";
 export const D8_HEALED_LOSSLESS_DETAIL = "healed (lossless)";
