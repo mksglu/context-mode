@@ -16,7 +16,7 @@ import { dataRootOf, homeDirOf } from "../core/project/config-dir.ts";
 import { formUrl } from "../core/ops/doctor-issue.ts";
 import { formatError } from "../core/contracts/errors.ts";
 import { nodeTooOld } from "../core/hooks/fallback.ts";
-import { buildRegistry, detectAgents, printPlan, printText, runDoctor, runRemove, runSetup } from "../setup/index.ts";
+import { buildRegistry, detectAgents, LOCK_HELD, printPlan, printText, runDoctor, runRemove, runSetup } from "../setup/index.ts";
 import type { AgentResult, SetupContext, SetupResult } from "../setup/index.ts";
 import { HELP, parseFlags, UsageError, type Command, type Flags } from "./args.ts";
 
@@ -231,9 +231,13 @@ async function finish(ui: Ui, command: string, res: SetupResult, writeReport: bo
   else if (ui.clack) ui.clack.note(table(res.agents), "Summary");
   else out(table(res.agents));
   if (ui.f.verbose && !ui.f.json) for (const l of verboseLines(res.agents)) err(l);
-  if (res.error) err(`FAIL ${command}: ${res.error}. Fix: context-mode ${command}${command === "setup" ? " --repair" : ""}`);
+  // #1429 D-1429-LOCK-1: a held lock is another run in progress, not a bug: its error names the holder and the fix
+  // (setup --repair takes the same lock), and it writes no report.
+  const lockHeld = res.error?.startsWith(LOCK_HELD) === true;
+  if (lockHeld) err(`${command}: ${res.error}`);
+  else if (res.error) err(`FAIL ${command}: ${res.error}. Fix: context-mode ${command}${command === "setup" ? " --repair" : ""}`);
   for (const l of failLines(res.agents)) err(l);
-  if (res.exitCode !== EXIT_OK) await report(ui, command, res, writeReport);
+  if (res.exitCode !== EXIT_OK && !lockHeld) await report(ui, command, res, writeReport);
   return res.exitCode;
 }
 
@@ -265,7 +269,7 @@ async function remove(ui: Ui): Promise<number> {
   const r = runRemove({ home: ui.ctx.home, env: ui.ctx.env });
   if (ui.f.json) out(JSON.stringify(r));
   else out(`Restored ${r.restored} file(s).`);
-  if (r.error) err(`FAIL remove: ${r.error}. Fix: context-mode setup --remove --yes`);
+  if (r.error) err(r.error.startsWith(LOCK_HELD) ? `remove: ${r.error}` : `FAIL remove: ${r.error}. Fix: context-mode setup --remove --yes`);
   return r.exitCode;
 }
 

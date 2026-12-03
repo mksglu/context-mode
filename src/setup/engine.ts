@@ -1259,17 +1259,32 @@ function undo(dir: string, entries: Entry[], env: SetupContext["env"]): void {
   }
 }
 
-function takeLock(root: string, runId: string): string | undefined {
+/** #1429 D-1429-LOCK-1: a setup run ends well before this (every agent at INSTALL_TIMEOUT_MS plus its verify). A lock
+ *  older than it is left over (pid reused after kill -9 or a closed terminal, pid 1), so the next run takes it over,
+ *  as ADR-0019 says: "the next run sees the lock, finishes or rolls back". */
+const LOCK_STALE_MS = 45 * 60_000; // 11 agents x (120 s install + 10 s verify rounds) stays under it
+
+/** The lock is held: the error names the holder (pid, runId, age) and the step that fixes it. */
+export const LOCK_HELD = "setup lock held";
+
+function takeLock(root: string, runId: string, again: string): string | undefined {
   const file = path.join(root, LOCK_FILE);
   mkdirSync(root, { recursive: true });
   for (let attempt = 0; attempt < 2; attempt++) {
-    try { writeFileSync(file, JSON.stringify({ pid: process.pid, runId }), { flag: "wx" }); return undefined; }
+    try { writeFileSync(file, JSON.stringify({ pid: process.pid, runId, startedAt: Date.now() }), { flag: "wx" }); return undefined; }
     catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-      let pid = 0;
-      try { pid = Number(JSON.parse(readFileSync(file, "utf8")).pid); } catch { /* unreadable lock = stale */ }
-      if (pid && pidAlive(pid)) return `setup lock ${file} is held by pid ${pid}; wait for that run or remove the lock`;
-      rmSync(file, { force: true }); // stale lock from a dead run
+      let pid = 0; let holder = "?"; let startedAt = 0;
+      try {
+        const l = JSON.parse(readFileSync(file, "utf8")) as { pid?: unknown; runId?: unknown; startedAt?: unknown };
+        pid = Number(l.pid); holder = String(l.runId ?? "?");
+        startedAt = typeof l.startedAt === "number" ? l.startedAt : statSync(file).mtimeMs; // a 2.2.4 lock has no startedAt
+      } catch { /* unreadable lock = stale */ }
+      const age = Date.now() - startedAt;
+      if (pid && age < LOCK_STALE_MS && pidAlive(pid)) {
+        return `${LOCK_HELD}: ${file} belongs to pid ${pid} (run ${holder}, started ${Math.max(0, Math.round(age / 1000))} s ago). Fix: wait for that run to end, then run ${again}`;
+      }
+      rmSync(file, { force: true }); // stale lock: a dead run, or older than any setup run
     }
   }
   return `setup lock ${file} could not be taken`;
@@ -1308,7 +1323,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
   const ids = opts.agents ?? detectAgents(reg, ctx);
   const root = dataRootOf(ctx.env, ctx.home); // #1318 D-DATA-DIR-ENV-1
   if (!opts.dryRun) {
-    const held = takeLock(root, runId);
+    const held = takeLock(root, runId, "context-mode setup again");
     if (held) return { exitCode: 1, agents: [], error: held };
   }
   const run = new Run(root, runId);
@@ -1532,7 +1547,7 @@ export function runRemove(opts: { home: string; env?: SetupContext["env"] }): { 
   const root = dataRootOf(env, opts.home); // #1318 D-DATA-DIR-ENV-1
   const base = path.join(root, BACKUP_DIR);
   if (!existsSync(base)) return { exitCode: 0, restored: 0 };
-  const held = takeLock(root, "remove");
+  const held = takeLock(root, "remove", "context-mode setup --remove --yes again");
   if (held) return { exitCode: 1, restored: 0, error: held };
   let restored = 0;
   try {
