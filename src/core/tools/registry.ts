@@ -72,22 +72,83 @@ export function callExample(tool: RegisteredTool<unknown>): string {
   return a < 0 || b < 0 ? tool.name + "({})" : tool.description.slice(a + 1, b);
 }
 
+// #1438: the example's arguments as an object. The example is `name({key:<JSON>,...})`; a one-pass scan
+// quotes each bare key outside a string, then JSON.parse reads it. Parsed once per tool.
+const EXAMPLE_ARGS = new Map<string, Record<string, unknown>>();
+function exampleArgs(tool: RegisteredTool<unknown>): Record<string, unknown> {
+  const cached = EXAMPLE_ARGS.get(tool.name);
+  if (cached !== undefined) return cached;
+  const call = callExample(tool);
+  const src = call.slice(tool.name.length + 1, -1);
+  let json = "";
+  let inString = false;
+  let keyStart = -1;
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i] as string;
+    if (inString) {
+      json += c;
+      if (c === "\\") json += src[++i] ?? "";
+      else if (c === '"') inString = false;
+    } else if (keyStart >= 0) {
+      if (c === ":") { json += '"' + src.slice(keyStart, i) + '":'; keyStart = -1; }
+    } else {
+      json += c;
+      if (c === '"') inString = true;
+      else if ((c === "{" || c === ",") && src[i + 1] !== undefined && src[i + 1] !== '"' && src[i + 1] !== "}" && src[i + 1] !== "{" && src[i + 1] !== "[") keyStart = i + 1;
+    }
+  }
+  let args: Record<string, unknown> = {};
+  try {
+    const v = JSON.parse(json === "" ? "{}" : json) as unknown;
+    if (v !== null && typeof v === "object" && !Array.isArray(v)) args = v as Record<string, unknown>;
+  } catch {
+    // a description without an object example: the corrected call falls back to the example text
+  }
+  EXAMPLE_ARGS.set(tool.name, args);
+  return args;
+}
+
+// The longest corrected call the line echoes back; a longer one (a big `code`) shows the example instead.
+const CORRECTED_CALL_CAP = 300;
+
+// #1438: the exact correct call built from the caller's own arguments: the example's values, then each
+// caller value the schema accepts. A {code} call to ctx_execute becomes ctx_execute({language:"shell",code:<theirs>}).
+function correctedCall(tool: RegisteredTool<unknown>, input: unknown): string {
+  const example = callExample(tool);
+  if (input === null || typeof input !== "object" || Array.isArray(input)) return example;
+  let args: Record<string, unknown> = { ...exampleArgs(tool) };
+  if (!tool.schema.safeParse(args).success) return example;
+  for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+    const next = { ...args, [key]: value };
+    if (tool.schema.safeParse(next).success) args = next;
+  }
+  const call = tool.name + "({" + Object.entries(args).map(([k, v]) => k + ":" + JSON.stringify(v)).join(",") + "})";
+  return call.length <= CORRECTED_CALL_CAP ? call : example;
+}
+
 // One isError line for a call with {} or a wrong shape: what was wrong, then the exact correct call. Never a stack.
-export function invalidCallLine(tool: RegisteredTool<unknown>, issues: readonly { path: readonly PropertyKey[]; message: string }[]): string {
+export function invalidCallLine(tool: RegisteredTool<unknown>, issues: readonly { path: readonly PropertyKey[]; message: string }[], input?: unknown): string {
+  const given = input !== null && typeof input === "object" && !Array.isArray(input) ? (input as Record<PropertyKey, unknown>) : undefined;
   const parts: string[] = [];
+  // #1438: when every issue is a top-level field the caller left out, the corrected call keeps the caller's args.
+  let onlyMissing = given !== undefined && issues.length > 0;
+  for (const issue of issues) {
+    if (issue.path.length !== 1 || (issue.path[0] as PropertyKey) in (given ?? {})) onlyMissing = false;
+  }
   for (const issue of issues.slice(0, 3)) {
     const where = issue.path.length === 0 ? "" : issue.path.map(String).join(".") + ": ";
-    let one = (where + issue.message).split("\n").join(" ").trim();
+    // "missing" is the word Pi and the MCP SDK use for a left-out field.
+    let one = (where + (onlyMissing ? "missing" : issue.message)).split("\n").join(" ").trim();
     while (one.endsWith(".")) one = one.slice(0, -1);
     parts.push(one);
   }
   const detail = parts.length === 0 ? "Invalid arguments" : parts.join("; ");
-  return tool.name + ": " + detail + ". Correct call: " + callExample(tool);
+  return tool.name + ": " + detail + ". Correct call: " + (onlyMissing ? correctedCall(tool, given) : callExample(tool));
 }
 
 export type CallCheck = { ok: true; data: unknown } | { ok: false; line: string };
 
 export function checkCall(tool: RegisteredTool<unknown>, input: unknown): CallCheck {
   const parsed = tool.schema.safeParse(input);
-  return parsed.success ? { ok: true, data: parsed.data } : { ok: false, line: invalidCallLine(tool, parsed.error.issues) };
+  return parsed.success ? { ok: true, data: parsed.data } : { ok: false, line: invalidCallLine(tool, parsed.error.issues, input) };
 }

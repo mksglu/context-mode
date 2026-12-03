@@ -34,6 +34,8 @@ export interface PiTool {
   parameters: unknown;
   /** OMP: "essential" lists the tool as a top-level tool (OMP docs/extensions.md:826). Pi ignores the field. */
   loadMode?: "essential" | "discoverable";
+  /** Pi >= 1.7 (pi-agent-core agent-loop.js prepareToolCallArguments): runs before Pi's schema check; a throw is the tool result. */
+  prepareArguments?(args: unknown): unknown;
   execute(toolCallId: string, params: unknown, signal?: AbortSignal): Promise<PiToolResult>;
 }
 
@@ -207,6 +209,13 @@ export function hostExtension(pi: PiApi, host: PiHostId = "pi"): void {
       description: tool.description,
       parameters: z.toJSONSchema(tool.schema),
       loadMode: "essential",
+      // #1438: Pi checks `parameters` before execute, so a bad call got Pi's multi-line text. This hook runs first
+      // and throws our one line with the corrected call; a good call passes through unchanged (same object).
+      prepareArguments: (args: unknown): unknown => {
+        const checked = checkCall(tool, args);
+        if (!checked.ok) throw new Error(checked.line);
+        return args;
+      },
       execute: async (_toolCallId, params, signal) => toPi(await runTool(tool, params, signal)),
     };
   }

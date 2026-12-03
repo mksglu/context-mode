@@ -204,6 +204,15 @@ describe("ADR-0007 call shape on every host", () => {
   }
   const requiredOf = (tool) => z.toJSONSchema(tool.schema, { target: "draft-2020-12", io: "input" }).required ?? [];
   const oneLine = (text) => !text.includes("\n") && !text.includes("\n    at ") && !text.includes("ZodError");
+  // D-CALL-SHAPE-1 + #1438: the line ends with "Correct call: <call>"; that call is the description's example or
+  // the caller's own args plus the missing fields, and the tool's own schema accepts it.
+  const showsCorrectCall = (text, tool) => {
+    const at = text.lastIndexOf("Correct call: ");
+    if (at < 0) return false;
+    const call = text.slice(at + "Correct call: ".length);
+    if (!call.startsWith(tool.name + "(") || !call.endsWith(")")) return false;
+    return tool.schema.safeParse(vm.runInNewContext("(" + call.slice(tool.name.length + 1, -1) + ")")).success;
+  };
 
   for (const tool of TOOLS) {
     test(`${tool.name}: description leads with one exact example call that its own schema accepts`, () => {
@@ -255,7 +264,7 @@ describe("ADR-0007 call shape on every host", () => {
       const out = checkCall(tool, input);
       assert.equal(out.ok, false);
       assert.ok(oneLine(out.line), out.line);
-      assert.ok(out.line.includes(exampleOf(tool.description)), out.line);
+      assert.ok(showsCorrectCall(out.line, tool), out.line);
     });
   }
 
@@ -273,7 +282,7 @@ describe("ADR-0007 call shape on every host", () => {
       const pi = await fakePi();
       await assert.rejects(
         () => pi.get(name).execute("c1", input),
-        (err) => oneLine(err.message) && err.message.includes(exampleOf(tool.description)),
+        (err) => oneLine(err.message) && showsCorrectCall(err.message, tool),
       );
     });
 
@@ -283,7 +292,7 @@ describe("ADR-0007 call shape on every host", () => {
       const out = await registered.get(name).execute(input, { sessionID: "oc-1" });
       assert.equal(typeof out, "string");
       assert.ok(oneLine(out), out);
-      assert.ok(out.includes(exampleOf(tool.description)), out);
+      assert.ok(showsCorrectCall(out, tool), out);
     });
   }
 
