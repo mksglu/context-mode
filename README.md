@@ -598,6 +598,7 @@ Commands in the agent: `/ctx-stats` shows the `ctx_stats` result, `/ctx-doctor` 
 - Doctor and the debug report remove secrets by their structure before they print.
 
 Code from `ctx_execute` runs on your host as your user, with your files, your network and your environment except the preload variables, so keep your agent's own permission prompts on. Here "sandbox" means the output stays in the sandbox and out of the context.
+Your agent's Bash deny rules also apply to `ctx_execute` code in every language. They match the code text your agent sends, and your operating system decides which files that code can open.
 What the plugin stores, where, and how to delete it: [Privacy](https://contextmode.ai/docs/engine/privacy?utm_source=github&utm_medium=readme&utm_content=privacy).
 
 ## Context Mode Gateway
