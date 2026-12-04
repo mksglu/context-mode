@@ -2943,6 +2943,23 @@ describe("PRD-v2 section 10: saving on live payload shapes", () => {
     assert.ok(r !== undefined && Buffer.byteLength(r.content[0].text) < Buffer.byteLength(big) / 2, "pi local:// read is replaced");
   });
 
+  // D-0027-LOSTBET-1 case b on the omp row (#1446): a ranged read written in the path (D-1392-OMP-RANGE-1) after a
+  // replaced full read of the same file is a lost bet, the same as an offset/limit read. The next full read of that
+  // file in the session passes whole up to OUTPUT_CAP. Repro on main 285ae98b and npm 2.2.6: it was replaced again.
+  test("omp: a ranged `read` (path:N-M) after a replaced full read marks the lost bet; the next full read passes whole (#1446)", async (t) => {
+    const { repo } = sandbox(t);
+    let big = "";
+    for (let i = 0; Buffer.byteLength(big) < REPLACE_TRIGGER_BYTES * 2; i++) big += "line " + i + " notes rule text alpha beta gamma\n";
+    assert.ok(Buffer.byteLength(big) > REPLACE_TRIGGER_BYTES && Buffer.byteLength(big) <= OUTPUT_CAP, "the file is a replace candidate under OUTPUT_CAP");
+    writeFileSync(path.join(repo, "logs", "notes.md"), big);
+    const { handlers, ctx } = await ompHandlers(repo);
+    const read = (id, p) => handlers.tool_result({ type: "tool_result", toolCallId: id, toolName: "read", input: { path: p },
+      content: [{ type: "text", text: big }], isError: false, details: undefined }, ctx);
+    assert.ok((await read("lb1", "logs/notes.md")) !== undefined, "the first full read is a bet: replaced");
+    assert.equal(await read("lb2", "logs/notes.md:1-120"), undefined, "the ranged read reaches the model whole (D-1392-OMP-RANGE-1)");
+    assert.equal(await read("lb3", "logs/notes.md"), undefined, "the bet on logs/notes.md was lost: the next full read passes whole");
+  });
+
   test("gemini AfterTool of a bounded read_file (offset/limit) is not replaced (#1314)", async (t) => {
     const { repo, big, env } = sandbox(t);
     const out = await handleHook("gemini", { session_id: "g1", transcript_path: "", cwd: repo, hook_event_name: "AfterTool", timestamp: "2026-11-05T00:00:00Z",
