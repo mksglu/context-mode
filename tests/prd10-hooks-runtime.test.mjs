@@ -459,6 +459,33 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
     }
   });
 
+  // #1445: "OMP: the replace pointer for `read` uses the tool name as the query". Pi, OMP (`path`, intent `i`) and
+  // OpenCode (`filePath`) read inputs name the file under READ_PATH_KEYS, so the pointer query is that path, not "read".
+  test("#1445: a pi, omp or opencode read replace queries the read path, never the tool name", async () => {
+    const text = Array.from({ length: 300 }, (_, k) => "line " + (k + 1) + " spill payload alpha beta gamma delta " + "x".repeat(30)).join("\n");
+    const cases = [
+      ["omp", { type: "tool_result", sessionId: "s-1445-omp", cwd: repo, toolName: "read", toolCallId: "c1", input: { path: "local://9.log", i: "Reading spill file" }, content: [{ type: "text", text }], isError: false }, "local://9.log"],
+      ["pi", { type: "tool_result", sessionId: "s-1445-pi", cwd: repo, toolName: "read", toolCallId: "c2", input: { path: "/tmp/spill-9.log" }, content: [{ type: "text", text }], isError: false }, "/tmp/spill-9.log"],
+      ["opencode", { type: "execute.after", sessionID: "s-1445-oc", directory: repo, tool: "read", args: { filePath: "/tmp/oc-9.log" }, callID: "c3", output: text }, "/tmp/oc-9.log"],
+    ];
+    // The handle line is a string somewhere in the host's JSON reply: walk the parsed reply to it.
+    const pointer = (v) => typeof v === "string" ? (v.includes("queries:[") ? v : null)
+      : v && typeof v === "object" ? Object.values(v).map(pointer).find((x) => x !== null) ?? null : null;
+    const got = {};
+    for (const [agent, raw, want] of cases) {
+      const out = await handleHook(agent, raw, env);
+      assert.equal(out.exitCode, 0);
+      let reply;
+      try { reply = JSON.parse(out.stdout); } catch { reply = out.stdout; } // opencode replies with the text itself
+      const line = pointer(reply);
+      assert.ok(line !== null, agent + ": the read output is replaced with a ctx_search pointer: " + out.stdout.slice(0, 300));
+      assert.ok(Buffer.byteLength(out.stdout) < Buffer.byteLength(text), agent + ": savings stay: the replace is smaller than the output");
+      const at = line.indexOf("queries:[") + 8;
+      got[agent] = JSON.parse(line.slice(at, line.indexOf("], source:", at) + 1))[0] === want;
+    }
+    assert.deepEqual(got, { omp: true, pi: true, opencode: true }, "each pointer queries the read path");
+  });
+
   // D-R41-READ-OFFSET-1 (#1314, joucarvalho): "Read with offset/limit over 4 KB comes back as a 96 B ctx_search pointer".
   // A bounded Read is the user's own small window: the host's result reaches the model whole. A full Read still replaces.
   test("D-R41-READ-OFFSET-1: a Read with offset or limit over REPLACE_TRIGGER_BYTES is never replaced (#1314)", async () => {
