@@ -533,7 +533,10 @@ async function postReplace(ev: CanonicalHookEvent, row: AdapterRow, project: Pro
   }
   // D-M7-RR-3: no description -> the command text, file path, pattern or URL, never an empty query.
   // D-CC-POINTER-2 (#1358): an MCP input has none of them, so the tool name is the last field.
-  const intent = [tool.input.description, tool.input.command, tool.input.file_path, tool.input.pattern, tool.input.url, tool.name]
+  // D-1445-READ-QUERY-1 (#1445): a Pi, OMP or OpenCode read names its file under READ_PATH_KEYS (path, filePath),
+  // and OMP gives its intent in `i`: both come before the tool name, so the query is the file, not "read".
+  const intent = [tool.input.description, tool.input.command, tool.input.file_path, tool.input.pattern, tool.input.url,
+    ...READ_PATH_KEYS.map((k) => tool.input[k]), tool.input.i, tool.name]
     .map(str).find((v) => v.trim() !== "") ?? tool.canonicalName;
   // One chunk pass for both forms (D-M7-FT-2): the stored chunks and the selected chunks are the same
   // array, so the in-memory selection equals selectChunks over the stored source without reading it back.
