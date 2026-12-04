@@ -8,7 +8,7 @@ import {
   D1_CAUSE_JOIN, D1_DEFAULT_TAG, D1_DEV_BUILD_DETAIL, D1_GIT_CANCEL, D1_GIT_CHECK_FIX, D1_GIT_EXIT, D1_GIT_MISSING, D1_GIT_NO_START,
   D1_GIT_NO_TAG, D1_GIT_TIMEOUT, D1_LATEST_AHEAD, D1_LATEST_PASS, D1_LATEST_UNKNOWN, D1_LATEST_UPDATE, D1_NO_VERSION, D1_NPM_CHECK_FIX,
   D1_NPM_ERROR, D1_NPM_HTTP, D1_NPM_NO_TAG, D1_NPM_TIMEOUT, D1_PACKAGE_FILE, D1_PREFIX, D1_PRERELEASE_SEP, D1_SOURCE_NPM, D1_SOURCE_TAGS,
-  D10_DETAIL, D10_PERMISSION_DETAIL, D10_PERMISSION_FIX, D10_PERMISSION_MISSING_DETAIL, D11_PASS_DETAIL, D11_POSIX_DETAIL, D11_POSIX_FIX, D11_RUNTIME_DETAIL, D11_RUNTIME_FIX, D11_WIN_DETAIL, D11_WIN_FIX, D2_BUN_DETAIL, D2_NODE_DETAIL, D2_NODE_FIX,
+  D10_DETAIL, D10_PERMISSION_DETAIL, D10_PERMISSION_FIX, D10_PERMISSION_MISSING_DETAIL, D11_PASS_DETAIL, D11_POSIX_DETAIL, D11_POSIX_FIX, D11_RUNTIME_DETAIL, D11_RUNTIME_FIX, D11_WIN_DETAIL, D11_WIN_FIX, D2_BUN_DETAIL, D2_NODE_DETAIL, D2_NODE_FIX, D2_PATH_NODE_DETAIL,
   D2_SQLITE_DETAIL, D2_SQLITE_FIX, D4_REASON_JOIN, D6_IN_PROCESS_DETAIL, D6_UNKNOWN_DETAIL, D7_DETAIL, D7_FIX, D7_NO_PROJECT_DETAIL, DOCTOR_FIX_UPGRADE, DOCTOR_NEEDS_PROJECT_DETAIL,
   DOCTOR_GIT_TIMEOUT_MS, DOCTOR_LABEL, DOCTOR_PASS_DETAIL, GIT_BIN, GIT_LS_REMOTE, GIT_LS_REMOTE_TAG_ARGS, GIT_NO_PROMPT_ENV, GIT_SHA_HEX_LEN,
   LS_REMOTE_FIELD_SEP, NODE_MIN, NODE_VERSION_PREFIX, NODE_VERSION_SEP, RELEASE_REPO_URL, RELEASE_TAG_PATTERN, RELEASE_TAG_REF_PREFIX,
@@ -208,6 +208,17 @@ export async function checkVersion(i: VersionInput): Promise<DoctorRow> {
 export interface NodeInput {
   nodeVersion: string;             // process.version, e.g. "v24.15.0"
   bunVersion: string | undefined;  // process.versions.bun
+  pathNode?: Parameters<typeof runProcess>[1]; // #1448: under Bun, how to ask the PATH node (D-R44-OC-HOSTNODE-1) for its version
+}
+
+/** D-1448-BUN-NODE-1: the PATH node that runs ctx_execute and the MCP server when this process is Bun. */
+async function pathNodeVersion(o: NodeInput["pathNode"]): Promise<{ version: string; file: string } | undefined> {
+  if (o === undefined) return undefined;
+  const file = findRuntime("javascript", o.env);
+  if (file === null) return undefined;
+  const r = await runProcess([file, "--version"], o);
+  const version = r.stdout.toString("utf8").trim();
+  return r.exitCode === 0 && version.startsWith(NODE_VERSION_PREFIX) ? { version, file } : undefined;
 }
 
 function numbers(v: string): number[] {
@@ -236,9 +247,11 @@ async function sqliteLoads(): Promise<boolean> {
 
 // D2: Node at or above NODE_MIN and node:sqlite loads. A Bun runtime is named on every status (ADR-0010 D2).
 export async function checkNode(i: NodeInput): Promise<DoctorRow> {
-  const bun = i.bunVersion === undefined ? [] : [D2_BUN_DETAIL(i.bunVersion)];
+  const node = i.bunVersion === undefined ? undefined : await pathNodeVersion(i.pathNode);
+  const version = node?.version ?? i.nodeVersion;
+  const bun = [...(node === undefined ? [] : [D2_PATH_NODE_DETAIL(node.version, node.file)]), ...(i.bunVersion === undefined ? [] : [D2_BUN_DETAIL(i.bunVersion)])];
   const withBun = (detail: string): string => [detail, ...bun].join(D4_REASON_JOIN);
-  if (belowMin(i.nodeVersion)) return fail("D2", withBun(D2_NODE_DETAIL(i.nodeVersion)), D2_NODE_FIX);
+  if (belowMin(version)) return fail("D2", withBun(D2_NODE_DETAIL(version)), D2_NODE_FIX);
   if (!(await sqliteLoads())) return fail("D2", withBun(D2_SQLITE_DETAIL), D2_SQLITE_FIX);
   return pass("D2", bun.length === 0 ? DOCTOR_PASS_DETAIL : bun.join(D4_REASON_JOIN));
 }

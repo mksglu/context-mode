@@ -615,6 +615,7 @@ export function D2_NODE_DETAIL(version: string): string { return `Context Mode n
 export const D2_SQLITE_DETAIL = "node:sqlite failed to load";
 export const D2_SQLITE_FIX = "run ctx_doctor";
 export function D2_BUN_DETAIL(version: string): string { return `running under Bun ${version}`; }
+export function D2_PATH_NODE_DETAIL(version: string, file: string): string { return `ctx_execute and the MCP server run on Node ${version} (${file})`; } // #1448
 export const D3_PARTS = Object.freeze(["MCP entry", "hook entries", "hook timeout"] as const); // D3 names which of the 3 is wrong
 export const D4_REASON_JOIN = "; ";
 export const D5_CODEX_UNTRUSTED_DETAIL = "Codex hooks not trusted"; // DECISIONS-r9 R6, status UNKNOWN

@@ -77,7 +77,9 @@ export async function handleHook(agent: AgentId, raw: unknown, env: NodeJS.Proce
     report(stage, err, line);
     return failureOutput(agent, raw, err);
   };
-  if (nodeTooOld(process.version)) {
+  // D-1448-BUN-NODE-1 (#1448): under Bun, process.version is Bun's node-compat string, not a Node. The in-process host
+  // runs on Bun itself, so the Node floor applies to the PATH node (doctor D2), never to this string.
+  if (process.versions.bun === undefined && nodeTooOld(process.version)) {
     // D-1370-OLDNODE-ALLOW-1 (#1370): the MCP server runs on this same node and is degraded (PRD §13: ctx_doctor only), so a
     // redirect to ctx_execute would block the host. Allow, and keep the stderr and log lines (D5). An in-process host
     // (Pi, OMP, OpenCode) registers its ctx_* tools itself, so its redirect target exists and the D-HNE-GUARD-1 deny stays.
