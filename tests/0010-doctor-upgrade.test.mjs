@@ -2233,6 +2233,30 @@ describe("ADR-0010 ctx_doctor tool: all checks and order", { concurrency: CONC }
     writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value), "utf8");
   };
 
+  // #1448: Pi runs the extension in Bun; Bun reports its node-compat string (v24.3.0) as process.version. ctx_execute and the
+  // MCP server run on the PATH node (D-R44-OC-HOSTNODE-1), so D2 checks that node and names Bun as the host. No false FAIL.
+  test("[#1448] doctor D2 under Pi on Bun checks the PATH node, not Bun's node-compat version", async (t) => {
+    const home = tmp(t);
+    const pre = path.join(home, "fake-bun.cjs");
+    writeFileSync(pre, "Object.defineProperty(process, 'version', { value: 'v24.3.0' }); Object.defineProperty(process.versions, 'bun', { value: '1.3.14', enumerable: true });");
+    const repo = path.join(import.meta.dirname, "..");
+    const script = path.join(home, "d2.mjs");
+    writeFileSync(script, [
+      `import { runDoctorChecks } from ${JSON.stringify(pathToFileURL(path.join(repo, "src/core/tools/doctor.ts")).href)};`,
+      `import { getAdapter } from ${JSON.stringify(pathToFileURL(path.join(repo, "src/adapters/table.ts")).href)};`,
+      "const ctx = JSON.parse(process.argv[2]); ctx.signal = new AbortController().signal;",
+      "const host = { env: { HOME: ctx.project.worktree, USERPROFILE: ctx.project.worktree, PATH: process.env.PATH }, bundleDir: ctx.project.worktree + '/no-bundle', piCwd: ctx.project.worktree };",
+      "const rows = await runDoctorChecks(ctx, getAdapter('pi'), host);",
+      "process.stdout.write(JSON.stringify(rows.find((r) => r.id === 'D2')));",
+    ].join("\n"));
+    const r = spawnSync(process.execPath, ["--require", pre, script, JSON.stringify({ ...ctxFor(home, "pi"), signal: undefined })], { encoding: "utf8", env: { ...process.env, HOME: home, USERPROFILE: home }, timeout: 60000 });
+    assert.equal(r.status, 0, r.stderr.slice(0, 400));
+    const d2 = JSON.parse(r.stdout);
+    assert.equal(d2.status, "PASS", `D2 must not FAIL on Bun's node-compat v24.3.0 when the PATH node is ${process.version}: ${d2.detail}`);
+    assert.ok(d2.detail.includes("Bun 1.3.14"), d2.detail);
+    assert.ok(d2.detail.includes(process.version), `D2 names the PATH node that runs ctx_execute and the server: ${d2.detail}`);
+  });
+
   test("[M5] doctor/returns-ten-row-ids-D1-D10 in DOCTOR_CHECK_ORDER", async (t) => {
     const { rows } = await doctor(tmp(t));
     assert.deepEqual(rows.map((r) => r.id), ORDER);

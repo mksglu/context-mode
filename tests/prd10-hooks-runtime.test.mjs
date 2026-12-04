@@ -2490,6 +2490,19 @@ describe("PRD-v2 section 10: hook never errors (D-HNE-GUARD-1)", () => {
       }
     });
 
+    // #1448: Pi (and OMP, OpenCode) run the hook in Bun, whose process.version is its node-compat string (Bun 1.3.14 says
+    // v24.3.0). The in-process hook runs on Bun, not on that Node, so the Node gate must not fire there.
+    if (INPROC.has(host)) test(`[#1448] ${host}: on Bun (node-compat v24.3.0) the hook has no NODE_TOO_OLD`, () => {
+      const pre = join(root, "fake-bun-1448.cjs");
+      writeFileSync(pre, "Object.defineProperty(process, 'version', { value: 'v24.3.0' }); Object.defineProperty(process.versions, 'bun', { value: '1.3.14', enumerable: true });");
+      for (const tool of [h.own, h.safe, h.shell]) {
+        const r = run(host, h.pay(tool, tool === h.shell ? CMD : { code: "1" }), { preload: pre });
+        const reason = denyText(host, r) ?? "";
+        assert.ok(!reason.includes("NODE_TOO_OLD") && !r.stderr.includes("NODE_TOO_OLD") && !r.stderr.includes("needs Node 24.15.0"), `${host}/${tool} must not gate Bun on its node-compat version: ${(reason + r.stderr).slice(0, 300)}`);
+        assert.equal(logLines(r.home).some((l) => l.stage === "node"), false, `${host}/${tool} no node-stage line in hook-errors.log`);
+      }
+    });
+
     test(`[D-HNE-GUARD-1] ${host}: unreadable stdin is logged and answered with exit 0`, () => {
       const r = run(host, "{not json");
       assert.equal(r.status, 0);
