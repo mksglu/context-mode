@@ -2913,6 +2913,36 @@ describe("PRD-v2 section 10: saving on live payload shapes", () => {
     }
   });
 
+  // #1444: omp spills a long bash output to its own artifact store and tells the model to `read local://N.log` for the
+  // full text; omp pages that read at 300 lines itself. That host read reaches the model whole on the omp row only
+  // (like D-R48-OWN-FILE-1 and D-1404-SKILL-LOAD-1); the bash call that wrote the spill still gets the pointer.
+  test("omp tool_result of a `read` of its own local:// spill reaches the model whole; bash still replaces (#1444)", async (t) => {
+    const { repo, big } = sandbox(t);
+    const { handlers, ctx } = await ompHandlers(repo);
+    const replaced = [];
+    for (const p of ["local://9.log", "local://12.log"]) {
+      const r = await handlers.tool_result({ type: "tool_result", toolCallId: "l-" + p, toolName: "read", input: { path: p },
+        content: [{ type: "text", text: big }], isError: false, details: undefined }, ctx);
+      if (r !== undefined) replaced.push(p);
+    }
+    assert.deepEqual(replaced, [], "an omp local:// spill read reaches the model whole");
+    const b = await handlers.tool_result({ type: "tool_result", toolCallId: "b-1444", toolName: "bash", input: { command: "cat logs/app.log" },
+      content: [{ type: "text", text: big }], isError: false, details: undefined }, ctx);
+    assert.ok(b !== undefined && Buffer.byteLength(b.content[0].text) < Buffer.byteLength(big) / 2, "the bash call is still replaced");
+  });
+
+  test("pi tool_result of a `read` of a local:// path is still replaced: the rule is on the omp row only (#1444)", async (t) => {
+    const { repo, big } = sandbox(t);
+    const { hostExtension } = await import("../src/entries/pi.ts");
+    const handlers = {};
+    hostExtension({ on: (e, h) => { handlers[e] = h; }, registerTool: () => {} }, "pi");
+    const ctx = { cwd: repo, sessionManager: { getSessionId: () => "p1444" } };
+    await handlers.before_agent_start({ systemPrompt: ["base"] }, ctx);
+    const r = await handlers.tool_result({ type: "tool_result", toolCallId: "pl-1", toolName: "read", input: { path: "local://9.log" },
+      content: [{ type: "text", text: big }], isError: false, details: undefined }, ctx);
+    assert.ok(r !== undefined && Buffer.byteLength(r.content[0].text) < Buffer.byteLength(big) / 2, "pi local:// read is replaced");
+  });
+
   test("gemini AfterTool of a bounded read_file (offset/limit) is not replaced (#1314)", async (t) => {
     const { repo, big, env } = sandbox(t);
     const out = await handleHook("gemini", { session_id: "g1", transcript_path: "", cwd: repo, hook_event_name: "AfterTool", timestamp: "2026-11-05T00:00:00Z",
