@@ -379,12 +379,19 @@ export async function setup(ctx: OpenCode2Context): Promise<() => void> {
 
   await ctx.tool.transform((editor) => { for (const t of tools.values()) editor.add(t); });
 
+  // D-1447-OC2-LOC-1 (#1447): `opencode serve` loads one instance per location on one global event bus. A session
+  // belongs to the instance whose location hooks saw it; only that instance writes the session's step rows.
+  const own = new Set<string>();
+  const mine = (sessionID: string | undefined) => { if (sessionID) own.add(sessionID); };
+
   const subagentOf = agentResolver(ctx, [...tools.keys()]);
   await ctx.tool.hook("execute.before", async (i: Oc2BeforeInput) => {
+    mine(i.sessionID);
     const sub = await subagentOf(i.agent);
     await hooks["tool.execute.before"]({ tool: i.tool, sessionID: i.sessionID, callID: i.id, ...sub }, { args: i.input });
   });
   await ctx.tool.hook("execute.after", async (i: Oc2AfterInput) => {
+    mine(i.sessionID);
     const failed = i.status === "error";
     const text = failed ? i.error?.message ?? "" : oc2Text(i.result?.content);
     const out: { output?: unknown; isError?: boolean } = { output: text, isError: failed };
@@ -396,11 +403,13 @@ export async function setup(ctx: OpenCode2Context): Promise<() => void> {
     }
   });
   await ctx.session.hook("prompt", async (p: { sessionID?: string; prompt?: { text?: string } }) => {
+    mine(p.sessionID);
     await hooks["chat.message"]({ sessionID: p.sessionID }, { parts: [{ type: "text", text: p.prompt?.text ?? "" }] });
   });
   // D-R54-OC2-GENERATE-1 (#1369): core 2.2.6 sends the primary request through "context" and session.generate
   // (cache warming) through "generate"; both get the same memoised payload, so the warmed prefix is the one read.
   const injectSystem = async (c: { sessionID?: string; system: Oc2Part[] }) => {
+    mine(c.sessionID);
     const system: string[] = [];
     await hooks["experimental.chat.system.transform"]({ sessionID: c.sessionID }, { system });
     for (const text of system) if (!c.system.some((p) => p.text === text)) c.system.push({ type: "text", text });
@@ -408,6 +417,7 @@ export async function setup(ctx: OpenCode2Context): Promise<() => void> {
   await ctx.session.hook("context", injectSystem);
   await ctx.session.hook("generate", injectSystem);
   await ctx.session.hook("compaction", async (c: { sessionID?: string }) => {
+    mine(c.sessionID);
     await hooks["experimental.session.compacting"]({ sessionID: c.sessionID });
   });
 
@@ -415,6 +425,7 @@ export async function setup(ctx: OpenCode2Context): Promise<() => void> {
   const stop = new AbortController();
   void (async () => {
     for await (const e of ctx.event.subscribe({ types: ["session.step.ended"], signal: stop.signal })) {
+      if (!own.has(e.data?.sessionID ?? "")) continue; // a session of another location (#1447)
       await hooks.event({ event: { type: "message.part.updated", properties: { part: { type: "step-finish", sessionID: e.data?.sessionID } } } });
     }
   })().catch(() => { /* a hook never errors (ADR-0001); an ended stream is the dispose path */ });
