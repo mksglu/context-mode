@@ -503,6 +503,7 @@ async function postReplace(ev: CanonicalHookEvent, row: AdapterRow, project: Pro
   }
   if (result.bytes <= REPLACE_TRIGGER_BYTES) return ALLOW; // D-M7-SV-1
   if (ompRangedRead(ev, tool)) return ALLOW; // D-1392-OMP-RANGE-1 (#1392): the same window, written in the path
+  if (ompSpillRead(ev, tool)) return ALLOW; // D-1444-OMP-SPILL-1 (#1444): omp's own spill file, which omp told the model to read
   if (ownRead(ev, tool, env)) return ALLOW; // D-R48-OWN-FILE-1 (#1326): a skill or rule file reaches the model whole
   if (SKILL_LOAD_TOOLS.includes(tool.canonicalName)) return ALLOW; // D-1404-SKILL-LOAD-1 (#1404): a loaded skill joins the prompt whole
   if (result.keep === true) return ALLOW; // D-M2-MCP-1: an MCP result with a non-text block stays as the host made it
@@ -636,6 +637,15 @@ export function boundedRead(tool: ToolCall): boolean {
 // suffix is a range is a bounded window (D-R41-READ-OFFSET-1). A suffix with no range (none, :raw, :img, a drive
 // letter, a colon inside a folder name) is a full read and stays replaced. A file whose literal name holds the suffix
 // is read whole by OMP (path-utils.ts splitPathAndSelPreferringLiteral), so it stays replaced too.
+/** D-1444-OMP-SPILL-1 (#1444): an omp read of its own `local://` spill; omp pages it at 300 lines itself. */
+function ompSpillRead(ev: CanonicalHookEvent, tool: ToolCall): boolean {
+  if (ev.agent !== "omp" || !RANGE_READ_TOOLS.includes(tool.canonicalName)) return false;
+  const p = READ_PATH_KEYS.map((k) => tool.input[k]).find((v): v is string => typeof v === "string" && v !== "");
+  return p !== undefined && p.startsWith(OMP_SPILL_PREFIX);
+}
+
+const OMP_SPILL_PREFIX = "local://";
+
 function ompRangedRead(ev: CanonicalHookEvent, tool: ToolCall): boolean {
   if (ev.agent !== "omp" || !RANGE_READ_TOOLS.includes(tool.canonicalName)) return false;
   const p = READ_PATH_KEYS.map((k) => tool.input[k]).find((v): v is string => typeof v === "string" && v !== "");
