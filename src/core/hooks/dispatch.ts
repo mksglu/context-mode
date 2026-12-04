@@ -497,12 +497,12 @@ async function postReplace(ev: CanonicalHookEvent, row: AdapterRow, project: Pro
   tool: ToolCall, result: ToolResultInfo, text: string, persistedFile?: string): Promise<Decision> {
   // step 5: replace, DECISIONS-r9 F1 split. Subagent case B/C (ADR-0016), and the main agent on a row
   // with a replace channel ("run, then replace", D-M7-RR-1, DECISIONS-r10 (1)).
-  if (boundedRead(tool)) { // D-R41-READ-OFFSET-1 (#1314): the user asked for these lines
-    await rangedAfterBet(ev, row, project, tool); // D-0027-LOSTBET-1 case b
+  // D-R41-READ-OFFSET-1 (#1314) and D-1392-OMP-RANGE-1 (#1392): the user asked for these lines.
+  if (boundedRead(tool) || ompRangedRead(ev, tool)) {
+    await rangedAfterBet(ev, row, project, tool); // D-0027-LOSTBET-1 case b, D-1446-OMP-LOSTBET-1
     return ALLOW;
   }
   if (result.bytes <= REPLACE_TRIGGER_BYTES) return ALLOW; // D-M7-SV-1
-  if (ompRangedRead(ev, tool)) return ALLOW; // D-1392-OMP-RANGE-1 (#1392): the same window, written in the path
   if (ompSpillRead(ev, tool)) return ALLOW; // D-1444-OMP-SPILL-1 (#1444): omp's own spill file, which omp told the model to read
   if (ownRead(ev, tool, env)) return ALLOW; // D-R48-OWN-FILE-1 (#1326): a skill or rule file reaches the model whole
   if (SKILL_LOAD_TOOLS.includes(tool.canonicalName)) return ALLOW; // D-1404-SKILL-LOAD-1 (#1404): a loaded skill joins the prompt whole
@@ -597,7 +597,10 @@ type Caller = { ctx: boolean; shell: boolean; read: boolean };
 function betKey(ev: CanonicalHookEvent, tool: ToolCall): string {
   if (RANGE_READ_TOOLS.includes(tool.canonicalName)) {
     const p = READ_PATH_KEYS.map((k) => tool.input[k]).find((v): v is string => typeof v === "string" && v !== "");
-    return p === undefined ? "" : tool.canonicalName + ":" + resolve(ev.cwd, p);
+    if (p === undefined) return "";
+    // D-1446-OMP-LOSTBET-1 (#1446): an omp ranged path keys on its file part, so it shares the full read's key.
+    const file = ompRangedRead(ev, tool) ? rangedPathFile(p) ?? p : p;
+    return tool.canonicalName + ":" + resolve(ev.cwd, file);
   }
   return betKeyOfLabel(mainLabel(tool, ev)) ?? "";
 }
@@ -660,16 +663,21 @@ function ompRangedRead(ev: CanonicalHookEvent, tool: ToolCall): boolean {
 // D-1392-OMP-RANGE-1: plain string parse from the last colon, no regex. `<file>:<range>`, `<file>:<range>:raw` or
 // `<file>:raw:<range>`. The file part is never empty and never one drive letter (`D:50` is a Windows path).
 export function rangedPathSuffix(path: string): boolean {
+  return rangedPathFile(path) !== null;
+}
+
+// D-1446-OMP-LOSTBET-1: the file part of a ranged OMP path (the same parse), or null when the path holds no range.
+export function rangedPathFile(path: string): string | null {
   let cut = path.lastIndexOf(":");
   let sel = path.slice(cut + 1);
   if (sel.toLowerCase() === "raw") {
     cut = path.lastIndexOf(":", cut - 1);
     sel = path.slice(cut + 1, path.length - 4);
   }
-  if (cut <= 0 || !rangeList(sel)) return false;
+  if (cut <= 0 || !rangeList(sel)) return null;
   let file = path.slice(0, cut);
   if (file.toLowerCase().endsWith(":raw")) file = file.slice(0, -4);
-  return file.length > 1 || !asciiLetter(file);
+  return file.length > 1 || !asciiLetter(file) ? file : null;
 }
 
 function rangeList(sel: string): boolean {
