@@ -437,6 +437,41 @@ describe("ADR-0020 plugins", () => {
       await hooks.event({ event: {} });
     });
 
+    test("[D-1447-OC2-LOC-1] OpenCode 2 serve: one session.step.ended event lands only in the project DB of the location that owns the session (#1447)", async () => {
+      // `opencode serve --service` loads the plugin once per location; ctx.event.subscribe is the host's global bus, so
+      // every instance sees every session's step event. Red run (main 285ae98b): S1's cost row landed in both project DBs.
+      const repo2 = join(root, "repo2");
+      mkdirSync(repo2);
+      execFileSync("git", ["init", "-q", repo2]);
+      const bus = [];
+      const ctxAt = (directory) => {
+        const hooks = { tool: {}, session: {} };
+        const ctx = {
+          location: { directory },
+          tool: { hook: async (n, cb) => { hooks.tool[n] = cb; return {}; }, transform: async () => ({}), list: async () => [] },
+          session: { hook: async (n, cb) => { hooks.session[n] = cb; return {}; } },
+          event: { subscribe: (o) => ({ async *[Symbol.asyncIterator]() {
+            const q = []; let wake;
+            bus.push((e) => { q.push(e); wake?.(); });
+            while (!o.signal.aborted) { if (q.length) yield q.shift(); else await new Promise((r) => { wake = r; o.signal.addEventListener("abort", r, { once: true }); }); }
+          } }) },
+        };
+        return { ctx, hooks };
+      };
+      const a = ctxAt(repo);
+      const b = ctxAt(repo2);
+      const disposeA = await opencodePlugin.default.setup(a.ctx);
+      const disposeB = await opencodePlugin.default.setup(b.ctx);
+      const sid = "s-1447-owner";
+      await a.hooks.session.prompt({ sessionID: sid, prompt: { text: "hello" } });
+      for (const push of bus) push({ data: { sessionID: sid } });
+      await sleep(300);
+      disposeA(); disposeB();
+      const rowsAt = async (dir) => readSessionEvents(await openDb(resolveProject("opencode", { env: process.env, argv: [], cwd: dir })), sid, "cost");
+      assert.equal((await rowsAt(repo)).length, 1, "the owning location keeps its one cost row");
+      assert.equal((await rowsAt(repo2)).length, 0, "an unrelated location's project DB gets no row for this session");
+    });
+
     test("registered ctx_stats executes in process without an MCP child (#574 smoke)", async () => {
       const { registered } = await load();
       const out = await registered.get("ctx_stats").execute({}, { sessionID: "s-stats" });
