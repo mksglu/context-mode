@@ -464,7 +464,7 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
   test("#1445: a pi, omp or opencode read replace queries the read path, never the tool name", async () => {
     const text = Array.from({ length: 300 }, (_, k) => "line " + (k + 1) + " spill payload alpha beta gamma delta " + "x".repeat(30)).join("\n");
     const cases = [
-      ["omp", { type: "tool_result", sessionId: "s-1445-omp", cwd: repo, toolName: "read", toolCallId: "c1", input: { path: "local://9.log", i: "Reading spill file" }, content: [{ type: "text", text }], isError: false }, "local://9.log"],
+      ["omp", { type: "tool_result", sessionId: "s-1445-omp", cwd: repo, toolName: "read", toolCallId: "c1", input: { path: "/tmp/omp-9.log", i: "Reading log file" }, content: [{ type: "text", text }], isError: false }, "/tmp/omp-9.log"],
       ["pi", { type: "tool_result", sessionId: "s-1445-pi", cwd: repo, toolName: "read", toolCallId: "c2", input: { path: "/tmp/spill-9.log" }, content: [{ type: "text", text }], isError: false }, "/tmp/spill-9.log"],
       ["opencode", { type: "execute.after", sessionID: "s-1445-oc", directory: repo, tool: "read", args: { filePath: "/tmp/oc-9.log" }, callID: "c3", output: text }, "/tmp/oc-9.log"],
     ];
