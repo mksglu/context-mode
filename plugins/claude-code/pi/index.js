@@ -11638,7 +11638,7 @@ var DECISION_ANSWERS_KEY = "answers";
 var DECISION_OPTION_KEY = "option";
 var DECISION_LABEL_JOIN = " | ";
 var RELEASE_REPO_URL = "https://github.com/mksglu/context-mode.git";
-var BUNDLE_SHA = true ? "18e59cca143c7bde2b43747aeada9ef529b601bc" : void 0;
+var BUNDLE_SHA = true ? "940f79be80166cd063cf6d3bfbe8611333f429c4" : void 0;
 var DOCTOR_CHECK_ORDER = Object.freeze(["D1", "D2", "D3", "D4", "D5", "D5b", "D6", "D7", "D8", "D9", "D10", "D11"]);
 var DOCTOR_LABEL = Object.freeze({
   D1: "version",
@@ -11732,6 +11732,9 @@ var D2_SQLITE_DETAIL = "node:sqlite failed to load";
 var D2_SQLITE_FIX = "run ctx_doctor";
 function D2_BUN_DETAIL(version4) {
   return `running under Bun ${version4}`;
+}
+function D2_PATH_NODE_DETAIL(version4, file2) {
+  return `ctx_execute and the MCP server run on Node ${version4} (${file2})`;
 }
 var D3_PARTS = Object.freeze(["MCP entry", "hook entries", "hook timeout"]);
 var D4_REASON_JOIN = "; ";
@@ -20708,7 +20711,7 @@ async function handleHook(agent, raw, env) {
     report2(stage, err, line);
     return failureOutput(agent, raw, err);
   };
-  if (nodeTooOld(process.version)) {
+  if (process.versions.bun === void 0 && nodeTooOld(process.version)) {
     const err = new CtxError("NODE_TOO_OLD", { v: process.version });
     if (row5.installMode === "in-process") return fail7("node", err);
     report2("node", err);
@@ -21053,12 +21056,12 @@ function ownRead(ev, tool, env) {
   return p !== void 0 && isOwnFile(ev.agent, ev.cwd, p, env);
 }
 async function postReplace(ev, row5, project, env, tool, result, text, persistedFile) {
-  if (boundedRead(tool)) {
+  if (boundedRead(tool) || ompRangedRead(ev, tool)) {
     await rangedAfterBet(ev, row5, project, tool);
     return ALLOW2;
   }
   if (result.bytes <= REPLACE_TRIGGER_BYTES) return ALLOW2;
-  if (ompRangedRead(ev, tool)) return ALLOW2;
+  if (ompSpillRead(ev, tool)) return ALLOW2;
   if (ownRead(ev, tool, env)) return ALLOW2;
   if (SKILL_LOAD_TOOLS.includes(tool.canonicalName)) return ALLOW2;
   if (result.keep === true) return ALLOW2;
@@ -21081,7 +21084,16 @@ async function postReplace(ev, row5, project, env, tool, result, text, persisted
   } else {
     label2 = mainLabel(tool, ev);
   }
-  const intent = [tool.input.description, tool.input.command, tool.input.file_path, tool.input.pattern, tool.input.url, tool.name].map(str2).find((v) => v.trim() !== "") ?? tool.canonicalName;
+  const intent = [
+    tool.input.description,
+    tool.input.command,
+    tool.input.file_path,
+    tool.input.pattern,
+    tool.input.url,
+    ...READ_PATH_KEYS.map((k) => tool.input[k]),
+    tool.input.i,
+    tool.name
+  ].map(str2).find((v) => v.trim() !== "") ?? tool.canonicalName;
   const chunks = chunkText(text, "text", REPLACE_CHUNK_BYTES);
   const db = await hookDb(project);
   const betOn = betKey(ev, tool);
@@ -21110,7 +21122,9 @@ async function postReplace(ev, row5, project, env, tool, result, text, persisted
 function betKey(ev, tool) {
   if (RANGE_READ_TOOLS.includes(tool.canonicalName)) {
     const p = READ_PATH_KEYS.map((k) => tool.input[k]).find((v) => typeof v === "string" && v !== "");
-    return p === void 0 ? "" : tool.canonicalName + ":" + resolve8(ev.cwd, p);
+    if (p === void 0) return "";
+    const file2 = ompRangedRead(ev, tool) ? rangedPathFile(p) ?? p : p;
+    return tool.canonicalName + ":" + resolve8(ev.cwd, file2);
   }
   return betKeyOfLabel(mainLabel(tool, ev)) ?? "";
 }
@@ -21134,6 +21148,12 @@ function searchTwin(handle, intent, project) {
 function boundedRead(tool) {
   return RANGE_READ_TOOLS.includes(tool.canonicalName) && READ_RANGE_KEYS.some((k) => tool.input[k] !== void 0 && tool.input[k] !== null);
 }
+function ompSpillRead(ev, tool) {
+  if (ev.agent !== "omp" || !RANGE_READ_TOOLS.includes(tool.canonicalName)) return false;
+  const p = READ_PATH_KEYS.map((k) => tool.input[k]).find((v) => typeof v === "string" && v !== "");
+  return p !== void 0 && p.startsWith(OMP_SPILL_PREFIX);
+}
+var OMP_SPILL_PREFIX = "local://";
 function ompRangedRead(ev, tool) {
   if (ev.agent !== "omp" || !RANGE_READ_TOOLS.includes(tool.canonicalName)) return false;
   const p = READ_PATH_KEYS.map((k) => tool.input[k]).find((v) => typeof v === "string" && v !== "");
@@ -21145,16 +21165,19 @@ function ompRangedRead(ev, tool) {
   }
 }
 function rangedPathSuffix(path8) {
+  return rangedPathFile(path8) !== null;
+}
+function rangedPathFile(path8) {
   let cut = path8.lastIndexOf(":");
   let sel = path8.slice(cut + 1);
   if (sel.toLowerCase() === "raw") {
     cut = path8.lastIndexOf(":", cut - 1);
     sel = path8.slice(cut + 1, path8.length - 4);
   }
-  if (cut <= 0 || !rangeList(sel)) return false;
+  if (cut <= 0 || !rangeList(sel)) return null;
   let file2 = path8.slice(0, cut);
   if (file2.toLowerCase().endsWith(":raw")) file2 = file2.slice(0, -4);
-  return file2.length > 1 || !asciiLetter(file2);
+  return file2.length > 1 || !asciiLetter(file2) ? file2 : null;
 }
 function rangeList(sel) {
   return sel !== "" && sel.split(",").every(rangeItem);
@@ -25531,6 +25554,14 @@ async function checkVersion(i) {
   }
   return unknown2("D1", head2 + D1_LATEST_UNKNOWN + ", " + npm.cause + D1_CAUSE_JOIN + cause, git2 === null ? D1_NPM_CHECK_FIX : D1_GIT_CHECK_FIX);
 }
+async function pathNodeVersion(o) {
+  if (o === void 0) return void 0;
+  const file2 = findRuntime("javascript", o.env);
+  if (file2 === null) return void 0;
+  const r = await runProcess([file2, "--version"], o);
+  const version4 = r.stdout.toString("utf8").trim();
+  return r.exitCode === 0 && version4.startsWith(NODE_VERSION_PREFIX) ? { version: version4, file: file2 } : void 0;
+}
 function numbers(v) {
   const bare2 = v.startsWith(NODE_VERSION_PREFIX) ? v.slice(NODE_VERSION_PREFIX.length) : v;
   return bare2.split(NODE_VERSION_SEP).map(Number);
@@ -25553,9 +25584,11 @@ async function sqliteLoads() {
   }
 }
 async function checkNode(i) {
-  const bun = i.bunVersion === void 0 ? [] : [D2_BUN_DETAIL(i.bunVersion)];
+  const node3 = i.bunVersion === void 0 ? void 0 : await pathNodeVersion(i.pathNode);
+  const version4 = node3?.version ?? i.nodeVersion;
+  const bun = [...node3 === void 0 ? [] : [D2_PATH_NODE_DETAIL(node3.version, node3.file)], ...i.bunVersion === void 0 ? [] : [D2_BUN_DETAIL(i.bunVersion)]];
   const withBun = (detail) => [detail, ...bun].join(D4_REASON_JOIN);
-  if (belowMin(i.nodeVersion)) return fail2("D2", withBun(D2_NODE_DETAIL(i.nodeVersion)), D2_NODE_FIX);
+  if (belowMin(version4)) return fail2("D2", withBun(D2_NODE_DETAIL(version4)), D2_NODE_FIX);
   if (!await sqliteLoads()) return fail2("D2", withBun(D2_SQLITE_DETAIL), D2_SQLITE_FIX);
   return pass("D2", bun.length === 0 ? DOCTOR_PASS_DETAIL : bun.join(D4_REASON_JOIN));
 }
@@ -29068,7 +29101,7 @@ async function runDoctorChecks(ctx, adapter, host0) {
   let orphan = [];
   const checks = {
     D1: () => checkVersion({ bundleSha: BUNDLE_SHA, version: bundleVersion(host.bundleDir), registryUrl: D1_REGISTRY_URL, timeoutMs: DOCTOR_GIT_TIMEOUT_MS, env: buildChildEnv(env), cwd: project.worktree, signal: ctx.signal, updateCommand: d1UpdateCommand(adapter.id, env, other) }),
-    D2: () => checkNode({ nodeVersion: process.version, bunVersion: process.versions.bun }),
+    D2: () => checkNode({ nodeVersion: process.version, bunVersion: process.versions.bun, pathNode: { cwd: process.cwd(), env: buildChildEnv(env), signal: ctx.signal, timeoutMs: DOCTOR_GIT_TIMEOUT_MS } }),
     D3: () => other !== void 0 ? unsupportedRow("D3", other) : checkHostConfig(adapter, env, project.worktree),
     // D-UNSUPPORTED-HOSTS-1
     D4: () => checkV1Leftovers(adapter.id, requireHomeDir(env), { project: project.worktree, piAgentDir: piAgentDirOf(env, requireHomeDir(env)), claudeDir: claudeDirOf(env, requireHomeDir(env)), codexDir: codexDirOf(env, requireHomeDir(env)), geminiDir: geminiDirOf(env, requireHomeDir(env)), copilotDir: copilotDirOf(env, requireHomeDir(env)), kiroDir: kiroDirOf(env, requireHomeDir(env)), opencodeDir: opencodeDirOf(env, requireHomeDir(env)) }),
@@ -29108,7 +29141,7 @@ async function noProjectRows(ctx, adapter, host, missing2) {
   const wait = (id) => () => needsProjectRow(id);
   const checks = {
     D1: () => checkVersion({ bundleSha: BUNDLE_SHA, version: bundleVersion(host.bundleDir), registryUrl: D1_REGISTRY_URL, timeoutMs: DOCTOR_GIT_TIMEOUT_MS, env: buildChildEnv(env), cwd: process.cwd(), signal: ctx.signal, updateCommand: d1UpdateCommand(adapter.id, env, other) }),
-    D2: () => checkNode({ nodeVersion: process.version, bunVersion: process.versions.bun }),
+    D2: () => checkNode({ nodeVersion: process.version, bunVersion: process.versions.bun, pathNode: { cwd: process.cwd(), env: buildChildEnv(env), signal: ctx.signal, timeoutMs: DOCTOR_GIT_TIMEOUT_MS } }),
     D3: other !== void 0 ? () => unsupportedRow("D3", other) : wait("D3"),
     D4: () => checkV1Leftovers(adapter.id, requireHomeDir(env), { piAgentDir: piAgentDirOf(env, requireHomeDir(env)), claudeDir: claudeDirOf(env, requireHomeDir(env)), codexDir: codexDirOf(env, requireHomeDir(env)), geminiDir: geminiDirOf(env, requireHomeDir(env)), copilotDir: copilotDirOf(env, requireHomeDir(env)), kiroDir: kiroDirOf(env, requireHomeDir(env)), opencodeDir: opencodeDirOf(env, requireHomeDir(env)) }),
     D5: other !== void 0 ? () => unsupportedRow("D5", other) : wait("D5"),
