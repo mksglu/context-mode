@@ -894,18 +894,71 @@ export function queryUnits(
   const match = searchTerms(q).join(" OR ");
   if (match === "" || sessionId === "") return [];
   // #1394: maxSourceId keeps out units of outputs stored after the latest compaction (still in live context).
-  // D-1401-UNITS-SPAN-1 (#1401): the query reads only the rowid span of this session's units (the sources rows keep
-  // each output's span), so other sessions' units outside it cost nothing, and a session with no units costs no
-  // query. One query: each FTS query expands the prefix terms once. bm25 takes its statistics from the whole table,
-  // so the scores and the top `limit` are the ones the store-wide query gave.
-  const span = stmt(db.raw,
-    "SELECT MIN(unit_lo) AS lo, MAX(unit_hi) AS hi FROM sources WHERE session_id = ? AND id <= ? AND unit_lo IS NOT NULL",
-  ).get(sessionId, maxSourceId) as { lo: number | null; hi: number | null } | undefined;
-  if (span === undefined || span.lo === null || span.hi === null) return [];
-  const rows = stmt(db.raw,
-    "SELECT u.source_id AS source_id, u.ord AS ord, u.body AS body, -bm25(line_units) AS score, s.label AS label " +
-    "FROM line_units u JOIN sources s ON s.id = u.source_id " +
-    "WHERE line_units MATCH ? AND u.rowid BETWEEN ? AND ? AND u.session_id = ? AND s.id <= ? ORDER BY bm25(line_units) LIMIT ?",
-  ).all(match, span.lo, span.hi, sessionId, maxSourceId, limit) as Array<{ source_id: number; ord: number; body: string; score: number; label: string }>;
-  return rows.map((r) => ({ sourceId: Number(r.source_id), ord: Number(r.ord), label: r.label, body: r.body, score: r.score }));
+  // D-1401-UNITS-SPAN-1 (#1401): the rank reads only the rowid span of this session's units (the sources rows keep
+  // each output's span), so other sessions' units outside it cost nothing, and a session with no units costs no query.
+  // D-1455-RECALL-RANK-1 (#1455): the rank reads the FTS index only (rowid and bm25), never a content row; recall then
+  // reads the content row only of the ranked rows inside this session's spans, checks session_id and the boundary on
+  // each, and stops at `limit`. The cost follows the limit, not the number of matches. bm25 takes its statistics from
+  // the whole table, so the scores and the top `limit` are the ones the store-wide query gave.
+  if (limit <= 0) return [];
+  const spans = stmt(db.raw,
+    "SELECT unit_lo AS lo, unit_hi AS hi FROM sources WHERE session_id = ? AND id <= ? AND unit_lo IS NOT NULL ORDER BY unit_lo",
+  ).all(sessionId, maxSourceId) as Array<{ lo: number; hi: number }>;
+  const los: number[] = [];
+  const his: number[] = [];
+  for (const sp of spans) {
+    const lo = Number(sp.lo);
+    const hi = Number(sp.hi);
+    const end = his.length - 1;
+    if (end >= 0 && lo <= his[end] + 1) his[end] = Math.max(his[end], hi);
+    else { los.push(lo); his.push(hi); }
+  }
+  if (los.length === 0) return [];
+  const inSpan = (id: number): boolean => {
+    let a = 0;
+    let b = los.length - 1;
+    while (a <= b) {
+      const m = (a + b) >> 1;
+      if (id < los[m]) b = m - 1;
+      else if (id > his[m]) a = m + 1;
+      else return true;
+    }
+    return false;
+  };
+  const rank = stmt(db.raw,
+    "SELECT rowid AS id, -bm25(line_units) AS score FROM line_units WHERE line_units MATCH ? AND rowid BETWEEN ? AND ? ORDER BY bm25(line_units) LIMIT ?");
+  const unit = stmt(db.raw, "SELECT source_id, session_id, ord, body FROM line_units WHERE rowid = ?");
+  const labelOf = stmt(db.raw, "SELECT label FROM sources WHERE id = ?");
+  const labels = new Map<number, string>();
+  const read = new Map<number, UnitCandidate | null>();
+  const load = (id: number, score: number): UnitCandidate | null => {
+    const r = unit.get(id) as { source_id: number; session_id: string; ord: number; body: string } | undefined;
+    const sourceId = r === undefined ? 0 : Number(r.source_id);
+    if (r === undefined || r.session_id !== sessionId || sourceId > maxSourceId) return null;
+    let label = labels.get(sourceId);
+    if (label === undefined) {
+      label = (labelOf.get(sourceId) as { label: string } | undefined)?.label ?? "";
+      labels.set(sourceId, label);
+    }
+    return { sourceId, ord: Number(r.ord), label, body: r.body, score };
+  };
+  // The rank window starts at twice the limit and grows only when other sessions' rows inside the span fill it.
+  for (let window = limit * 2; ; window *= 4) {
+    const ranked = rank.all(match, los[0], his[his.length - 1], window) as Array<{ id: number; score: number }>;
+    const out: UnitCandidate[] = [];
+    for (const r of ranked) {
+      const id = Number(r.id);
+      if (!inSpan(id)) continue;
+      let u = read.get(id);
+      if (u === undefined) {
+        u = load(id, r.score);
+        read.set(id, u);
+      }
+      if (u !== null) {
+        out.push(u);
+        if (out.length === limit) return out;
+      }
+    }
+    if (ranked.length < window) return out;
+  }
 }
