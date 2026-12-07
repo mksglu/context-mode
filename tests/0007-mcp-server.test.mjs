@@ -675,6 +675,34 @@ describe("ADR-0007 call shape on every host", () => {
     await client.close();
   });
 
+  // #1458 (Zed, macOS, 2.2.7): Zed is in UNSUPPORTED_HOSTS (no hooks), and D-UNSUPPORTED-HOSTS-1 tells it "The MCP server
+  // runs here". Zed's context_servers entry from v1 (#869) is `{ "command": "context-mode", "args": [] }`: the bare bin,
+  // stdin a pipe, no --agent. v1.0.169 started the MCP server there; the project is the folder Zed spawns the server in.
+  const zedHello = (client) => client.request("initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "Zed", version: "0.214.7" } });
+  const zedRun = async (client) => {
+    await zedHello(client);
+    client.notify("notifications/initialized");
+    return client.request("tools/call", { name: "ctx_execute", arguments: { language: "javascript", code: "console.log('zed-1458-ok')" } });
+  };
+
+  test("#1458 zed: bare `context-mode` (args []) with a piped stdin answers initialize and runs ctx_execute", { timeout: 30000 }, async (t) => {
+    const client = spawnBundle(join(bundleDir, "cli.mjs"), { HOME: root, USERPROFILE: root }, [], { cwd: repo });
+    t.after(() => client.kill());
+    const r = await Promise.race([zedRun(client), new Promise((_, rej) => setTimeout(() => rej(new Error("no JSON-RPC answer: bare context-mode printed help")), 10000))]);
+    assert.notEqual(r.isError, true, r.content[0].text);
+    assert.ok(r.content[0].text.includes("zed-1458-ok"), r.content[0].text);
+    await client.close();
+  });
+
+  test("#1458 zed: `context-mode server` with no --agent uses the spawn folder as the project, so ctx_execute answers", { timeout: 30000 }, async (t) => {
+    const client = spawnBundle(join(bundleDir, "server.mjs"), { HOME: root, USERPROFILE: root }, [], { cwd: repo });
+    t.after(() => client.kill());
+    const r = await zedRun(client);
+    assert.notEqual(r.isError, true, r.content[0].text);
+    assert.ok(r.content[0].text.includes("zed-1458-ok"), r.content[0].text);
+    await client.close();
+  });
+
   // D-ORPHAN-WAL-1 (tester, published next.34): "With the main DB deliberately removed and WAL left, doctor just repeats
   // 'run ctx_doctor'." A server is killed with rows still in its WAL, then only context.db goes away.
   async function orphanProject(name) {
