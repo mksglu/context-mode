@@ -1563,3 +1563,61 @@ describe("ADR-0009 section 1: edit row from a Claude Code Edit/Write PostToolUse
     assert.ok(Buffer.byteLength(r.body) < 1000, `body is ${Buffer.byteLength(r.body)} B`);
   });
 });
+
+describe("ADR-0009 section 6: the state block read is sized by the block, not by the session's bodies", { concurrency: CONC }, () => {
+  // #1457: SessionStart(compact) and ctx_resume render a block of at most STATE_BUDGET bytes. The block reads prompt and
+  // decision bodies only; cmd/toolerr/edit/index lines come from key, path and seq. A session with large cmd bodies
+  // (captured tool output) must render the same bytes at a cost well under a read of every body in the session.
+  test("#1457 ctx_resume state block: same bytes, cost well under the whole-session body read", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-1457-"));
+    const key = "r".repeat(16);
+    const project = {
+      projectKey: key, projectDir: join(root, "projects", key), dbPath: join(root, "projects", key, "context.db"),
+      worktree: root, containmentRoot: root, agent: "claude-code", source: "env:CLAUDE_PROJECT_DIR",
+    };
+    const sid = "s-1457";
+    const db = await openDb(project);
+    const BIG = "x".repeat(48 * 1024); // one captured tool output
+    const row = (o) => ({ session_id: sid, worktree: root, agent: "claude-code", tool: null, key: null, path: null, ok: 1,
+      exit_code: 0, bytes: 0, body: "", turn: 1, sandbox_bytes: 0, returned_bytes: 0, ...o });
+    let expected;
+    try {
+      for (let i = 0; i < 1200; i++) {
+        const turn = 1 + Math.floor(i / 40);
+        if (i % 40 === 0) appendEvent(db, row({ kind: "prompt", body: "fix step " + i + " of the billing export\nmore detail", turn }));
+        if (i % 97 === 0) appendEvent(db, row({ kind: "decision", key: "q" + (i % 3), body: "Q: which db? → A: sqlite " + i, turn }));
+        if (i % 50 === 0) appendEvent(db, row({ kind: "edit", tool: "Edit", path: "src/f" + (i % 7) + ".ts", turn }));
+        if (i % 300 === 0) appendEvent(db, row({ kind: "index", tool: "ctx_index", key: "doc-" + i, turn }));
+        const fail = i % 61 === 0;
+        appendEvent(db, row({ kind: "cmd", tool: "Bash", key: canonicalKey("Bash", "npm test -- " + (i % 9)), ok: fail ? 0 : 1,
+          exit_code: fail ? 1 : 0, body: BIG, turn }));
+      }
+      const rows = readSessionEvents(db, sid);
+      expected = renderState(rows, rows.at(-1).turn, { sources: [], units: [] });
+    } finally {
+      closeDb(db);
+    }
+    const ctx = { project, sessionId: sid, turn: 0, signal: new AbortController().signal, protocolVersion: "2025-06-18" };
+    const median = async (f) => {
+      const t = [];
+      for (let i = 0; i < 9; i++) { const a = performance.now(); await f(); t.push(performance.now() - a); }
+      return t.sort((a, b) => a - b)[4];
+    };
+    const reply = await ctxResume.handler({}, ctx);
+    assert.equal(reply.isError, false);
+    assert.ok(reply.text.startsWith("<context_mode_state "), reply.text);
+    assert.ok(Buffer.byteLength(reply.text, "utf8") <= STATE_BUDGET);
+    assert.equal(reply.text, expected, "the block bytes stay the same");
+    const resume = await median(() => ctxResume.handler({}, ctx));
+    const ro = await openDb(project, { readOnly: true });
+    let fullRead;
+    try {
+      fullRead = await median(() => ro.raw.prepare("SELECT * FROM events WHERE session_id = ? ORDER BY seq ASC").all(sid));
+    } finally {
+      closeDb(ro);
+    }
+    // A read of every body is the cost before #1457 (resume >= fullRead). The bound 0.5 leaves room for runner load.
+    assert.ok(resume < 0.5 * fullRead, "ctx_resume " + resume.toFixed(1) + " ms vs whole-session body read " + fullRead.toFixed(1) + " ms");
+    rmSync(root, { recursive: true, force: true });
+  });
+});
