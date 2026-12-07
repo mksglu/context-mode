@@ -379,12 +379,12 @@ describe("ADR-0018 build: manifests", () => {
     assert.deepEqual(claude.hooks.PreToolUse, [{ hooks: [{ command: claudeCmd, timeout: 5, type: "command" }], matcher: MATCHERS["claude-code"] }]);
     assert.deepEqual(claude.hooks.PostToolUse, [{ hooks: [{ command: claudeCmd, timeout: 5, type: "command" }], matcher: `^(${CC_MATCHER_NAMES}|mcp__plugin_context-mode_context-mode__ctx_.*|mcp__.*)$` }]);
     assert.deepEqual(claude.hooks.SessionStart, [{ hooks: [{ command: claudeCmd, timeout: 5, type: "command" }] }]);
-    // #1408, ADR-0009 §1: Claude Code also registers PostToolUseFailure, so host tool failures are journalled. Same command and
-    // timeout as PostToolUse; the matcher is the narrow one (#960): a failure has no replace channel, so no MCP catch-all.
+    // #1408, #1449, ADR-0009 §1: Claude Code also registers PostToolUseFailure, so host tool failures are journalled as toolerr
+    // rows. Same command, timeout and matcher as PostToolUse: a failed third-party MCP call reaches the journal too.
     const [post] = claude.hooks.PostToolUse, [fail] = claude.hooks.PostToolUseFailure;
     assert.deepEqual(fail.hooks, post.hooks);
-    assert.equal(fail.matcher, buildMatcher(getAdapter("claude-code")));
-    assert.ok(!new RegExp(fail.matcher).test("mcp__grafana__get_datasource") && new RegExp(fail.matcher).test("Bash"));
+    assert.equal(fail.matcher, post.matcher);
+    for (const tool of ["Bash", "mcp__grafana__get_datasource", "mcp__plugin_agy-fast_fast__run_checks"]) assert.ok(new RegExp(fail.matcher).test(tool), tool);
     // D-FU-RM-QWEN-1: Qwen replaces only ${CLAUDE_PLUGIN_ROOT} in hook commands.
     const qwenCmd = 'node "${CLAUDE_PLUGIN_ROOT}/hook.mjs" --agent qwen';
     const qwen = readJson(dir, "hooks/qwen.json");

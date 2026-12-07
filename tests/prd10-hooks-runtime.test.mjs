@@ -252,6 +252,22 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
     assert.deepEqual(bigRows.map((r) => ({ ...r })), [{ kind: "toolerr", ok: 0, bytes: 20012, returned_bytes: 20012 }]);
   });
 
+  test("PostToolUseFailure (#1449, ADR-0009 §1): a failed third-party MCP call starts the hook and writes a toolerr row", async () => {
+    const tool = "mcp__plugin_agy-fast_fast__run_checks";
+    const dir = join(root, "pkg-1449");
+    mkdirSync(dir, { recursive: true });
+    generateManifests(dir);
+    const [fail] = JSON.parse(readFileSync(join(dir, "hooks", "claude-code.json"), "utf8")).hooks.PostToolUseFailure;
+    assert.ok(new RegExp(fail.matcher).test(tool), "Claude Code starts the PostToolUseFailure hook for " + tool);
+    const p = cc({ hook_event_name: "PostToolUseFailure", tool_name: tool, tool_input: { checks: ["test"] }, tool_use_id: "toolu_f1449", error: "Exit code 3\nchecks failed", is_interrupt: false, duration_ms: 12 });
+    assert.equal((await handleHook("claude-code", p, env)).stdout, "");
+    const rows = await waitRows("SELECT kind, ok, key FROM events WHERE session_id = ?", [p.session_id], 1);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].kind, "toolerr");
+    assert.equal(rows[0].ok, 0);
+    assert.ok(rows[0].key.startsWith("mcp:plugin_agy-fast_fast:run_checks:"), rows[0].key);
+  });
+
   test("PostToolUse Edit: edit row with the file path", async () => {
     const p = cc({ hook_event_name: "PostToolUse", tool_name: "Edit", tool_input: { file_path: "/a/b.ts" }, tool_response: "ok" });
     await handleHook("claude-code", p, env);
