@@ -14,7 +14,7 @@ import {
 } from "../contracts/constants.ts";
 import type { CtxResumeInput, ToolContext, ToolReply } from "../contracts/types.ts";
 import { renderState } from "../compaction/render.ts";
-import { readEventBySeq, readLastPrompt, readSessionEvents } from "../journal/read.ts";
+import { readEventBySeq, readLastPrompt, readStateRows } from "../journal/read.ts";
 import { listSessionSources, queryUnits, recallQueryText, sourceHandle } from "../store/fts.ts";
 import { closeDb, openDb } from "../store/db.ts";
 
@@ -48,9 +48,9 @@ async function handler(input: CtxResumeInput, ctx: ToolContext): Promise<ToolRep
       if (row === null || row.session_id !== sessionId) return reply(RESUME_NO_ROW_LINE(input.seq), true);
       return reply(row.body, false);
     }
-    // Steps 5-9 (DECISIONS-r6 D6): the on-demand state block. readSessionEvents gives this session's rows
-    // in seq order, so the last row is upToSeq and its turn is the current turn (D-M4-arch-2).
-    const rows = readSessionEvents(db, sessionId);
+    // Steps 5-9 (DECISIONS-r6 D6): the on-demand state block. readStateRows gives this session's rows
+    // in seq order, so the last row is upToSeq and its turn is the current turn (D-M4-arch-2, #1457).
+    const rows = readStateRows(db, sessionId);
     const newest = rows.at(-1);
     if (newest === undefined) return reply(RESUME_EMPTY_LINE, false);
     // D-CR3-RESUME-1: stored sources by short id, and the line units the post-compact recall query ranks

@@ -1,6 +1,7 @@
 // impl/02 §11, impl/00 §4 signatures (DEVIATIONS D-M1-1: null for a missing seq, optional kind kept).
 // Read-only: WAL readers never block on BEGIN IMMEDIATE writers, so no transaction here.
 import type { DbHandle, EventKind, JournalRow } from "../contracts/types.ts";
+import { MAX_CANDIDATES } from "../contracts/constants.ts";
 
 /**
  * Rows of one session in seq order, optionally of one kind. An empty or unknown session id
@@ -16,6 +17,26 @@ export function readSessionEvents(db: DbHandle, sessionId: string, kind?: EventK
   return db.raw
     .prepare("SELECT * FROM events WHERE session_id = ? AND kind = ? ORDER BY seq ASC")
     .all(sessionId, kind) as unknown as JournalRow[];
+}
+
+/**
+ * #1457: this session's rows for the state block (renderState), seq order. Same rows as readSessionEvents, with
+ * the body read only where it makes a block line: decision rows and the MAX_CANDIDATES + 1 newest prompt rows
+ * (the pinned request plus the earlier requests the section keeps). Every other row gives "" (its line comes
+ * from key, path and seq), so a large captured tool output costs no read here.
+ */
+export function readStateRows(db: DbHandle, sessionId: string): JournalRow[] {
+  if (sessionId === "") return [];
+  const oldest = db.raw
+    .prepare("SELECT seq FROM events WHERE session_id = ? AND kind = 'prompt' ORDER BY seq DESC LIMIT 1 OFFSET ?")
+    .get(sessionId, MAX_CANDIDATES) as { seq: number } | undefined;
+  return db.raw
+    .prepare(
+      "SELECT seq, session_id, worktree, agent, kind, tool, key, path, ok, exit_code, bytes, " +
+      "CASE WHEN kind = 'decision' OR (kind = 'prompt' AND seq >= ?) THEN body ELSE '' END AS body, " +
+      "turn, sandbox_bytes, returned_bytes, created_at, accessed_at FROM events WHERE session_id = ? ORDER BY seq ASC",
+    )
+    .all(oldest?.seq ?? 0, sessionId) as unknown as JournalRow[];
 }
 
 /** Primary-key read behind ctx_resume(seq:N) (ADR-0009 §4). A missing row is null, never a throw. */
