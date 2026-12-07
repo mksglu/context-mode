@@ -34,7 +34,7 @@ var REPLACE_CHUNK_BYTES = 48;
 function REPLACE_HANDLE_LINE(intent, handle, bytes5, prefix = "", asked = "") {
   const queries = asked === "" ? [intent] : [intent, asked];
   const source = JSON.stringify(handle);
-  return prefix + "ctx_search({queries:[" + queries.map((q) => JSON.stringify(q)).join(",") + "], source:" + source + "}) (" + bytes5 + ' B); queries:[""] is in order.';
+  return "Cut, " + bytes5 + " B: " + prefix + "ctx_search({queries:[" + queries.map((q) => JSON.stringify(q)).join(",") + "], source:" + source + '}); queries:[""] in order';
 }
 function SUBAGENT_HANDLE_LINE(handle, bytes5, read3) {
   return "The full output (" + bytes5 + " B) is stored as " + handle + "; above is the best-matching part." + (read3 ? " Read the file with offset and limit for other lines." : "");
@@ -493,7 +493,7 @@ var DECISION_ANSWERS_KEY = "answers";
 var DECISION_OPTION_KEY = "option";
 var DECISION_LABEL_JOIN = " | ";
 var RELEASE_REPO_URL = "https://github.com/mksglu/context-mode.git";
-var BUNDLE_SHA = true ? "940f79be80166cd063cf6d3bfbe8611333f429c4" : void 0;
+var BUNDLE_SHA = true ? "343deb1e4502ce2b72f01d9cfd94f8b941afddf2" : void 0;
 var DOCTOR_CHECK_ORDER = Object.freeze(["D1", "D2", "D3", "D4", "D5", "D5b", "D6", "D7", "D8", "D9", "D10", "D11"]);
 var DOCTOR_LABEL = Object.freeze({
   D1: "version",
@@ -1346,8 +1346,15 @@ function outputOf(resp) {
   if (typeof resp === "object" && resp !== null && !Array.isArray(resp)) {
     const slot = textSlot(resp);
     if (slot !== null) return slot.text;
+    const { originalFile, ...seen } = resp;
+    if (typeof originalFile === "string") return JSON.stringify(seen);
   }
   return JSON.stringify(resp);
+}
+function editConfirmation(r) {
+  if (typeof r.filePath !== "string" || !("originalFile" in r) || !("structuredPatch" in r)) return null;
+  if (r.type === "create") return "File created successfully at: " + r.filePath;
+  return "The file " + r.filePath + " has been updated successfully.";
 }
 function textSlot(r) {
   const file2 = r.file;
@@ -1405,6 +1412,10 @@ function readResult2(resp) {
   const text = outputOf(resp);
   const isError = typeof resp === "object" && resp !== null && resp.is_error === true;
   const info = { isError, bytes: Buffer.byteLength(text), text };
+  if (typeof resp === "object" && resp !== null && !Array.isArray(resp)) {
+    const confirm = editConfirmation(resp);
+    if (confirm !== null) info.bytes = Buffer.byteLength(confirm);
+  }
   if (typeof resp === "object" && resp !== null && !Array.isArray(resp) && isShellShape(resp)) info.shape = resp;
   if (typeof resp === "object" && resp !== null && !Array.isArray(resp) && !isShellShape(resp)) {
     if (textSlot(resp) !== null) info.shape = resp;
@@ -2030,7 +2041,7 @@ var PI_EVENTS = {
   tool_call: { event: "PreToolUse" },
   tool_result: { event: "PostToolUse" }
 };
-var NATIVE_TO_CANONICAL7 = { bash: "Bash", read: "Read", edit: "Edit", write: "Write" };
+var NATIVE_TO_CANONICAL7 = { bash: "Bash", read: "Read", edit: "Edit", write: "Write", skill: "Skill" };
 function record2(v) {
   return typeof v === "object" && v !== null && !Array.isArray(v) ? v : {};
 }
@@ -5031,7 +5042,9 @@ function containmentRootOf(dir, commonDir) {
   return commonRoot([dirname3(repoDir), ...worktrees]);
 }
 function resolveProject(agent, src) {
-  const source = sourceOf(agent);
+  return resolveProjectFrom(sourceOf(agent), agent, src);
+}
+function resolveProjectFrom(source, agent, src) {
   const dir = dirOf(source, src);
   if (dir === void 0) throw new CtxError("NO_PROJECT", { kind: source });
   const repo = gitDirs(dir);
@@ -5529,6 +5542,13 @@ function readSessionEvents(db, sessionId, kind) {
     return db.raw.prepare("SELECT * FROM events WHERE session_id = ? ORDER BY seq ASC").all(sessionId);
   }
   return db.raw.prepare("SELECT * FROM events WHERE session_id = ? AND kind = ? ORDER BY seq ASC").all(sessionId, kind);
+}
+function readStateRows(db, sessionId) {
+  if (sessionId === "") return [];
+  const oldest = db.raw.prepare("SELECT seq FROM events WHERE session_id = ? AND kind = 'prompt' ORDER BY seq DESC LIMIT 1 OFFSET ?").get(sessionId, MAX_CANDIDATES);
+  return db.raw.prepare(
+    "SELECT seq, session_id, worktree, agent, kind, tool, key, path, ok, exit_code, bytes, CASE WHEN kind = 'decision' OR (kind = 'prompt' AND seq >= ?) THEN body ELSE '' END AS body, turn, sandbox_bytes, returned_bytes, created_at, accessed_at FROM events WHERE session_id = ? ORDER BY seq ASC"
+  ).all(oldest?.seq ?? 0, sessionId);
 }
 function readEventBySeq(db, seq) {
   const row5 = db.raw.prepare("SELECT * FROM events WHERE seq = ?").get(seq);
@@ -8148,16 +8168,72 @@ function readMaxSourceId(db) {
 function queryUnits(db, sessionId, q, limit, maxSourceId = Number.MAX_SAFE_INTEGER) {
   const match = searchTerms(q).join(" OR ");
   if (match === "" || sessionId === "") return [];
-  const span2 = stmt(
+  if (limit <= 0) return [];
+  const spans = stmt(
     db.raw,
-    "SELECT MIN(unit_lo) AS lo, MAX(unit_hi) AS hi FROM sources WHERE session_id = ? AND id <= ? AND unit_lo IS NOT NULL"
-  ).get(sessionId, maxSourceId);
-  if (span2 === void 0 || span2.lo === null || span2.hi === null) return [];
-  const rows = stmt(
+    "SELECT unit_lo AS lo, unit_hi AS hi FROM sources WHERE session_id = ? AND id <= ? AND unit_lo IS NOT NULL ORDER BY unit_lo"
+  ).all(sessionId, maxSourceId);
+  const los = [];
+  const his = [];
+  for (const sp of spans) {
+    const lo = Number(sp.lo);
+    const hi = Number(sp.hi);
+    const end = his.length - 1;
+    if (end >= 0 && lo <= his[end] + 1) his[end] = Math.max(his[end], hi);
+    else {
+      los.push(lo);
+      his.push(hi);
+    }
+  }
+  if (los.length === 0) return [];
+  const inSpan = (id2) => {
+    let a = 0;
+    let b = los.length - 1;
+    while (a <= b) {
+      const m = a + b >> 1;
+      if (id2 < los[m]) b = m - 1;
+      else if (id2 > his[m]) a = m + 1;
+      else return true;
+    }
+    return false;
+  };
+  const rank = stmt(
     db.raw,
-    "SELECT u.source_id AS source_id, u.ord AS ord, u.body AS body, -bm25(line_units) AS score, s.label AS label FROM line_units u JOIN sources s ON s.id = u.source_id WHERE line_units MATCH ? AND u.rowid BETWEEN ? AND ? AND u.session_id = ? AND s.id <= ? ORDER BY bm25(line_units) LIMIT ?"
-  ).all(match, span2.lo, span2.hi, sessionId, maxSourceId, limit);
-  return rows.map((r) => ({ sourceId: Number(r.source_id), ord: Number(r.ord), label: r.label, body: r.body, score: r.score }));
+    "SELECT rowid AS id, -bm25(line_units) AS score FROM line_units WHERE line_units MATCH ? AND rowid BETWEEN ? AND ? ORDER BY bm25(line_units) LIMIT ?"
+  );
+  const unit = stmt(db.raw, "SELECT source_id, session_id, ord, body FROM line_units WHERE rowid = ?");
+  const labelOf = stmt(db.raw, "SELECT label FROM sources WHERE id = ?");
+  const labels = /* @__PURE__ */ new Map();
+  const read3 = /* @__PURE__ */ new Map();
+  const load2 = (id2, score) => {
+    const r = unit.get(id2);
+    const sourceId = r === void 0 ? 0 : Number(r.source_id);
+    if (r === void 0 || r.session_id !== sessionId || sourceId > maxSourceId) return null;
+    let label2 = labels.get(sourceId);
+    if (label2 === void 0) {
+      label2 = labelOf.get(sourceId)?.label ?? "";
+      labels.set(sourceId, label2);
+    }
+    return { sourceId, ord: Number(r.ord), label: label2, body: r.body, score };
+  };
+  for (let window = limit * 2; ; window *= 4) {
+    const ranked = rank.all(match, los[0], his[his.length - 1], window);
+    const out = [];
+    for (const r of ranked) {
+      const id2 = Number(r.id);
+      if (!inSpan(id2)) continue;
+      let u = read3.get(id2);
+      if (u === void 0) {
+        u = load2(id2, r.score);
+        read3.set(id2, u);
+      }
+      if (u !== null) {
+        out.push(u);
+        if (out.length === limit) return out;
+      }
+    }
+    if (ranked.length < window) return out;
+  }
 }
 
 // src/core/compaction/candidates.ts
@@ -9627,7 +9703,7 @@ function withPrefix(template, row5) {
 }
 function compactText(db, ev, row5) {
   if (row5.compactSummary === "host") return prefixToolNames(COMPACT_POINTER_LINE, row5.toolNamePrefix);
-  return renderState(readSessionEvents(db, ev.sessionId), ev.turn ?? 0, void 0, row5.toolNamePrefix);
+  return renderState(readStateRows(db, ev.sessionId), ev.turn ?? 0, void 0, row5.toolNamePrefix);
 }
 async function sessionStart(ev, row5, project) {
   if (ev.source === "compact" && hasRecall(row5)) markCompacted(await hookDb(project), ev.sessionId);
@@ -29824,6 +29900,7 @@ async function safeFetch(url2, signal) {
       } catch (err) {
         throw fail6(causeCode(err));
       }
+      if (current.protocol === "https:" && next.protocol !== "https:") throw fail6("ERR_REDIRECT_DOWNGRADE");
       current = parseUrl(next.href);
       continue;
     }
@@ -34729,7 +34806,7 @@ async function handler6(input, ctx) {
       if (row5 === null || row5.session_id !== sessionId) return reply3(RESUME_NO_ROW_LINE(input.seq), true);
       return reply3(row5.body, false);
     }
-    const rows = readSessionEvents(db, sessionId);
+    const rows = readStateRows(db, sessionId);
     const newest = rows.at(-1);
     if (newest === void 0) return reply3(RESUME_EMPTY_LINE, false);
     const sources = listSessionSources(db, sessionId, MAX_CANDIDATES).map((r) => "source " + sourceHandle(r.id) + ": " + r.label + " (" + r.bytes + " B)");

@@ -696,8 +696,15 @@ function outputOf(resp) {
   if (typeof resp === "object" && resp !== null && !Array.isArray(resp)) {
     const slot = textSlot(resp);
     if (slot !== null) return slot.text;
+    const { originalFile, ...seen } = resp;
+    if (typeof originalFile === "string") return JSON.stringify(seen);
   }
   return JSON.stringify(resp);
+}
+function editConfirmation(r) {
+  if (typeof r.filePath !== "string" || !("originalFile" in r) || !("structuredPatch" in r)) return null;
+  if (r.type === "create") return "File created successfully at: " + r.filePath;
+  return "The file " + r.filePath + " has been updated successfully.";
 }
 function textSlot(r) {
   const file = r.file;
@@ -755,6 +762,10 @@ function readResult(resp) {
   const text = outputOf(resp);
   const isError = typeof resp === "object" && resp !== null && resp.is_error === true;
   const info = { isError, bytes: Buffer.byteLength(text), text };
+  if (typeof resp === "object" && resp !== null && !Array.isArray(resp)) {
+    const confirm = editConfirmation(resp);
+    if (confirm !== null) info.bytes = Buffer.byteLength(confirm);
+  }
   if (typeof resp === "object" && resp !== null && !Array.isArray(resp) && isShellShape(resp)) info.shape = resp;
   if (typeof resp === "object" && resp !== null && !Array.isArray(resp) && !isShellShape(resp)) {
     if (textSlot(resp) !== null) info.shape = resp;
@@ -1380,7 +1391,7 @@ var PI_EVENTS = {
   tool_call: { event: "PreToolUse" },
   tool_result: { event: "PostToolUse" }
 };
-var NATIVE_TO_CANONICAL6 = { bash: "Bash", read: "Read", edit: "Edit", write: "Write" };
+var NATIVE_TO_CANONICAL6 = { bash: "Bash", read: "Read", edit: "Edit", write: "Write", skill: "Skill" };
 function record(v) {
   return typeof v === "object" && v !== null && !Array.isArray(v) ? v : {};
 }
@@ -6233,7 +6244,9 @@ function containmentRootOf(dir, commonDir) {
   return commonRoot([dirname3(repoDir), ...worktrees]);
 }
 function resolveProject(agent, src) {
-  const source = sourceOf(agent);
+  return resolveProjectFrom(sourceOf(agent), agent, src);
+}
+function resolveProjectFrom(source, agent, src) {
   const dir = dirOf(source, src);
   if (dir === void 0) throw new CtxError("NO_PROJECT", { kind: source });
   const repo = gitDirs(dir);

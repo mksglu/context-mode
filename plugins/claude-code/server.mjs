@@ -28473,7 +28473,7 @@ function PURGE_SUMMARY(rows, scope) {
 var DECISION_SOURCE = "decision";
 var DECISION_USER_LABEL = "decision (user)";
 var RELEASE_REPO_URL = "https://github.com/mksglu/context-mode.git";
-var BUNDLE_SHA = true ? "940f79be80166cd063cf6d3bfbe8611333f429c4" : void 0;
+var BUNDLE_SHA = true ? "343deb1e4502ce2b72f01d9cfd94f8b941afddf2" : void 0;
 var DOCTOR_CHECK_ORDER = Object.freeze(["D1", "D2", "D3", "D4", "D5", "D5b", "D6", "D7", "D8", "D9", "D10", "D11"]);
 var DOCTOR_LABEL = Object.freeze({
   D1: "version",
@@ -30091,7 +30091,9 @@ function containmentRootOf(dir, commonDir) {
   return commonRoot([dirname3(repoDir), ...worktrees]);
 }
 function resolveProject(agent, src) {
-  const source = sourceOf(agent);
+  return resolveProjectFrom(sourceOf(agent), agent, src);
+}
+function resolveProjectFrom(source, agent, src) {
   const dir = dirOf(source, src);
   if (dir === void 0) throw new CtxError("NO_PROJECT", { kind: source });
   const repo = gitDirs(dir);
@@ -30121,6 +30123,37 @@ function resolveProject(agent, src) {
     agent,
     source
   };
+}
+
+// src/core/ops/unsupported-host.ts
+var SUPPORTED_AGENTS_LINE = `Supported agents: ${AGENT_IDS.join(", ")} (${SUPPORTED_AGENTS_DOCS_URL}).`;
+function UNSUPPORTED_HOST_LINE(name) {
+  return `${name} is not a supported host today. The MCP server runs here; hooks are not checked. ${SUPPORTED_AGENTS_LINE}`;
+}
+function segmentsOf(dir) {
+  let parts = [dir];
+  for (const sep3 of V1_PATH_SEPS) parts = parts.flatMap((p) => p.split(sep3));
+  return parts;
+}
+function hasRun(parts, run) {
+  for (let i = 0; i + run.length <= parts.length; i++) if (run.every((seg, k) => parts[i + k] === seg)) return true;
+  return false;
+}
+function unsupportedHostOf(sig) {
+  if (sig.clientName !== void 0 && sig.clientName !== "") {
+    const n = sig.clientName.toLowerCase();
+    const hit = UNSUPPORTED_HOSTS.find((h) => h.clientNames.includes(n));
+    if (hit !== void 0) return hit;
+  }
+  if (sig.bundleDir !== void 0) {
+    const parts = segmentsOf(sig.bundleDir);
+    const hit = UNSUPPORTED_HOSTS.find((h) => h.pluginPaths.some((p) => hasRun(parts, p)));
+    if (hit !== void 0) return hit;
+  }
+  if (sig.clientName !== void 0 && sig.clientName !== "") return void 0;
+  const env = sig.env;
+  if (env === void 0) return void 0;
+  return UNSUPPORTED_HOSTS.find((h) => h.envVars.some((v) => env[v] !== void 0 && env[v] !== ""));
 }
 
 // src/core/store/cleanup.ts
@@ -32686,16 +32719,72 @@ function recallQueryText(prompt) {
 function queryUnits(db, sessionId, q, limit, maxSourceId = Number.MAX_SAFE_INTEGER) {
   const match = searchTerms(q).join(" OR ");
   if (match === "" || sessionId === "") return [];
-  const span2 = stmt(
+  if (limit <= 0) return [];
+  const spans = stmt(
     db.raw,
-    "SELECT MIN(unit_lo) AS lo, MAX(unit_hi) AS hi FROM sources WHERE session_id = ? AND id <= ? AND unit_lo IS NOT NULL"
-  ).get(sessionId, maxSourceId);
-  if (span2 === void 0 || span2.lo === null || span2.hi === null) return [];
-  const rows = stmt(
+    "SELECT unit_lo AS lo, unit_hi AS hi FROM sources WHERE session_id = ? AND id <= ? AND unit_lo IS NOT NULL ORDER BY unit_lo"
+  ).all(sessionId, maxSourceId);
+  const los = [];
+  const his = [];
+  for (const sp of spans) {
+    const lo = Number(sp.lo);
+    const hi = Number(sp.hi);
+    const end = his.length - 1;
+    if (end >= 0 && lo <= his[end] + 1) his[end] = Math.max(his[end], hi);
+    else {
+      los.push(lo);
+      his.push(hi);
+    }
+  }
+  if (los.length === 0) return [];
+  const inSpan = (id) => {
+    let a = 0;
+    let b = los.length - 1;
+    while (a <= b) {
+      const m = a + b >> 1;
+      if (id < los[m]) b = m - 1;
+      else if (id > his[m]) a = m + 1;
+      else return true;
+    }
+    return false;
+  };
+  const rank = stmt(
     db.raw,
-    "SELECT u.source_id AS source_id, u.ord AS ord, u.body AS body, -bm25(line_units) AS score, s.label AS label FROM line_units u JOIN sources s ON s.id = u.source_id WHERE line_units MATCH ? AND u.rowid BETWEEN ? AND ? AND u.session_id = ? AND s.id <= ? ORDER BY bm25(line_units) LIMIT ?"
-  ).all(match, span2.lo, span2.hi, sessionId, maxSourceId, limit);
-  return rows.map((r) => ({ sourceId: Number(r.source_id), ord: Number(r.ord), label: r.label, body: r.body, score: r.score }));
+    "SELECT rowid AS id, -bm25(line_units) AS score FROM line_units WHERE line_units MATCH ? AND rowid BETWEEN ? AND ? ORDER BY bm25(line_units) LIMIT ?"
+  );
+  const unit = stmt(db.raw, "SELECT source_id, session_id, ord, body FROM line_units WHERE rowid = ?");
+  const labelOf = stmt(db.raw, "SELECT label FROM sources WHERE id = ?");
+  const labels = /* @__PURE__ */ new Map();
+  const read = /* @__PURE__ */ new Map();
+  const load2 = (id, score) => {
+    const r = unit.get(id);
+    const sourceId = r === void 0 ? 0 : Number(r.source_id);
+    if (r === void 0 || r.session_id !== sessionId || sourceId > maxSourceId) return null;
+    let label2 = labels.get(sourceId);
+    if (label2 === void 0) {
+      label2 = labelOf.get(sourceId)?.label ?? "";
+      labels.set(sourceId, label2);
+    }
+    return { sourceId, ord: Number(r.ord), label: label2, body: r.body, score };
+  };
+  for (let window = limit * 2; ; window *= 4) {
+    const ranked = rank.all(match, los[0], his[his.length - 1], window);
+    const out = [];
+    for (const r of ranked) {
+      const id = Number(r.id);
+      if (!inSpan(id)) continue;
+      let u = read.get(id);
+      if (u === void 0) {
+        u = load2(id, r.score);
+        read.set(id, u);
+      }
+      if (u !== null) {
+        out.push(u);
+        if (out.length === limit) return out;
+      }
+    }
+    if (ranked.length < window) return out;
+  }
 }
 
 // src/core/store/owners.ts
@@ -45445,8 +45534,15 @@ function outputOf(resp) {
   if (typeof resp === "object" && resp !== null && !Array.isArray(resp)) {
     const slot = textSlot(resp);
     if (slot !== null) return slot.text;
+    const { originalFile, ...seen } = resp;
+    if (typeof originalFile === "string") return JSON.stringify(seen);
   }
   return JSON.stringify(resp);
+}
+function editConfirmation(r) {
+  if (typeof r.filePath !== "string" || !("originalFile" in r) || !("structuredPatch" in r)) return null;
+  if (r.type === "create") return "File created successfully at: " + r.filePath;
+  return "The file " + r.filePath + " has been updated successfully.";
 }
 function textSlot(r) {
   const file2 = r.file;
@@ -45504,6 +45600,10 @@ function readResult(resp) {
   const text = outputOf(resp);
   const isError = typeof resp === "object" && resp !== null && resp.is_error === true;
   const info = { isError, bytes: Buffer.byteLength(text), text };
+  if (typeof resp === "object" && resp !== null && !Array.isArray(resp)) {
+    const confirm = editConfirmation(resp);
+    if (confirm !== null) info.bytes = Buffer.byteLength(confirm);
+  }
   if (typeof resp === "object" && resp !== null && !Array.isArray(resp) && isShellShape(resp)) info.shape = resp;
   if (typeof resp === "object" && resp !== null && !Array.isArray(resp) && !isShellShape(resp)) {
     if (textSlot(resp) !== null) info.shape = resp;
@@ -46129,7 +46229,7 @@ var PI_EVENTS = {
   tool_call: { event: "PreToolUse" },
   tool_result: { event: "PostToolUse" }
 };
-var NATIVE_TO_CANONICAL6 = { bash: "Bash", read: "Read", edit: "Edit", write: "Write" };
+var NATIVE_TO_CANONICAL6 = { bash: "Bash", read: "Read", edit: "Edit", write: "Write", skill: "Skill" };
 function record4(v) {
   return typeof v === "object" && v !== null && !Array.isArray(v) ? v : {};
 }
@@ -52958,37 +53058,6 @@ function buildReportHead(input) {
   return lines.concat(tail).join("\n");
 }
 
-// src/core/ops/unsupported-host.ts
-var SUPPORTED_AGENTS_LINE = `Supported agents: ${AGENT_IDS.join(", ")} (${SUPPORTED_AGENTS_DOCS_URL}).`;
-function UNSUPPORTED_HOST_LINE(name) {
-  return `${name} is not a supported host today. The MCP server runs here; hooks are not checked. ${SUPPORTED_AGENTS_LINE}`;
-}
-function segmentsOf(dir) {
-  let parts = [dir];
-  for (const sep3 of V1_PATH_SEPS) parts = parts.flatMap((p) => p.split(sep3));
-  return parts;
-}
-function hasRun(parts, run) {
-  for (let i = 0; i + run.length <= parts.length; i++) if (run.every((seg, k) => parts[i + k] === seg)) return true;
-  return false;
-}
-function unsupportedHostOf(sig) {
-  if (sig.clientName !== void 0 && sig.clientName !== "") {
-    const n = sig.clientName.toLowerCase();
-    const hit = UNSUPPORTED_HOSTS.find((h) => h.clientNames.includes(n));
-    if (hit !== void 0) return hit;
-  }
-  if (sig.bundleDir !== void 0) {
-    const parts = segmentsOf(sig.bundleDir);
-    const hit = UNSUPPORTED_HOSTS.find((h) => h.pluginPaths.some((p) => hasRun(parts, p)));
-    if (hit !== void 0) return hit;
-  }
-  if (sig.clientName !== void 0 && sig.clientName !== "") return void 0;
-  const env = sig.env;
-  if (env === void 0) return void 0;
-  return UNSUPPORTED_HOSTS.find((h) => h.envVars.some((v) => env[v] !== void 0 && env[v] !== ""));
-}
-
 // src/core/ops/doctor-issue.ts
 import { spawnSync as spawnSync3 } from "node:child_process";
 import { closeSync as closeSync2, existsSync as existsSync17, fstatSync, mkdirSync as mkdirSync7, openSync as openSync2, readFileSync as readFileSync13, readSync as readSync2, realpathSync as realpathSync9, writeFileSync as writeFileSync4 } from "node:fs";
@@ -54065,6 +54134,7 @@ async function safeFetch(url4, signal) {
       } catch (err) {
         throw fail5(causeCode(err));
       }
+      if (current.protocol === "https:" && next.protocol !== "https:") throw fail5("ERR_REDIRECT_DOWNGRADE");
       current = parseUrl(next.href);
       continue;
     }
@@ -59195,12 +59265,12 @@ function renderState(rows, turn, extras, prefix = "") {
 }
 
 // src/core/journal/read.ts
-function readSessionEvents(db, sessionId, kind) {
+function readStateRows(db, sessionId) {
   if (sessionId === "") return [];
-  if (kind === void 0) {
-    return db.raw.prepare("SELECT * FROM events WHERE session_id = ? ORDER BY seq ASC").all(sessionId);
-  }
-  return db.raw.prepare("SELECT * FROM events WHERE session_id = ? AND kind = ? ORDER BY seq ASC").all(sessionId, kind);
+  const oldest = db.raw.prepare("SELECT seq FROM events WHERE session_id = ? AND kind = 'prompt' ORDER BY seq DESC LIMIT 1 OFFSET ?").get(sessionId, MAX_CANDIDATES);
+  return db.raw.prepare(
+    "SELECT seq, session_id, worktree, agent, kind, tool, key, path, ok, exit_code, bytes, CASE WHEN kind = 'decision' OR (kind = 'prompt' AND seq >= ?) THEN body ELSE '' END AS body, turn, sandbox_bytes, returned_bytes, created_at, accessed_at FROM events WHERE session_id = ? ORDER BY seq ASC"
+  ).all(oldest?.seq ?? 0, sessionId);
 }
 function readEventBySeq(db, seq) {
   const row5 = db.raw.prepare("SELECT * FROM events WHERE seq = ?").get(seq);
@@ -59233,7 +59303,7 @@ async function handler6(input, ctx) {
       if (row5 === null || row5.session_id !== sessionId) return reply3(RESUME_NO_ROW_LINE(input.seq), true);
       return reply3(row5.body, false);
     }
-    const rows = readSessionEvents(db, sessionId);
+    const rows = readStateRows(db, sessionId);
     const newest = rows.at(-1);
     if (newest === void 0) return reply3(RESUME_EMPTY_LINE, false);
     const sources = listSessionSources(db, sessionId, MAX_CANDIDATES).map((r) => "source " + sourceHandle(r.id) + ": " + r.label + " (" + r.bytes + " B)");
@@ -60387,8 +60457,9 @@ async function startServer(argv, env) {
       };
       let project;
       const projectOf = () => {
-        if (agent === void 0) throw new CtxError("NO_PROJECT", { kind: "--agent" });
-        project ??= resolveProject(agent, { env, argv: callArgv, cwd: workspaceCwdOf(meta3, process.cwd(), process.argv[1]), piCwd: void 0 });
+        if (agent === void 0 && unsupportedHostOf({ clientName: server.server.getClientVersion()?.name }) === void 0) throw new CtxError("NO_PROJECT", { kind: "--agent" });
+        const src = { env, argv: callArgv, cwd: workspaceCwdOf(meta3, process.cwd(), process.argv[1]), piCwd: void 0 };
+        project ??= agent === void 0 ? resolveProjectFrom("spawn-cwd", "gemini", src) : resolveProject(agent, src);
         return project;
       };
       const ctx = {
