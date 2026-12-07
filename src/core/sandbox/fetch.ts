@@ -315,6 +315,8 @@ export async function safeFetch(url: string, signal: AbortSignal): Promise<{ bod
       } catch (err) {
         throw fail(causeCode(err));
       }
+      // D-1462-REDIRECT-DOWNGRADE-1: once a hop is https, every later hop stays https (no plain-text downgrade).
+      if (current.protocol === "https:" && next.protocol !== "https:") throw fail("ERR_REDIRECT_DOWNGRADE");
       current = parseUrl(next.href);
       continue;
     }
