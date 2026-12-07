@@ -96,12 +96,13 @@ function nestedShape(row: AdapterRow, timeout: number, withMatcher: boolean, cmd
   return { hooks };
 }
 
-// D-1408-CC-FAILURE-1 (#1408, ADR-0009 §1): Claude Code also runs the hook on PostToolUseFailure. A failure has no replace
-// channel, so it takes the narrow matcher (#960, DECISIONS-r9 R4): no MCP catch-all, a foreign MCP tool spawns no hook.
+// D-1408-CC-FAILURE-1 (#1408, ADR-0009 §1): Claude Code also runs the hook on PostToolUseFailure.
+// D-1449-CC-MCP-FAIL-1 (#1449): it takes the PostToolUse matcher, mcp__.* included, so a failed third-party MCP call
+// is journalled as a toolerr row too (a failure gets no replace; the success path is unchanged).
 function withFailure(row: AdapterRow, shape: JsonObject): JsonObject {
   const hooks = shape.hooks as JsonObject;
   const [post] = hooks.PostToolUse as JsonObject[];
-  return { ...shape, hooks: { ...hooks, [CLAUDE_FAILURE_EVENT]: [{ ...post, matcher: buildMatcher(row) }] } };
+  return { ...shape, hooks: { ...hooks, [CLAUDE_FAILURE_EVENT]: [{ ...post, matcher: buildMatcher(row, "PostToolUse") }] } };
 }
 
 // {version:1,hooks:{<Event>:[{type,command,<timeoutKey>}]}} — copilot-cli (timeoutSec), vscode (timeout).
