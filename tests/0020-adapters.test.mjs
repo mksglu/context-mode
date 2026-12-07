@@ -508,7 +508,7 @@ describe("ADR-0020 adapters", () => {
       const write = { type: "update", filePath: "/p/big.ts", content: "y".repeat(50000), structuredPatch: [], originalFile: original };
       const w = decode({ ...base, hook_event_name: "PostToolUse", tool_name: "Write", tool_input: { file_path: "/p/big.ts", content: "y".repeat(50000) }, tool_response: write });
       assert.ok(w.result.bytes < 1024, "Write counted as " + w.result.bytes + " B");
-      assert.ok(!w.result.text.includes("x".repeat(100)) && !w.result.text.includes("y".repeat(100)), "Write text holds the file");
+      assert.ok(!w.result.text.includes("x".repeat(100)), "Write text holds originalFile");
     });
 
     test("decode throws on an event name outside the eventMap, and on a non-object payload", () => {

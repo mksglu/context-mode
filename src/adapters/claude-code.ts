@@ -47,12 +47,6 @@ function outputOf(resp: unknown): string {
       return err === "" ? out : out === "" ? err : out + "\n" + err;
     }
   }
-  // D-1453-CC-EDIT-BYTES-1 (#1453): an Edit/Write object carries originalFile (Write also the new content); the model
-  // gets only the confirmation line (Claude Code 2.1.274 binary), so that line is the output, not the whole JSON.
-  if (typeof resp === "object" && resp !== null && !Array.isArray(resp)) {
-    const confirm = editConfirmation(resp as Record<string, unknown>);
-    if (confirm !== null) return confirm;
-  }
   // D-M2-MCP-1, D-CC-SHAPE-1: a native tool object whose text sits in one field: that field is the output the model sees.
   if (typeof resp === "object" && resp !== null && !Array.isArray(resp)) {
     const slot = textSlot(resp as Record<string, unknown>);
@@ -151,6 +145,12 @@ function readResult(resp: unknown): ToolResultInfo {
   const text = outputOf(resp);
   const isError = typeof resp === "object" && resp !== null && (resp as { is_error?: unknown }).is_error === true;
   const info: ToolResultInfo = { isError, bytes: Buffer.byteLength(text), text };
+  // D-1453-CC-EDIT-BYTES-1 (#1453): the model gets only the Edit/Write confirmation line (Claude Code 2.1.274 binary),
+  // so that line is what the row counts as sent; the row body stays the D-1456-CC-EDIT-1 fields.
+  if (typeof resp === "object" && resp !== null && !Array.isArray(resp)) {
+    const confirm = editConfirmation(resp as Record<string, unknown>);
+    if (confirm !== null) info.bytes = Buffer.byteLength(confirm);
+  }
   // D-CC-SHAPE-1: an object the replace can rebuild keeps its shape; any other non-Bash object stays as the host made it.
   if (typeof resp === "object" && resp !== null && !Array.isArray(resp) && isShellShape(resp)) info.shape = resp as Record<string, unknown>; // D-R33-CC-SHELL-1
   if (typeof resp === "object" && resp !== null && !Array.isArray(resp) && !isShellShape(resp)) {
