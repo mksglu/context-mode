@@ -275,6 +275,23 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
     assert.deepEqual(rows.map((r) => ({ ...r })), [{ kind: "edit", path: "/a/b.ts" }]);
   });
 
+  // #1453: the Claude Code Edit tool_response holds originalFile; the model sees a short confirmation only.
+  // The edit row counts what reached the model (PRD §12, D-STATS-RET-1), and its body does not keep the old file.
+  test("#1453: PostToolUse Edit with originalFile: edit row bytes and body leave the old file out", async () => {
+    const original = "x".repeat(50000) + "\nconst a = 1;\n";
+    const resp = { filePath: "/a/big.ts", oldString: "const a = 1;", newString: "const a = 2;", originalFile: original, structuredPatch: [{ oldStart: 2, oldLines: 1, newStart: 2, newLines: 1, lines: ["-const a = 1;", "+const a = 2;"] }], userModified: false, replaceAll: false };
+    const p = cc({ hook_event_name: "PostToolUse", tool_name: "Edit", tool_input: { file_path: "/a/big.ts", old_string: "const a = 1;", new_string: "const a = 2;" }, tool_use_id: "toolu_e1453", tool_response: resp });
+    await handleHook("claude-code", p, env);
+    const rows = await waitRows("SELECT kind, path, bytes, sandbox_bytes, returned_bytes, body FROM events WHERE session_id = ?", [p.session_id], 1);
+    assert.equal(rows.length, 1);
+    const r = rows[0];
+    assert.equal(r.kind, "edit");
+    assert.equal(r.path, "/a/big.ts");
+    assert.ok(r.returned_bytes < 1024, "edit row counts " + r.returned_bytes + " B as sent");
+    assert.ok(r.sandbox_bytes < 1024 && r.bytes < 1024, "edit row bytes " + r.bytes + "/" + r.sandbox_bytes);
+    assert.ok(!String(r.body).includes("x".repeat(100)), "edit row body holds originalFile");
+  });
+
   test("PostToolUse: clean Read and own ctx_* tool write no row (A25, ADR-0009 §0)", async () => {
     const p = cc({ hook_event_name: "PostToolUse", tool_name: "Read", tool_input: { file_path: "/x" }, tool_response: "text" });
     const q = cc({ hook_event_name: "PostToolUse", tool_name: "mcp__plugin_context-mode_context-mode__ctx_search", tool_input: {}, tool_response: "x" });

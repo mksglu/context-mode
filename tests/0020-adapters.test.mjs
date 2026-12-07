@@ -497,6 +497,20 @@ describe("ADR-0020 adapters", () => {
       assert.deepEqual(plain.result, { isError: false, bytes: Buffer.byteLength("ünï"), text: "ünï" });
     });
 
+    // #1453: a native Edit/Write tool_response carries originalFile (and Write the whole new content). The model gets only
+    // a short confirmation, so the result bytes must not count those fields (PRD §12, D-STATS-RET-1).
+    test("#1453: decode PostToolUse Edit/Write counts only what reaches the model, not originalFile", () => {
+      const original = "x".repeat(50000) + "\nconst a = 1;\n";
+      const edit = { filePath: "/p/big.ts", oldString: "const a = 1;", newString: "const a = 2;", originalFile: original, structuredPatch: [{ oldStart: 2, oldLines: 1, newStart: 2, newLines: 1, lines: ["-const a = 1;", "+const a = 2;"] }], userModified: false, replaceAll: false };
+      const e = decode({ ...base, hook_event_name: "PostToolUse", tool_name: "Edit", tool_input: { file_path: "/p/big.ts", old_string: "const a = 1;", new_string: "const a = 2;" }, tool_response: edit });
+      assert.ok(e.result.bytes < 1024, "Edit counted as " + e.result.bytes + " B");
+      assert.ok(!e.result.text.includes("x".repeat(100)), "Edit text holds originalFile");
+      const write = { type: "update", filePath: "/p/big.ts", content: "y".repeat(50000), structuredPatch: [], originalFile: original };
+      const w = decode({ ...base, hook_event_name: "PostToolUse", tool_name: "Write", tool_input: { file_path: "/p/big.ts", content: "y".repeat(50000) }, tool_response: write });
+      assert.ok(w.result.bytes < 1024, "Write counted as " + w.result.bytes + " B");
+      assert.ok(!w.result.text.includes("x".repeat(100)) && !w.result.text.includes("y".repeat(100)), "Write text holds the file");
+    });
+
     test("decode throws on an event name outside the eventMap, and on a non-object payload", () => {
       assert.throws(() => decode({ ...base, hook_event_name: "Stop" }));
       assert.throws(() => decode({ ...base }));
