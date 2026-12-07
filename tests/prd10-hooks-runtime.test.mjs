@@ -1122,6 +1122,43 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
     assert.ok(Buffer.byteLength(replaced) <= bound, Buffer.byteLength(replaced) + " > " + bound);
   });
 
+  // #1454 (ADR-0027 line 83 "something is cut | I can see why, and the agent knows how to get the rest"): a 6128 B
+  // Bash output read as the one line END6000 plus the call line, so the model took END6000 for the whole output.
+  // D-1454-CUT-CUE-1: the handle line opens with a cut cue that names the full size, and the stub is no larger than
+  // the D-1439-ORDERED-HANDLE-1 form (savings stay the same or grow).
+  test("[#1454] D-1454-CUT-CUE-1: a cut Bash output says it is cut, with the full size, at no extra stub bytes", async () => {
+    const lines = Array.from({ length: 127 }, () => "x".repeat(47)).join("\n") + "\nEND6000\n";
+    const text = lines + "y".repeat(6128 - Buffer.byteLength(lines));
+    assert.equal(Buffer.byteLength(text), 6128);
+    const p = mainBashPost(text, "Print test output");
+    const replaced = replacedText(parsed(await handleHook("claude-code", p, env)).updatedToolOutput);
+    const src = query("SELECT id FROM sources WHERE session_id = ?", p.session_id);
+    assert.equal(src.length, 1, "the output is stored");
+    const id = "s" + Number(src[0].id).toString(36);
+    const intent = p.tool_input.description;
+    const twin = SEARCH_TWIN_LINE(join(dirname(process.argv[1]), SEARCH_WRAPPER_FILE), id, intent, realpathSync.native(repo));
+    const nl = replaced.lastIndexOf("\n");
+    const line = replaced.slice(nl + 1);
+    assert.ok(line.endsWith(twin), "the twin closes the line: " + line);
+    const handle = line.slice(0, line.length - twin.length);
+    const call = handle.indexOf(CCP + "ctx_search(");
+    assert.ok(call >= 0, "the line names the call: " + handle);
+    const cue = handle.slice(0, call);
+    assert.ok(cue.startsWith("Cut"), "the line opens with a cut cue, before the call: " + JSON.stringify(handle));
+    assert.ok(cue.includes(String(Buffer.byteLength(text)) + " B"), "the cue names the full size: " + JSON.stringify(handle));
+    assert.ok(handle.includes('queries:[""]'), "the ordered read stays named: " + handle);
+    // The D-1439-ORDERED-HANDLE-1 line, written out: the stub with the cue is not larger than with that line.
+    const before = CCP + "ctx_search({queries:[" + JSON.stringify(intent) + "], source:" + JSON.stringify(id) + "}) (6128 B); queries:[\"\"] is in order.";
+    assert.ok(Buffer.byteLength(handle) <= Buffer.byteLength(before), Buffer.byteLength(handle) + " > " + Buffer.byteLength(before) + ": " + handle);
+    assert.ok(Buffer.byteLength(replaced) <= Buffer.byteLength(replaced.slice(0, nl + 1) + before + twin), "stub bytes do not grow");
+    // The unit: the same cue, at no more bytes, with and without the host prefix.
+    for (const pre of ["", CCP]) {
+      const u = REPLACE_HANDLE_LINE("q", "s1", 6128, pre);
+      assert.ok(u.startsWith("Cut") && u.slice(0, u.indexOf(pre + "ctx_search(")).includes("6128 B"), u);
+      assert.ok(Buffer.byteLength(u) <= Buffer.byteLength(pre + 'ctx_search({queries:["q"], source:"s1"}) (6128 B); queries:[""] is in order.'), u);
+    }
+  });
+
   test("D-CR3-HANDLE-1: a subagent replacement carries the same handle line", async () => {
     const text = bigText(40000);
     const p = cc({ hook_event_name: "PostToolUse", tool_name: "Read", agent_id: "a1", agent_type: "general-purpose", tool_input: { file_path: "/tmp/big.log" }, tool_use_id: "toolu_sub", tool_response: text });
