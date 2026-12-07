@@ -1139,60 +1139,64 @@ describe("ADR-0009 section 7: memory recall", { concurrency: CONC }, () => {
   });
 
   // #1455 (@Lcstyle): a long session on a large store (700k-940k units of one session) waited 4-15 s per prompt for the
-  // UserPromptSubmit recall, because queryUnits read the content row (and the sources row) of every match to test
-  // session_id and the compaction boundary before it ranked. The recall now ranks from the FTS index first and reads
-  // content only for the top rows, so its cost stays near the index-only rank, with the same top rows as before.
-  test("#1455 recall/rank-before-read: a long session's recall costs about the index-only rank and keeps the same top rows", async () => {
+  // UserPromptSubmit recall. queryUnits tested session_id (an UNINDEXED column) and the compaction boundary (the sources
+  // row) in the WHERE clause, so SQLite read the content row of every match before it ranked: the cost grew with the
+  // number of matches, not with the limit. The recall ranks from the FTS index first and reads content only for the rows
+  // it keeps. Seam: the content rows of this session's low-ranked matches are gone, so any read of them fails; the
+  // recall must still give the same top rows as the old query.
+  test("#1455 recall/rank-before-read: recall reads the content row only of the top rows and keeps the same top rows", async () => {
     const root = mkdtempSync(join(tmpdir(), "cm-units-rank-"));
     const key = "r".repeat(16);
     const project = { projectKey: key, projectDir: join(root, "projects", key), dbPath: join(root, "projects", key, "context.db"), worktree: root, agent: "claude-code" };
     const db = await openDb(project);
     try {
       const PLANTED = "walrusbeam deploy rolled back after 41 health check failures on canary-3";
-      // Long build log lines (about 1 KB, as real tool output lines often are): reading a content row costs a page read.
-      const line = (i) => "step " + i + " of the release pipeline finished in " + (i % 17) + " s on runner " + (i % 5) + " trace" + " ffff".repeat(200);
-      const store = (sid, label, n, planted) => {
-        const units = Array.from({ length: n }, (_, i) => ({ ord: i, body: planted !== undefined && i === 7 ? planted : line(i) }));
+      // Real build log lines of many lengths, so the matches get many different bm25 scores.
+      const line = (k, i) => "step " + i + " of the release pipeline on runner " + (i % 5) + " trace" + " ffff".repeat((k * 37 + i * 11) % 97);
+      const store = (sid, label, k, n, planted) => {
+        const units = Array.from({ length: n }, (_, i) => ({ ord: i, body: planted !== undefined && i === 7 ? planted : line(k, i) }));
         const { sourceId } = indexText(db, project, sid, label, units.map((u) => u.body).join("\n"), "text");
         insertUnits(db, sourceId, sid, units);
         return sourceId;
       };
-      // 60 outputs of 1000 units in one session (60k units, every one matches the prompt), with another session's
-      // outputs stored between them, so this session's rowid span encloses units it must not return.
+      // 20 outputs of 300 units in one session (every unit matches the prompt), with another session's outputs stored
+      // between them, so this session's rowid span encloses units it must not return.
       const mine = new Set();
-      for (let k = 0; k < 60; k++) {
-        mine.add(store("long", "Bash:cat build" + k + ".log#toolu_" + k, 1000, k === 31 ? PLANTED : undefined));
-        if (k % 6 === 0) store("other", "Bash:cat other" + k + ".log#toolu_o" + k, 200, PLANTED);
+      for (let k = 0; k < 20; k++) {
+        mine.add(store("long", "Bash:cat build" + k + ".log#toolu_" + k, k, 300, k === 11 ? PLANTED : undefined));
+        if (k % 4 === 0) store("other", "Bash:cat other" + k + ".log#toolu_o" + k, k, 100, PLANTED);
       }
       const boundary = Math.max(...mine);
-      store("long", "Bash:cat live.log#toolu_live", 1000, PLANTED); // stored after the compaction: still in live context
+      store("long", "Bash:cat live.log#toolu_live", 99, 300, PLANTED); // stored after the compaction: still in live context
       const ASK = "why did the walrusbeam deploy roll back on the release pipeline runner";
       const match = ASK.split(" ").filter((w) => !["did", "the", "on"].includes(w)).map((w) => '"' + w + '"*').join(" OR ");
-      const median = (f) => {
-        const t = [];
-        for (let i = 0; i < 15; i++) { const a = performance.now(); f(); t.push(performance.now() - a); }
-        return t.sort((a, b) => a - b)[7];
-      };
-      const got = queryUnits(db, "long", ASK, 64, boundary);
-      // Recall quality holds: the 2.2.7 query (read every match, filter, then rank) gives the same scores, the same
-      // rows above the last score, and only this session's units up to the compaction boundary.
-      const oldSql = "SELECT u.source_id AS sourceId, u.ord AS ord, -bm25(line_units) AS score FROM line_units u JOIN sources s ON s.id = u.source_id " +
+      // The 2.2.7 query (read every match, filter, then rank): the top rows recall must keep.
+      const oldSql = "SELECT u.source_id AS sourceId, u.ord AS ord, u.body AS body, -bm25(line_units) AS score, s.label AS label FROM line_units u JOIN sources s ON s.id = u.source_id " +
         "WHERE line_units MATCH ? AND u.session_id = ? AND s.id <= ? ORDER BY bm25(line_units) LIMIT 64";
       const old = db.raw.prepare(oldSql).all(match, "long", boundary);
+      assert.equal(old.length, 64);
+      // Remove the content rows of this session's matches that score below its 200th best match: no top-64 recall
+      // needs them, so a recall that reads only the rows it keeps never touches them.
+      const ranked = db.raw.prepare("SELECT rowid AS id, -bm25(line_units) AS score FROM line_units WHERE line_units MATCH ? AND session_id = 'long' AND source_id <= ? ORDER BY bm25(line_units)").all(match, boundary);
+      const floor = ranked[199].score;
+      const gone = ranked.filter((r) => r.score < floor).map((r) => r.id);
+      assert.ok(gone.length > 5000, "low-ranked matches: " + gone.length);
+      const w = new DatabaseSync(project.dbPath, { defensive: false });
+      try {
+        const del = w.prepare("DELETE FROM line_units_content WHERE id = ?");
+        w.exec("BEGIN");
+        for (const id of gone) del.run(id);
+        w.exec("COMMIT");
+      } finally { w.close(); }
+      let got = [];
+      assert.doesNotThrow(() => { got = queryUnits(db, "long", ASK, 64, boundary); }, "recall read the content row of a match outside its top rows");
       assert.equal(got.length, 64);
       assert.equal(got[0].body, PLANTED);
       assert.ok(got.every((u) => mine.has(u.sourceId)), "only this session's units up to the boundary");
       assert.deepEqual(got.map((u) => u.score), old.map((r) => r.score));
       const last = old[old.length - 1].score;
-      const key2 = (u) => u.sourceId + ":" + u.ord;
-      assert.deepEqual(got.filter((u) => u.score > last).map(key2).sort(), old.filter((r) => r.score > last).map(key2).sort());
-      // Cost: the index-only rank (rowid and bm25, no content row) is the floor. The 2.2.7 query read 60k content rows
-      // and sources rows to keep 64; ranking first keeps the recall near the floor.
-      const span = db.raw.prepare("SELECT MIN(unit_lo) AS lo, MAX(unit_hi) AS hi FROM sources WHERE session_id = 'long' AND id <= ?").get(boundary);
-      const floorSql = "SELECT rowid, -bm25(line_units) AS score FROM line_units WHERE line_units MATCH ? AND rowid BETWEEN ? AND ? ORDER BY bm25(line_units), rowid LIMIT 64";
-      const floor = median(() => db.raw.prepare(floorSql).all(match, span.lo, span.hi));
-      const recall = median(() => queryUnits(db, "long", ASK, 64, boundary));
-      assert.ok(recall < floor * 1.6, `recall ${recall.toFixed(2)} ms, index-only rank ${floor.toFixed(2)} ms (bound ${(floor * 1.6).toFixed(2)} ms)`);
+      const row = (u) => [u.sourceId, u.ord, u.label, u.body].join("\u0000");
+      assert.deepEqual(got.filter((u) => u.score > last).map(row).sort(), old.filter((r) => r.score > last).map((r) => row({ ...r, sourceId: Number(r.sourceId), ord: Number(r.ord) })).sort());
     } finally {
       closeDb(db);
       rmSync(root, { recursive: true, force: true });
