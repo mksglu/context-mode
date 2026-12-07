@@ -928,7 +928,7 @@ describe("ADR-0020 plugins", () => {
       // D-1439-ORDERED-HANDLE-1: the handle line names the ranked call, then the same call with queries:[""] for the ordered read.
       const head = ', source:"';
       const at = stub.indexOf(head);
-      assert.ok(at >= 0 && stub.endsWith('; queries:[""] is in order.'), "the stub names the ordered read: " + stub);
+      assert.ok(at >= 0 && stub.endsWith('; queries:[""] in order') && stub.includes("Cut, "), "the stub names the ordered read: " + stub);
       const source = stub.slice(at + head.length, stub.indexOf('"', at + head.length));
       const r = await tools.get("ctx_search").execute("e2", { queries: [""], source }, undefined, undefined, ctx);
       const back = r.content.map((c) => c.text).join("");
