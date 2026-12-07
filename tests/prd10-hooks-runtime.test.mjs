@@ -424,7 +424,7 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
     assert.ok(Buffer.byteLength(replaced) <= REPLACE_RETURN_BYTES + 512, "within budget plus the more line");
     assert.ok(Buffer.byteLength(replaced) < Buffer.byteLength(text));
     assert.ok(replaced.includes("needle target"));
-    const more = replaced.lastIndexOf("\n" + CCP + "ctx_search(");
+    const more = replaced.lastIndexOf("\nCut, ");
     assert.ok(more > 0, "the more line names ctx_search");
     const body = replaced.slice(0, more);
     // Whole chunks of the plain stdout (not the JSON tool_response): nothing cut, no escaped newlines.
@@ -475,7 +475,7 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
     delete p.tool_input.description;
     const out = parsed(await handleHook("claude-code", p, env));
     const replaced = replacedText(out.updatedToolOutput);
-    const more = replaced.slice(replaced.lastIndexOf("\n" + CCP + "ctx_search("));
+    const more = replaced.slice(replaced.lastIndexOf("\nCut, "));
     assert.ok(!more.includes('ctx_search({queries:[""]'), "the ranked query is never empty: " + more);
     assert.ok(more.includes("cat big.log"), "the more line queries the command text: " + more);
   });
@@ -486,7 +486,7 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
       const out = parsed(await handleHook("claude-code", p, env));
       if (typeof out.updatedToolOutput !== "string") continue; // row has no replace channel for this tool
       const replaced = out.updatedToolOutput;
-      const more = replaced.slice(replaced.lastIndexOf("\n" + CCP + "ctx_search("));
+      const more = replaced.slice(replaced.lastIndexOf("\nCut, "));
       assert.ok(!more.includes('ctx_search({queries:[""]'), tool + ": the ranked query is never empty: " + more);
       assert.ok(more.includes(want), tool + ": the more line queries " + want + ": " + more);
     }
@@ -696,7 +696,7 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
     const p = mainBashPost(text);
     const out = parsed(await handleHook("claude-code", p, env));
     const replaced = replacedText(out.updatedToolOutput);
-    const more = replaced.lastIndexOf("\n" + CCP + "ctx_search(");
+    const more = replaced.lastIndexOf("\nCut, ");
     assert.ok(more > 0, "the more line names ctx_search");
     assert.ok(Buffer.byteLength(replaced.slice(0, more)) <= REPLACE_RETURN_BYTES);
     assert.ok(replaced.includes("needle target"));
@@ -981,7 +981,7 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
     const text = bigText(16000);
     const out = parsed(await handleHook("claude-code", mainBashPost(text), env));
     const replaced = replacedText(out.updatedToolOutput);
-    const more = replaced.lastIndexOf("\n" + CCP + "ctx_search(");
+    const more = replaced.lastIndexOf("\nCut, ");
     assert.ok(more > 0, "the more line names ctx_search");
     assert.ok(Buffer.byteLength(replaced.slice(0, more)) <= 512);
     assert.ok(replaced.includes("needle target"));
@@ -994,7 +994,7 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
     const text = bigText(16000);
     const out = parsed(await handleHook("claude-code", mainBashPost(text), env));
     const replaced = replacedText(out.updatedToolOutput);
-    const more = replaced.lastIndexOf("\n" + CCP + "ctx_search(");
+    const more = replaced.lastIndexOf("\nCut, ");
     assert.ok(more > 0, "the more line names ctx_search");
     assert.ok(Buffer.byteLength(replaced.slice(0, more)) <= 96);
     assert.ok(replaced.includes("needle target"));
@@ -1017,7 +1017,7 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
     post.tool_input = { command: "cat data/part1.txt" };
     const out = parsed(await handleHook("claude-code", post, env));
     const replaced = replacedText(out.updatedToolOutput);
-    const more = replaced.lastIndexOf("\n" + CCP + "ctx_search(");
+    const more = replaced.lastIndexOf("\nCut, ");
     assert.ok(more > 0, "the more line names ctx_search");
     assert.ok(Buffer.byteLength(replaced.slice(0, more)) <= REPLACE_RETURN_BYTES);
     assert.ok(replaced.includes("SECRET-1 value=qz7k2m9x"), "the prompt term selects the asked-for line");
@@ -1116,7 +1116,7 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
     // selection budget, so the body is the same as before and the bound grows by the twin only.
     const twin = SEARCH_TWIN_LINE(join(dirname(process.argv[1]), SEARCH_WRAPPER_FILE), id, intent, realpathSync.native(repo));
     assert.equal(replaced.slice(nl + 1), golden + twin);
-    assert.equal(replaced.split("\n" + CCP + "ctx_search(").length, 2, "one call line, no second more line: " + replaced);
+    assert.equal(replaced.split("\nCut, ").length, 2, "one call line, no second more line: " + replaced);
     for (const r of lintPromptText(golden)) assert.ok(r.ok, r.rule + " " + JSON.stringify(r.matches));
     const bound = REPLACE_RETURN_BYTES + Buffer.byteLength("\n" + moreLine(intent, src[0].label)) + Buffer.byteLength(twin);
     assert.ok(Buffer.byteLength(replaced) <= bound, Buffer.byteLength(replaced) + " > " + bound);
@@ -1226,7 +1226,7 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
     const replaced = replacedText(parsed(await handleHook("claude-code", post, env)).updatedToolOutput);
     assert.ok(replaced.includes('"amount":1234,"priority":true'), replaced);
     assert.ok(replaced.split("\n")[0].includes("{id,region,amount,priority,items,note}"), replaced);
-    const nl = replaced.lastIndexOf("\n" + CCP + "ctx_search(");
+    const nl = replaced.lastIndexOf("\nCut, ");
     assert.ok(Buffer.byteLength(replaced.slice(0, nl)) <= 256, "digest within SHAPE_RETURN_BYTES");
   });
 
@@ -1244,7 +1244,7 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
     const out = parsed(await handleHook("claude-code", mainBashPost(bigText(40000), "needle target"), env));
     const replaced = replacedText(out.updatedToolOutput);
     assert.ok(!replaced.startsWith("\n"), JSON.stringify(replaced.slice(0, 40)));
-    assert.equal(replaced.split("\n" + CCP + "ctx_search(").length, 2, "body, newline, one handle line");
+    assert.equal(replaced.split("\nCut, ").length, 2, "body, newline, one handle line");
   });
 
   test("D-R4-BUDGET-1: replaceBudget is 0 when the handle line is longer than the more line plus REPLACE_RETURN_BYTES", async () => {
@@ -3176,7 +3176,7 @@ describe("PRD-v2 section 10: saving on live payload shapes", () => {
       tool_input: { command: "cat logs/app.log" }, tool_response: { llmContent: big, returnDisplay: big } }, env);
     const reason = JSON.parse(out.stdout).reason;
     const hl = reason.slice(reason.lastIndexOf("\n") + 1);
-    assert.ok(hl.startsWith("mcp_context-mode_ctx_search({queries:["), hl);
+    assert.ok(hl.startsWith("Cut, ") && hl.includes(" B: mcp_context-mode_ctx_search({queries:["), hl);
     const queries = JSON.parse(hl.slice(hl.indexOf("queries:") + 8, hl.indexOf("], source:") + 1));
     const source = JSON.parse(hl.slice(hl.indexOf("source:") + 7, hl.indexOf("})")));
     const project = resolveProject("gemini", { env, argv: [], cwd: repo });
