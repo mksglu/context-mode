@@ -47,6 +47,12 @@ function outputOf(resp: unknown): string {
       return err === "" ? out : out === "" ? err : out + "\n" + err;
     }
   }
+  // D-1453-CC-EDIT-BYTES-1 (#1453): an Edit/Write object carries originalFile (Write also the new content); the model
+  // gets only the confirmation line (Claude Code 2.1.274 binary), so that line is the output, not the whole JSON.
+  if (typeof resp === "object" && resp !== null && !Array.isArray(resp)) {
+    const confirm = editConfirmation(resp as Record<string, unknown>);
+    if (confirm !== null) return confirm;
+  }
   // D-M2-MCP-1, D-CC-SHAPE-1: a native tool object whose text sits in one field: that field is the output the model sees.
   if (typeof resp === "object" && resp !== null && !Array.isArray(resp)) {
     const slot = textSlot(resp as Record<string, unknown>);
@@ -57,6 +63,14 @@ function outputOf(resp: unknown): string {
     if (typeof originalFile === "string") return JSON.stringify(seen);
   }
   return JSON.stringify(resp);
+}
+
+// D-1453-CC-EDIT-BYTES-1: Claude Code 2.1.274 Edit output {filePath, oldString, newString, originalFile, structuredPatch, ...}
+// and Write output {type: "create"|"update", filePath, content, structuredPatch, originalFile}. null for any other shape.
+function editConfirmation(r: Record<string, unknown>): string | null {
+  if (typeof r.filePath !== "string" || !("originalFile" in r) || !("structuredPatch" in r)) return null;
+  if (r.type === "create") return "File created successfully at: " + r.filePath;
+  return "The file " + r.filePath + " has been updated successfully.";
 }
 
 // D-CC-SHAPE-1 (#1304): Claude Code checks updatedToolOutput against the tool's own output schema and keeps the
