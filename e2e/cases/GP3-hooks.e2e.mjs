@@ -172,7 +172,8 @@ import { DatabaseSync } from "node:sqlite";
       for (const { event, matcher } of hostEntries(id).filter((x) => x.matcher !== undefined)) {
         // D-M2-MCP-1: the one row with a replace channel names every MCP tool on PostToolUse, so a large non-ctx MCP
         // result reaches the replace path. There a foreign tool must hit the hook; every other entry stays narrow.
-        const mcpPost = id === "claude-code" && event === "PostToolUse";
+        // D-1449-CC-MCP-FAIL-1: PostToolUseFailure takes the same matcher, so a failed foreign MCP call is journalled.
+        const mcpPost = id === "claude-code" && (event === "PostToolUse" || event === "PostToolUseFailure");
         for (const name of foreign) assert.equal(new RegExp(matcher).test(name), mcpPost, `${id} ${event}: ${name} ${mcpPost ? "must reach the replace hook" : "would spawn a hook"}`);
       }
       summary[id] = foreign.map(() => "no-hook");
