@@ -2905,6 +2905,24 @@ describe("PRD-v2 section 10: saving on live payload shapes", () => {
     assert.ok(text.includes("ctx_search("));
   });
 
+  // #1450: "pi: skill-load exemption is case-sensitive; hosts registering the skill tool as lowercase `skill` get an
+  // 800 B digest for every skill over 4 KB". A pi host (DSH via pi2dsh) registers `name: "skill"`; the pi adapter maps
+  // it to the canonical Skill (D-1404-SKILL-LOAD-1), so the load reaches the model whole. A bash result still replaces.
+  test("#1450: a pi tool_result of a lowercase `skill` load over the trigger reaches the model whole; bash still replaces", async (t) => {
+    const { repo, big } = sandbox(t);
+    const { handlers, ctx } = await piHandlers(repo);
+    const body = "# Skill: dsh-pre-push-checks\n" + big;
+    assert.ok(Buffer.byteLength(body) > REPLACE_TRIGGER_BYTES);
+    const input = { name: "dsh-pre-push-checks" };
+    const skill = await handlers.tool_result({ type: "tool_result", toolCallId: "c1450s", toolName: "skill", input,
+      content: [{ type: "text", text: body }], isError: false, details: undefined }, ctx);
+    assert.equal(skill, undefined, "the skill body is left as the host made it");
+    const shell = await handlers.tool_result({ type: "tool_result", toolCallId: "c1450b", toolName: "bash", input: { command: "cat skill.md" },
+      content: [{ type: "text", text: body }], isError: false, details: undefined }, ctx);
+    assert.ok(shell !== undefined && shell.content[0].text.includes("ctx_search("), "a bash output of the same size still gets the pointer");
+    assert.ok(Buffer.byteLength(shell.content[0].text) < Buffer.byteLength(body) / 2, "savings stay: bash output shrinks");
+  });
+
   // D-R41-READ-OFFSET-1 (#1314): every replace host's own bounded read reaches the model whole. Payloads: pi 1.4.0 read
   // {path, offset, limit}; gemini-cli 0.65.0 read_file {file_path, offset, limit}; copilot-cli view {path, view_range}.
   test("pi tool_result of a bounded `read` (offset/limit) is not replaced (#1314)", async (t) => {
