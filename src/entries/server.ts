@@ -17,7 +17,8 @@ import type { DbHandle, ProjectContext, ToolContext, ToolReply } from "../core/c
 import { appendEvent, ownCallRow } from "../core/journal/append.ts";
 import { installExitGuard } from "../core/lifecycle/exit.ts";
 import { resolveConfigDir } from "../core/project/config-dir.ts";
-import { resolveProject } from "../core/project/resolve.ts";
+import { resolveProject, resolveProjectFrom } from "../core/project/resolve.ts";
+import { unsupportedHostOf } from "../core/ops/unsupported-host.ts";
 import { cleanupProject, sweepDeadProjects } from "../core/store/cleanup.ts";
 import { closeDb, openDb } from "../core/store/db.ts";
 import { removeOwnerPid, writeOwnerPid } from "../core/store/owners.ts";
@@ -341,8 +342,10 @@ export async function startServer(argv: string[], env: NodeJS.ProcessEnv): Promi
       // §5 step 6a, 7a: resolved lazily, at most once per call, never cached across calls.
       let project: ProjectContext | undefined;
       const projectOf = (): ProjectContext => {
-        if (agent === undefined) throw new CtxError("NO_PROJECT", { kind: "--agent" });
-        project ??= resolveProject(agent, { env, argv: callArgv, cwd: workspaceCwdOf(meta, process.cwd(), process.argv[1]), piCwd: undefined });
+        // D-1458-ZED-CWD-1: a known MCP-only host (UNSUPPORTED_HOSTS, e.g. Zed) has no --agent; its project is the spawn folder.
+        if (agent === undefined && unsupportedHostOf({ clientName: server.server.getClientVersion()?.name }) === undefined) throw new CtxError("NO_PROJECT", { kind: "--agent" });
+        const src = { env, argv: callArgv, cwd: workspaceCwdOf(meta, process.cwd(), process.argv[1]), piCwd: undefined };
+        project ??= agent === undefined ? resolveProjectFrom("spawn-cwd", "gemini", src) : resolveProject(agent, src);
         return project;
       };
       const ctx: ToolContext = {

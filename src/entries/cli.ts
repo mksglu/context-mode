@@ -40,7 +40,7 @@ type Route = { kind: "exit"; code: number; stdout?: string; stderr?: string } | 
   | { kind: "cmd"; cmd: Command; args: string[] };
 
 // Pure: argv (after `node cli.mjs`) -> what to do. `version` is package.json's version.
-export function route(argv: readonly string[], version: string): Route {
+export function route(argv: readonly string[], version: string, stdinTTY = true): Route {
   const [cmd, ...rest] = argv;
   if (cmd === "help" && rest[0] !== undefined) {
     // clig.dev: `context-mode help <command>` is the same as `<command> --help`; a topic that is not a command is a typo.
@@ -49,6 +49,9 @@ export function route(argv: readonly string[], version: string): Route {
       return { kind: "exit", code: EXIT_USAGE, stderr: `${SERVER_KEY}: no help for ${JSON.stringify(rest[0])}.${suggest(rest[0], ALL_COMMANDS)} Run context-mode --help.\n` };
     }
   }
+  // D-1458-BARE-MCP-1: a host that spawns the bare bin on a pipe (Zed, v1 `"command": "context-mode", "args": []`) gets the
+  // MCP server, as v1 did; a terminal gets help.
+  if (cmd === undefined && !stdinTTY) return { kind: "run", file: SERVER_FILE, args: [] };
   if (cmd === undefined || cmd === "-h" || cmd === "--help" || cmd === "help") return { kind: "exit", code: EXIT_OK, stdout: HELP };
   if (cmd === "-v" || cmd === "--version") return { kind: "exit", code: EXIT_OK, stdout: version + "\n" };
   if (cmd === "server" || cmd === "mcp") return { kind: "run", file: SERVER_FILE, args: rest };
@@ -76,7 +79,7 @@ function main(): void {
     process.exitCode = EXIT_FAIL;
     return;
   }
-  const r = route(process.argv.slice(2), version);
+  const r = route(process.argv.slice(2), version, process.stdin.isTTY === true);
   if (r.kind === "cmd") {
     runCommand(r.cmd, r.args, { pkgDir: dir, version, argv: process.argv.slice(2) })
       .then((code) => { process.exitCode = code; })

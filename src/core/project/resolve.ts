@@ -160,7 +160,12 @@ function containmentRootOf(dir: string, commonDir: string): string {
 
 /** impl/00 §4: resolve the project of this call from the agent's one named project source. */
 export function resolveProject(agent: AgentId, src: ProjectSourceInput): ProjectContext {
-  const source = sourceOf(agent);
+  return resolveProjectFrom(sourceOf(agent), agent, src);
+}
+
+/** D-1458-ZED-CWD-1: resolve from one named source kind. A known MCP-only host with no --agent (Zed) uses "spawn-cwd" and
+ *  the spawn-cwd agent row "gemini" for the journal agent column (ctx_doctor still names the host from clientInfo). */
+export function resolveProjectFrom(source: ProjectSourceKind, agent: AgentId, src: ProjectSourceInput): ProjectContext {
   const dir = dirOf(source, src);
   if (dir === undefined) throw new CtxError("NO_PROJECT", { kind: source });
   // D-M7-NG-1, impl/02 §2: one fixed rule. A .git found walking up -> the project is its git common
