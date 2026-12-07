@@ -1431,3 +1431,70 @@ describe("ADR-0009 section 8: decision tag, timeline and cross-session ranking i
     assert.deepEqual(labelsOf(out.text), ["a", "c", "b"]);
   }));
 });
+
+describe("ADR-0009 section 1: edit row from a Claude Code Edit/Write PostToolUse (#1456)", () => {
+  // ADR-0009 §1 kind table: an `edit` row holds the Write/Edit file path and ok/fail. Claude Code's Edit and Write
+  // tool_response also carries originalFile, the whole pre-edit file, which the model never sees
+  // (contentNotInModelContext: true). The row body kept it: one full copy of the file per edit, 57% of a 2.2 GB DB.
+  // Spawns the real hook entry with the Claude Code payload shape; one temp HOME per test.
+  const ENTRY = join(import.meta.dirname, "..", "src", "entries", "hook.ts");
+  const ORIGINAL = "x".repeat(200_000) + "\n";
+  let root;
+  before(() => { root = realpathSync(mkdtempSync(join(tmpdir(), "cm-1456-"))); });
+  after(() => rmSync(root, { recursive: true, force: true }));
+
+  function run(name, toolName, toolInput, toolResponse) {
+    const home = join(root, name);
+    const proj = join(home, "proj");
+    mkdirSync(proj, { recursive: true });
+    const payload = { session_id: "s1456-" + name, transcript_path: join(home, "t.jsonl"), cwd: proj, permission_mode: "default",
+      hook_event_name: "PostToolUse", tool_name: toolName, tool_input: toolInput(proj), tool_response: toolResponse(proj), tool_use_id: "tu-" + name };
+    const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, CLAUDE_PROJECT_DIR: proj };
+    execFileSync(process.execPath, [ENTRY, "--agent", "claude-code"], { input: JSON.stringify(payload), cwd: proj, env, encoding: "utf8" });
+    const base = join(home, ".context-mode", "projects");
+    const out = [];
+    for (const d of readdirSync(base)) {
+      const db = new DatabaseSync(join(base, d, "context.db"), { readOnly: true });
+      try { out.push(...db.prepare("SELECT tool, path, ok, body FROM events WHERE kind = 'edit'").all()); } finally { db.close(); }
+    }
+    return { proj, rows: out };
+  }
+
+  test("#1456: an Edit row keeps path, ok and the edit fields, and stores no originalFile", () => {
+    const patch = [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-x", "+y"] }];
+    const { proj, rows } = run("edit", "Edit",
+      (d) => ({ file_path: join(d, "big.txt"), old_string: "x", new_string: "y" }),
+      (d) => ({ filePath: join(d, "big.txt"), oldString: "x", newString: "y", originalFile: ORIGINAL, structuredPatch: patch,
+        userModified: false, replaceAll: false, contentNotInModelContext: true }));
+    assert.equal(rows.length, 1, "one edit row per call");
+    const r = rows[0];
+    assert.equal(r.path, join(proj, "big.txt"));
+    assert.equal(r.ok, 1);
+    const body = JSON.parse(r.body);
+    assert.equal("originalFile" in body, false, `originalFile is in the stored body (${Buffer.byteLength(r.body)} B)`);
+    assert.equal(body.filePath, join(proj, "big.txt"));
+    assert.equal(body.oldString, "x");
+    assert.equal(body.newString, "y");
+    assert.deepEqual(body.structuredPatch, patch);
+    assert.equal(body.replaceAll, false);
+    assert.ok(Buffer.byteLength(r.body) < 1000, `body is ${Buffer.byteLength(r.body)} B`);
+  });
+
+  test("#1456: a Write row keeps path, ok and the new content, and stores no originalFile", () => {
+    const patch = [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-" + "x".repeat(10), "+new"] }];
+    const { proj, rows } = run("write", "Write",
+      (d) => ({ file_path: join(d, "big.txt"), content: "new\n" }),
+      (d) => ({ type: "update", filePath: join(d, "big.txt"), content: "new\n", structuredPatch: patch, originalFile: ORIGINAL }));
+    assert.equal(rows.length, 1, "one edit row per call");
+    const r = rows[0];
+    assert.equal(r.path, join(proj, "big.txt"));
+    assert.equal(r.ok, 1);
+    const body = JSON.parse(r.body);
+    assert.equal("originalFile" in body, false, `originalFile is in the stored body (${Buffer.byteLength(r.body)} B)`);
+    assert.equal(body.type, "update");
+    assert.equal(body.filePath, join(proj, "big.txt"));
+    assert.equal(body.content, "new\n");
+    assert.deepEqual(body.structuredPatch, patch);
+    assert.ok(Buffer.byteLength(r.body) < 1000, `body is ${Buffer.byteLength(r.body)} B`);
+  });
+});
