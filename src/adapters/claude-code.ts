@@ -51,6 +51,10 @@ function outputOf(resp: unknown): string {
   if (typeof resp === "object" && resp !== null && !Array.isArray(resp)) {
     const slot = textSlot(resp as Record<string, unknown>);
     if (slot !== null) return slot.text;
+    // D-1456-CC-EDIT-1 (#1456): Edit and Write carry originalFile, the whole pre-edit file, which the model never sees.
+    // The output the model sees is every other field; ADR-0009 §1 keeps the path and ok/fail of the edit row.
+    const { originalFile, ...seen } = resp as Record<string, unknown>;
+    if (typeof originalFile === "string") return JSON.stringify(seen);
   }
   return JSON.stringify(resp);
 }
