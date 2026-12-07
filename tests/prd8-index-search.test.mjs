@@ -35,6 +35,7 @@ import { ctxStats } from "../src/core/tools/stats.ts";
 import { ctxPurge } from "../src/core/tools/purge.ts";
 import { buildReport, buildReportHead } from "../src/core/ops/report.ts";
 import http, { createServer } from "node:http";
+import https from "node:https";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { safeFetch } from "../src/core/sandbox/fetch.ts";
@@ -3594,6 +3595,61 @@ describe("PRD-v2 section 8 / safeFetch", () => {
         }));
       assert.deepEqual(p.seen, [{ method: "GET", url: "http://docs.parity.test/start" }], "only the first hop reaches the proxy");
     } finally { await p.close(); }
+  });
+
+  // #1462: a redirect keeps the scheme at https or moves it up; an https -> http hop is refused before any request.
+  // The local server plays both schemes: the https module is routed to it (TLS is not under test, the redirect rule is).
+  // docs.parity.test resolves to a public test address (_parity-net-shim.mjs), so the SSRF check of every hop still runs.
+  async function schemeServer() {
+    const seen = [];
+    const srv = createServer((req, res) => {
+      seen.push(req.headers["x-test-scheme"] + " " + req.url);
+      const base = `://docs.parity.test:${srv.address().port}`;
+      const to = { "/https-to-http": "http" + base + "/page", "/https-to-https": "https" + base + "/page", "/http-to-https": "https" + base + "/page" }[req.url];
+      if (to !== undefined) { res.writeHead(302, { location: to }); res.end(); return; }
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end("page body");
+    });
+    await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+    const prev = https.request;
+    https.request = (opts, ...rest) => http.request({ ...opts, host: "127.0.0.1", headers: { ...opts.headers, "x-test-scheme": "https" } }, ...rest);
+    return {
+      base: `docs.parity.test:${srv.address().port}`, seen,
+      close: () => new Promise((r) => { https.request = prev; srv.closeAllConnections(); srv.close(r); }),
+    };
+  }
+
+  test("#1462: a redirect from https to http is refused and the http hop is never requested", async () => {
+    const s = await schemeServer();
+    try {
+      await withEnv({}, () =>
+        assert.rejects(safeFetch(`https://${s.base}/https-to-http`, AbortSignal.timeout(5000)), (err) => {
+          assert.equal(err.code, "FETCH_FAILED");
+          assert.ok(err.message.includes("ERR_REDIRECT_DOWNGRADE"), err.message);
+          return true;
+        }));
+      assert.deepEqual(s.seen, ["https /https-to-http"], "only the https hop reaches the server");
+    } finally { await s.close(); }
+  });
+
+  test("#1462: a redirect from https to https is followed", async () => {
+    const s = await schemeServer();
+    try {
+      const out = await withEnv({}, () => safeFetch(`https://${s.base}/https-to-https`, AbortSignal.timeout(5000)));
+      assert.equal(out.body.toString("utf8"), "page body");
+      assert.equal(out.finalUrl, `https://${s.base}/page`);
+      assert.deepEqual(s.seen, ["https /https-to-https", "https /page"]);
+    } finally { await s.close(); }
+  });
+
+  test("#1462: a redirect from http to https is followed", async () => {
+    const s = await schemeServer();
+    try {
+      const out = await withEnv({}, () => safeFetch(`http://${s.base}/http-to-https`, AbortSignal.timeout(5000)));
+      assert.equal(out.body.toString("utf8"), "page body");
+      assert.equal(out.finalUrl, `https://${s.base}/page`);
+      assert.deepEqual(s.seen, ["undefined /http-to-https", "https /page"]);
+    } finally { await s.close(); }
   });
 
   test("HTTP_PROXY is not used for an https URL (per-scheme)", async () => {
