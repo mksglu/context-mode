@@ -967,8 +967,10 @@ describe("ADR-0019 build: npm package", () => {
     assert.deepEqual(packed.bin, { "context-mode": "cli.mjs" }, "npm must keep the bin entry");
   });
 
-  test("[M7] cli/help: --help prints usage with examples on stdout, exit 0; no args too", () => {
-    for (const args of [["--help"], ["-h"], []]) {
+  test("[M7] cli/help: --help prints usage with examples on stdout, exit 0; bare on a pipe is the MCP server, not help (D-1458-BARE-MCP-1)", () => {
+    const bare = cli([], "");
+    assert.doesNotMatch(bare.stdout, /Usage: context-mode <command>/);
+    for (const args of [["--help"], ["-h"]]) {
       const r = cli(args);
       assert.equal(r.status, 0, r.stderr);
       assert.match(r.stdout, /Usage: context-mode <command>/);
