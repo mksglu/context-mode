@@ -686,7 +686,7 @@ describe("ADR-0007 call shape on every host", () => {
   };
 
   test("#1458 zed: bare `context-mode` (args []) with a piped stdin answers initialize and runs ctx_execute", { timeout: 30000 }, async (t) => {
-    const client = spawnBundle(join(bundleDir, "cli.mjs"), { HOME: root, USERPROFILE: root }, [], { cwd: repo });
+    const client = spawnBundle(join(bundleDir, "cli.mjs"), { HOME: root, USERPROFILE: root, PATH: process.env.PATH ?? "" }, [], { cwd: repo });
     t.after(() => client.kill());
     const r = await Promise.race([zedRun(client), new Promise((_, rej) => setTimeout(() => rej(new Error("no JSON-RPC answer: bare context-mode printed help")), 10000))]);
     assert.notEqual(r.isError, true, r.content[0].text);
@@ -695,7 +695,7 @@ describe("ADR-0007 call shape on every host", () => {
   });
 
   test("#1458 zed: `context-mode server` with no --agent uses the spawn folder as the project, so ctx_execute answers", { timeout: 30000 }, async (t) => {
-    const client = spawnBundle(join(bundleDir, "server.mjs"), { HOME: root, USERPROFILE: root }, [], { cwd: repo });
+    const client = spawnBundle(join(bundleDir, "server.mjs"), { HOME: root, USERPROFILE: root, PATH: process.env.PATH ?? "" }, [], { cwd: repo });
     t.after(() => client.kill());
     const r = await zedRun(client);
     assert.notEqual(r.isError, true, r.content[0].text);
