@@ -1137,6 +1137,67 @@ describe("ADR-0009 section 7: memory recall", { concurrency: CONC }, () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  // #1455 (@Lcstyle): a long session on a large store (700k-940k units of one session) waited 4-15 s per prompt for the
+  // UserPromptSubmit recall, because queryUnits read the content row (and the sources row) of every match to test
+  // session_id and the compaction boundary before it ranked. The recall now ranks from the FTS index first and reads
+  // content only for the top rows, so its cost stays near the index-only rank, with the same top rows as before.
+  test("#1455 recall/rank-before-read: a long session's recall costs about the index-only rank and keeps the same top rows", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-units-rank-"));
+    const key = "r".repeat(16);
+    const project = { projectKey: key, projectDir: join(root, "projects", key), dbPath: join(root, "projects", key, "context.db"), worktree: root, agent: "claude-code" };
+    const db = await openDb(project);
+    try {
+      const PLANTED = "walrusbeam deploy rolled back after 41 health check failures on canary-3";
+      // Long build log lines (about 1 KB, as real tool output lines often are): reading a content row costs a page read.
+      const line = (i) => "step " + i + " of the release pipeline finished in " + (i % 17) + " s on runner " + (i % 5) + " trace" + " ffff".repeat(200);
+      const store = (sid, label, n, planted) => {
+        const units = Array.from({ length: n }, (_, i) => ({ ord: i, body: planted !== undefined && i === 7 ? planted : line(i) }));
+        const { sourceId } = indexText(db, project, sid, label, units.map((u) => u.body).join("\n"), "text");
+        insertUnits(db, sourceId, sid, units);
+        return sourceId;
+      };
+      // 60 outputs of 1000 units in one session (60k units, every one matches the prompt), with another session's
+      // outputs stored between them, so this session's rowid span encloses units it must not return.
+      const mine = new Set();
+      for (let k = 0; k < 60; k++) {
+        mine.add(store("long", "Bash:cat build" + k + ".log#toolu_" + k, 1000, k === 31 ? PLANTED : undefined));
+        if (k % 6 === 0) store("other", "Bash:cat other" + k + ".log#toolu_o" + k, 200, PLANTED);
+      }
+      const boundary = Math.max(...mine);
+      store("long", "Bash:cat live.log#toolu_live", 1000, PLANTED); // stored after the compaction: still in live context
+      const ASK = "why did the walrusbeam deploy roll back on the release pipeline runner";
+      const match = ASK.split(" ").filter((w) => !["did", "the", "on"].includes(w)).map((w) => '"' + w + '"*').join(" OR ");
+      const median = (f) => {
+        const t = [];
+        for (let i = 0; i < 15; i++) { const a = performance.now(); f(); t.push(performance.now() - a); }
+        return t.sort((a, b) => a - b)[7];
+      };
+      const got = queryUnits(db, "long", ASK, 64, boundary);
+      // Recall quality holds: the 2.2.7 query (read every match, filter, then rank) gives the same scores, the same
+      // rows above the last score, and only this session's units up to the compaction boundary.
+      const oldSql = "SELECT u.source_id AS sourceId, u.ord AS ord, -bm25(line_units) AS score FROM line_units u JOIN sources s ON s.id = u.source_id " +
+        "WHERE line_units MATCH ? AND u.session_id = ? AND s.id <= ? ORDER BY bm25(line_units) LIMIT 64";
+      const old = db.raw.prepare(oldSql).all(match, "long", boundary);
+      assert.equal(got.length, 64);
+      assert.equal(got[0].body, PLANTED);
+      assert.ok(got.every((u) => mine.has(u.sourceId)), "only this session's units up to the boundary");
+      assert.deepEqual(got.map((u) => u.score), old.map((r) => r.score));
+      const last = old[old.length - 1].score;
+      const key2 = (u) => u.sourceId + ":" + u.ord;
+      assert.deepEqual(got.filter((u) => u.score > last).map(key2).sort(), old.filter((r) => r.score > last).map(key2).sort());
+      // Cost: the index-only rank (rowid and bm25, no content row) is the floor. The 2.2.7 query read 60k content rows
+      // and sources rows to keep 64; ranking first keeps the recall near the floor.
+      const span = db.raw.prepare("SELECT MIN(unit_lo) AS lo, MAX(unit_hi) AS hi FROM sources WHERE session_id = 'long' AND id <= ?").get(boundary);
+      const floorSql = "SELECT rowid, -bm25(line_units) AS score FROM line_units WHERE line_units MATCH ? AND rowid BETWEEN ? AND ? ORDER BY bm25(line_units), rowid LIMIT 64";
+      const floor = median(() => db.raw.prepare(floorSql).all(match, span.lo, span.hi));
+      const recall = median(() => queryUnits(db, "long", ASK, 64, boundary));
+      assert.ok(recall < floor * 1.6, `recall ${recall.toFixed(2)} ms, index-only rank ${floor.toFixed(2)} ms (bound ${(floor * 1.6).toFixed(2)} ms)`);
+    } finally {
+      closeDb(db);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("ADR-0009 section 8: decision tag, timeline and cross-session ranking in ctx_search", { concurrency: CONC }, () => {
