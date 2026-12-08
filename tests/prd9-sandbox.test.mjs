@@ -201,12 +201,14 @@ describe("PRD-v2 section 9: ctx_execute", { concurrency: CONC }, () => {
     }
   });
 
-  test("ctx_execute returns NO_RUNTIME for an unknown language not on PATH", async () => {
+  // #1472: an unknown language value is not a missing runtime; its line names the value and the supported ids.
+  test("ctx_execute answers an unknown language not on PATH with a line that names the value, not NO_RUNTIME", async () => {
     const root = mkdtempSync(join(tmpdir(), "cm-ex3-"));
     try {
       const out = await ctxExecute.handler({ language: "not-a-real-lang-xyz", code: "x" }, ctxFor(root));
       assert.equal(out.isError, true);
-      assert.ok(/No .* runtime on PATH/.test(out.text));
+      assert.notEqual(out.text, formatError("NO_RUNTIME", { lang: "not-a-real-lang-xyz" }), out.text);
+      assert.ok(out.text.includes('"not-a-real-lang-xyz"'), out.text);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -1637,5 +1639,60 @@ describe("PRD-v2 section 9: Windows Git Bash lookup (D-VT-WINBASH-1)", () => {
       assert.equal(findRuntime("only-here-1371", { Path: dir }), null);
       assert.equal(findRuntime("only-here-1371", { PATH: dir }), bin);
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+// #1472 (Pi on win32, Bun host): ctx_execute took any string as language (A9) and a PATH miss gave
+// "No <lang> runtime on PATH" for a value that is no language at all, the same text as a supported id whose
+// runtime is missing, and a value with a newline split the one-line error. The supported ids are the spec's five
+// (impl/04 §2.1). Serial: the PATH tests set process.env.PATH, which findRuntime reads on each call.
+describe("[#1472] an unknown language value has its own line; a missing supported runtime keeps NO_RUNTIME", () => {
+  const SUPPORTED = ["shell", "powershell", "javascript", "typescript", "python"];
+  function ctxIn(root) {
+    return {
+      project: { projectKey: "1".repeat(16), projectDir: join(root, "projects", "1".repeat(16)), dbPath: join(root, "projects", "1".repeat(16), "context.db"), worktree: root, containmentRoot: root, agent: "claude-code", source: "env:CLAUDE_PROJECT_DIR" },
+      sessionId: "s1", turn: 1, signal: new AbortController().signal,
+    };
+  }
+
+  // The reporter's values: a host placeholder, a Windows path, the same path with a real newline, a missing program.
+  for (const language of ["hook*error*", "D:\\nodejs\\node.exe", "D:\nodejs\node.exe", "lua-1472-missing"]) {
+    test(`ctx_execute language ${JSON.stringify(language)}: one line that names the value and the five supported ids`, async () => {
+      const root = mkdtempSync(join(tmpdir(), "cm-1472-"));
+      try {
+        const out = await ctxExecute.handler({ language, code: "echo 1" }, ctxIn(root));
+        assert.equal(out.isError, true);
+        assert.ok(!out.text.includes("\n"), "one line: " + JSON.stringify(out.text));
+        assert.ok(out.text.includes(JSON.stringify(language)), "names the value as sent: " + out.text);
+        for (const id of SUPPORTED) assert.ok(out.text.includes(id), id + " listed: " + out.text);
+        assert.ok(out.text.includes(". Fix: "), out.text);
+        assert.notEqual(out.text, formatError("NO_RUNTIME", { lang: language }), out.text);
+      } finally { rmSync(root, { recursive: true, force: true }); }
+    });
+  }
+
+  test("with PATH an empty dir: python (supported, missing) answers NO_RUNTIME; an unknown value answers its own line", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-1472-path-"));
+    const empty = join(root, "empty-bin"); mkdirSync(empty);
+    const saved = process.env.PATH;
+    process.env.PATH = empty;
+    try {
+      const py = await ctxExecute.handler({ language: "python", code: "print(1)" }, ctxIn(root));
+      assert.equal(py.isError, true);
+      assert.equal(py.text, formatError("NO_RUNTIME", { lang: "python" }));
+      const bad = await ctxExecute.handler({ language: "hook*error*", code: "echo 1" }, ctxIn(root));
+      assert.equal(bad.isError, true);
+      assert.notEqual(bad.text, formatError("NO_RUNTIME", { lang: "hook*error*" }), bad.text);
+      assert.ok(bad.text.includes('"hook*error*"'), bad.text);
+    } finally { process.env.PATH = saved; rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test("A9 stays: a value that is a program on PATH runs (node)", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-1472-a9-"));
+    try {
+      const out = await ctxExecute.handler({ language: "node", code: "console.log('A9_RUNS_1472')" }, ctxIn(root));
+      assert.equal(out.isError, false, out.text);
+      assert.ok(out.text.includes("A9_RUNS_1472"), out.text);
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });
