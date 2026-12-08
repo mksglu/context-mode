@@ -7,7 +7,7 @@ import { hostText } from "../ops/host-text.ts";
 import {
   AGENT_FILE_EXT, AGENTS_DIR_NAME, FRONTMATTER_DISALLOWED_KEY, FRONTMATTER_FENCE, FRONTMATTER_TOOLS_KEY,
   GEMINI_MCP_PREFIX, GEMINI_NAME_EXTRA_CHARS, HOST_CONFIG_DIR_NAME, HOST_PLUGINS_DIR_NAME, INSTALLED_PLUGINS_FILE,
-  MCP_NAME_JOIN, MCP_SERVER_TOOL_PREFIX, PLUGIN_AGENT_SEPARATOR, PLUGIN_KEY_SEPARATOR, SYNCED_PLUGINS_DIR_NAME, TOOL_ORDER,
+  MCP_NAME_JOIN, MCP_SERVER_TOOL_PREFIX, PLUGIN_AGENT_SEPARATOR, PLUGIN_KEY_SEPARATOR, SCRIPT_CALL_ID_PREFIXES, SYNCED_PLUGINS_DIR_NAME, TOOL_ORDER,
 } from "../contracts/constants.ts";
 import type { AdapterRow, CanonicalHookEvent } from "../contracts/types.ts";
 import { getAdapter } from "../../adapters/table.ts";
@@ -47,6 +47,12 @@ const BUILT_IN_AGENT = "claude-code";
 /** Q23: presence of `agentId` alone marks a subagent call; `agentType` never does. */
 export function isSubagentCall(ev: CanonicalHookEvent): boolean {
   return ev.agentId !== undefined && ev.agentId !== "";
+}
+
+/** D-1471-SCRIPT-CALL-1 (#1471): a Code Mode script made this call, so its result goes back to the script, not to the model. */
+export function isScriptCall(ev: CanonicalHookEvent): boolean {
+  const id = ev.tool?.callId;
+  return id !== undefined && SCRIPT_CALL_ID_PREFIXES.some((p) => id.startsWith(p));
 }
 
 /** §5.1. B4: `toolSet === null` is always "C". */

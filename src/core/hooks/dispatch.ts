@@ -19,7 +19,7 @@ import type {
 import { getAdapter, hasRecall, hasReplace } from "../../adapters/table.ts";
 import { decide } from "../policy/decide.ts";
 import { isOwnFile } from "../policy/own-file.ts";
-import { isSubagentCall, pickSubagentCase, toolSetForAgentType, type ToolSetSources } from "../policy/subagent.ts";
+import { isScriptCall, isSubagentCall, pickSubagentCase, toolSetForAgentType, type ToolSetSources } from "../policy/subagent.ts";
 import { readUserRules } from "../policy/user-deny.ts";
 import { resolveProject } from "../project/resolve.ts";
 import { claudeDirOf, homeDirOf } from "../project/config-dir.ts";
@@ -564,7 +564,8 @@ async function postReplace(ev: CanonicalHookEvent, row: AdapterRow, project: Pro
   }
   // D-1402-PLUGIN-CALL-1 (#1402): a plugin mod's MCP call (host id prefix toolu_plugin_) returns to the mod, not to the
   // model, so the mod gets the output whole (it may JSON.parse it). The text is indexed above; model calls stay replaced.
-  if (pluginMcpCall(tool)) return ALLOW;
+  // D-1471-SCRIPT-CALL-1 (#1471): a Code Mode script call (repl_, toolu_cc_) of any tool returns to the script the same way.
+  if (pluginMcpCall(tool) || isScriptCall(ev)) return ALLOW;
   const handle = sourceId === null ? label : sourceHandle(sourceId);
   // D-0027-LOSTBET-1 case b: note the bet on a full Read of this file, so a later ranged Read of it marks a lost bet.
   if (RANGE_READ_TOOLS.includes(tool.canonicalName) && betOn !== "" && !hasBet(db, ev.sessionId, betOn)) noteBet(db, ev.sessionId, betOn, handle);

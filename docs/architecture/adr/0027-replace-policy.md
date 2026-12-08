@@ -224,7 +224,7 @@ flowchart TB
   ordered --> db
 ```
 
-The policy order today (src/core/hooks/dispatch.ts postReplace): size under the trigger, bounded Read, OMP ranged path, own instruction file, Skill load, non-text MCP result, host has no replace row, subagent with no route, plugin MCP call. Each of these is a pass that was added after an issue. D3 adds one evidence-based pass in place of new per-issue rules.
+The policy order today (src/core/hooks/dispatch.ts postReplace): size under the trigger, bounded Read, OMP ranged path, own instruction file, Skill load, non-text MCP result, host has no replace row, subagent with no route, plugin MCP call, Code Mode script call. Each of these is a pass that was added after an issue. D3 adds one evidence-based pass in place of new per-issue rules.
 
 ### 10.3 Domain model (DDD) and bounded contexts
 
@@ -415,6 +415,7 @@ D3 lowers p for the rest of the session to near 0 for a key that lost once, so t
 | File changes between reads | The mark is per file path; a new full Read is a new output and passes whole while the mark holds. |
 | Subagent with no route to the store | Passes whole already (D-1382). |
 | Plugin MCP call | Passes whole already (D-1402). |
+| Code Mode script call (`repl_`, `toolu_cc_` id) | The result goes back to the script, not to the model: it passes whole for every tool and is indexed, and a script Read is not size-denied (D-1471). |
 | Compaction | Marks end with the session step (state machine). |
 | Env var set in settings but not in the process | Doctor reads the settings env block too (FR4). |
 | Two sessions on one project | Marks are per session id. |

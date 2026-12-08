@@ -18,7 +18,7 @@ import type { AdapterRow, CanonicalHookEvent, Decision, DenyKind, SimpleCommand,
 import { dumpRunsThenReplaces, hasReplace } from "../../adapters/table.ts";
 import { parseShell } from "./parse.ts";
 import { psDumpFiles } from "./powershell.ts";
-import { isSubagentCall } from "./subagent.ts";
+import { isScriptCall, isSubagentCall } from "./subagent.ts";
 import { unwrap } from "./unwrap.ts";
 import { codeTextHit, denyPatternFromAny, matchesAnyDenyPattern } from "./user-deny.ts";
 import { READ_DENY_MESSAGE, READ_DENY_RANGE_MESSAGE } from "./read-deny.ts";
@@ -340,7 +340,8 @@ function executeCanOpen(root: DenyRoot, abs: string): boolean {
 }
 
 function read(ev: CanonicalHookEvent, row: AdapterRow, input: Record<string, unknown>, root: DenyRoot): Decision {
-  if (!present(input.offset) && !present(input.limit)) {
+  // D-1471-SCRIPT-CALL-2 (#1418, #1471): a Code Mode script's Read returns to the script, so its size costs no model context.
+  if (!present(input.offset) && !present(input.limit) && !isScriptCall(ev)) {
     for (const p of readPaths(input)) {
       const abs = resolve(ev.cwd, p);
       const size = fileSize(abs);
