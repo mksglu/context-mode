@@ -344,6 +344,20 @@ rl.on("line", (l) => {
     assert.equal(readFileSync(kiro, "utf8"), "{ not json");
   });
 
+  // #1468: a config.toml that does not parse names the line and the parser's reason, so the user can find the bad line.
+  test("[#1468] setup: a codex config.toml that does not parse names the line and the reason, and is left as is", async (t) => {
+    const s = sandbox(t);
+    const bad = `model = "o3"\n\n[mcp_servers.other]\nargs = ["a" "b"]\ncommand = "x"\n`;
+    const toml = put(path.join(s.home, ".codex", "config.toml"), bad);
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["codex"], runId: "r" });
+    const a = res.agents[0];
+    assert.equal(a.status, "FAIL", JSON.stringify(a, null, 2));
+    assert.ok(a.reason.includes(toml) && a.reason.includes("does not parse"), a.reason);
+    assert.ok(a.reason.includes("line 4"), `names the bad line: ${a.reason}`);
+    assert.ok(a.reason.includes("Expected comma"), `names the reason: ${a.reason}`);
+    assert.equal(readFileSync(toml, "utf8"), bad);
+  });
+
   test("setup: a held lock stops the run before any write", async (t) => {
     const s = sandbox(t);
     put(path.join(s.home, ".context-mode", LOCK_FILE), JSON.stringify({ pid: process.pid, runId: "other" }));
@@ -1725,6 +1739,27 @@ exit 0`);
     assert.equal(a.status, "FAIL", JSON.stringify(a, null, 2));
     const hr = a.checks.find((c) => c.name === "hook-registered");
     assert.ok(hr && !hr.ok && `${hr.detail}`.includes(path.join("hooks", "hooks.json")), JSON.stringify(a.checks, null, 2));
+  });
+
+  // #1468: the npm package's hooks/hooks.json (build/manifests.ts, D-FU-RM-GEMINI-1) names the hook as
+  // `node "${extensionPath}${/}hook.mjs" --agent gemini`; the git tree's copy adds plugins/claude-code/. Setup links the
+  // npm package, gemini's list prints nothing (exit 0), and hook-registered reads the linked package's own hooks.json.
+  test("[#1468] setup: gemini link to the npm package, whose hooks.json names ${extensionPath}${/}hook.mjs, passes hook-registered and keeps the link", geminiDiskSkip, async (t) => {
+    const s = sandbox(t);
+    const { log, ext } = geminiLinkFake(s, "true");
+    const gen = path.join(s.root, "gen");
+    generateManifests(gen);
+    const npmHooks = readFileSync(path.join(gen, "hooks", "hooks.json"), "utf8");
+    assert.ok(npmHooks.includes('node \\"${extensionPath}${/}hook.mjs\\" --agent gemini'), npmHooks);
+    writeFileSync(path.join(s.pkgDir, "hooks", "hooks.json"), npmHooks);
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["gemini"], runId: "r" });
+    const a = res.agents[0];
+    const hr = a.checks.find((c) => c.name === "hook-registered");
+    assert.ok(hr && hr.ok, JSON.stringify(a.checks, null, 2));
+    assert.equal(a.status, "PASS", JSON.stringify(a, null, 2));
+    assert.equal(a.rolledBack, undefined, JSON.stringify(a, null, 2));
+    assert.ok(existsSync(path.join(ext, ".gemini-extension-install.json")), "the link setup made stays on disk");
+    assert.ok(!readFileSync(log, "utf8").includes("extensions uninstall"), readFileSync(log, "utf8"));
   });
 
   // D-R44-ZCODE-NATIVE-1 (host audit zcode-1/2): `zcode plugins install` lists as JSON; setup writes nothing, doctor passes.
