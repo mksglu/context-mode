@@ -269,6 +269,7 @@ var FRONTMATTER_TOOLS_KEY = "tools";
 var FRONTMATTER_DISALLOWED_KEY = "disallowedTools";
 var MCP_SERVER_TOOL_PREFIX = "mcp__";
 var PLUGIN_CALL_ID_PREFIX = "toolu_plugin_";
+var SCRIPT_CALL_ID_PREFIXES = Object.freeze(["repl_", "toolu_cc_"]);
 var MCP_NAME_JOIN = "__";
 var GEMINI_MCP_PREFIX = "mcp_";
 var GEMINI_NAME_EXTRA_CHARS = "_-.:";
@@ -494,7 +495,7 @@ var DECISION_ANSWERS_KEY = "answers";
 var DECISION_OPTION_KEY = "option";
 var DECISION_LABEL_JOIN = " | ";
 var RELEASE_REPO_URL = "https://github.com/mksglu/context-mode.git";
-var BUNDLE_SHA = true ? "30d59e63a2e4eb625590a991762d3bde2824abe9" : void 0;
+var BUNDLE_SHA = true ? "a5dfdf8f83129796d22437b53c0192f7713c63c4" : void 0;
 var DOCTOR_CHECK_ORDER = Object.freeze(["D1", "D2", "D3", "D4", "D5", "D5b", "D6", "D7", "D8", "D9", "D10", "D11"]);
 var DOCTOR_LABEL = Object.freeze({
   D1: "version",
@@ -3840,6 +3841,10 @@ var BUILT_IN_AGENT = "claude-code";
 function isSubagentCall(ev) {
   return ev.agentId !== void 0 && ev.agentId !== "";
 }
+function isScriptCall(ev) {
+  const id2 = ev.tool?.callId;
+  return id2 !== void 0 && SCRIPT_CALL_ID_PREFIXES.some((p) => id2.startsWith(p));
+}
 function pickSubagentCase(ev, toolSet) {
   if (toolSet === null) return "C";
   const row5 = getAdapter(ev.agent);
@@ -4825,7 +4830,7 @@ function executeCanOpen(root, abs) {
   }
 }
 function read(ev, row5, input, root) {
-  if (!present(input.offset) && !present(input.limit)) {
+  if (!present(input.offset) && !present(input.limit) && !isScriptCall(ev)) {
     for (const p of readPaths(input)) {
       const abs = resolve5(ev.cwd, p);
       const size = fileSize(abs);
@@ -10136,7 +10141,7 @@ async function postReplace(ev, row5, project, env, tool, result, text, persisted
     sourceId = reserveOrSpool(project, db, op, chunks);
     if (sourceId !== null) indexDetached(project, { ...op, id: sourceId }, chunks);
   }
-  if (pluginMcpCall(tool)) return ALLOW2;
+  if (pluginMcpCall(tool) || isScriptCall(ev)) return ALLOW2;
   const handle = sourceId === null ? label2 : sourceHandle(sourceId);
   if (RANGE_READ_TOOLS.includes(tool.canonicalName) && betOn !== "" && !hasBet(db, ev.sessionId, betOn)) noteBet(db, ev.sessionId, betOn, handle);
   const prompt = await lastPrompt(project, ev.sessionId);
@@ -21619,8 +21624,11 @@ function findGitBash(env) {
   }
   return null;
 }
+var SUPPORTED_LANGUAGES = EXEC_LANGUAGES;
 function noRuntimeError(lang) {
-  return isWin() && WIN_SHELL_LANGS.includes(lang) ? new CtxError("NO_GIT_BASH") : new CtxError("NO_RUNTIME", { lang });
+  if (isWin() && WIN_SHELL_LANGS.includes(lang)) return new CtxError("NO_GIT_BASH");
+  if (SUPPORTED_LANGUAGES.includes(lang)) return new CtxError("NO_RUNTIME", { lang });
+  return new CtxError("INVALID_ARGS", { field: "language " + JSON.stringify(lang), action: "pass " + EXEC_LANGUAGES.join(", ") + ", or the name of a program on PATH" });
 }
 
 // src/core/sandbox/spawn.ts
