@@ -5550,6 +5550,38 @@ function denyPatternFromAny(text, patterns, from) {
   }
   return null;
 }
+var CODE_WORD_PUNCT = "_-.$";
+var ASCII_LAST = "\x7F";
+var SPACE_OR_TAB = " 	";
+function isCodeWord(ch) {
+  return ch >= "a" && ch <= "z" || ch >= "A" && ch <= "Z" || ch >= "0" && ch <= "9" || ch > ASCII_LAST || CODE_WORD_PUNCT.includes(ch);
+}
+function codeEnds(text, prefix) {
+  const n = text.length;
+  const ends = new Uint8Array(n + 1);
+  ends[n] = 1;
+  for (let k = 0; k < n; k++) {
+    const ch = text[k];
+    if (!isCodeWord(ch) && (prefix || !SPACE_OR_TAB.includes(ch))) ends[k] = 1;
+  }
+  return ends;
+}
+function codeTextHit(text, patterns) {
+  let prefixEnds = null;
+  let exactEnds = null;
+  for (const pattern of patterns) {
+    const p = parsePattern(pattern);
+    if (p === null || p.tool !== BASH_TOOL || !literalsPresent(p.glob, text)) continue;
+    const prefix = p.glob.endsWith(PREFIX_RULE);
+    const ends = prefix ? prefixEnds ??= codeEnds(text, true) : exactEnds ??= codeEnds(text, false);
+    const body = prefix ? p.glob.slice(0, p.glob.length - PREFIX_RULE.length) : p.glob;
+    const starts = matchStarts(tokenize(body, false), text, false, ends);
+    for (let j = 0; j <= text.length; j++) {
+      if (starts[j] === 1 && (j === 0 || !isCodeWord(text[j - 1]))) return pattern;
+    }
+  }
+  return null;
+}
 var DRIVE_PREFIX = /^[A-Za-z]:(?=\/)/;
 function toSlash(p) {
   return sep === "/" ? p : p.split(sep).join("/");
@@ -5743,6 +5775,20 @@ var SED_PRINT = "p";
 var SED_SCRIPT_FLAGS = ["-e", "--expression"];
 var EXE_SUFFIX = ".exe";
 var COMMAND_STARTS = ";&|(`\n\r";
+var PYTHON = "python";
+var NODE_EVAL = ["-e", "--eval", "-p", "--print"];
+var PS_COMMAND = ["-c", "-C", "-command", "-Command"];
+var INLINE_CODE_FLAGS = /* @__PURE__ */ new Map([
+  [PYTHON, ["-c"]],
+  ["py", ["-c"]],
+  ["node", NODE_EVAL],
+  ["bun", NODE_EVAL],
+  ["ruby", ["-e"]],
+  ["perl", ["-e", "-E"]],
+  ["php", ["-r"]],
+  ["pwsh", PS_COMMAND],
+  ["powershell", PS_COMMAND]
+]);
 var ALLOW = Object.freeze({ kind: "allow" });
 var deny = (reason) => ({ kind: "deny", reason });
 var str = (v) => typeof v === "string" ? v : void 0;
@@ -5808,7 +5854,7 @@ function userDenyHit(canonical, input, cwd, rules) {
     if (byFile !== null) return byFile;
     const code = str(input.code);
     if (code === void 0) return null;
-    return isShellLanguage(input.language) ? shellHit(code, rules) : matchesAnyDenyPattern(code, rules);
+    return isShellLanguage(input.language) ? shellHit(code, rules) : codeTextHit(code, rules);
   }
   if (canonical === CTX_BATCH && Array.isArray(input.commands)) {
     for (const c of input.commands) {
@@ -5832,7 +5878,20 @@ function shellHit(cmd, rules) {
   const parsed = parseShell(cmd);
   if (!parsed.ok) return couldMatchRule(cmd, rules);
   for (const c of unwrap(parsed.commands)) {
-    const h = segmentHit(c, rules);
+    const h = segmentHit(c, rules) ?? inlineCodeHit(c, rules);
+    if (h !== null) return h;
+  }
+  return null;
+}
+function inlineCodeHit(c, rules) {
+  if (rules.length === 0) return null;
+  let name = c.argv0.toLowerCase();
+  if (name.endsWith(EXE_SUFFIX)) name = name.slice(0, name.length - EXE_SUFFIX.length);
+  const flags = INLINE_CODE_FLAGS.get(name.startsWith(PYTHON) ? PYTHON : name);
+  if (flags === void 0) return null;
+  for (let i = 0; i + 1 < c.args.length; i++) {
+    if (!flags.includes(c.args[i])) continue;
+    const h = codeTextHit(c.args[i + 1], rules);
     if (h !== null) return h;
   }
   return null;

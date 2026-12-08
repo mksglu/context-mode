@@ -11639,7 +11639,7 @@ var DECISION_ANSWERS_KEY = "answers";
 var DECISION_OPTION_KEY = "option";
 var DECISION_LABEL_JOIN = " | ";
 var RELEASE_REPO_URL = "https://github.com/mksglu/context-mode.git";
-var BUNDLE_SHA = true ? "35a67328121f6c6ddb7dcbb6b000fbef1fb68a84" : void 0;
+var BUNDLE_SHA = true ? "30d59e63a2e4eb625590a991762d3bde2824abe9" : void 0;
 var DOCTOR_CHECK_ORDER = Object.freeze(["D1", "D2", "D3", "D4", "D5", "D5b", "D6", "D7", "D8", "D9", "D10", "D11"]);
 var DOCTOR_LABEL = Object.freeze({
   D1: "version",
@@ -12013,6 +12013,13 @@ function D10_PERMISSION_DETAIL(mode) {
 }
 var D10_PERMISSION_MISSING_DETAIL = "this OpenCode build gives plugins no permission check (ctx.permission.assert), so ctx_* tools cannot follow OpenCode permission rules";
 var D10_PERMISSION_FIX = "opencode upgrade";
+function D10_RULES_SKIPPED_DETAIL(mode, files, othersApply) {
+  const which = files.join(", ");
+  return othersApply ? `enforcement mode: ${mode}; your permission rules apply from the other Claude Code settings files; the rules in ${which} apply once it is valid settings JSON` : `enforcement mode: ${mode}; your permission rules apply once ${which} is valid settings JSON`;
+}
+function D10_RULES_SKIPPED_FIX(files) {
+  return `make ${files.join(", ")} valid JSON, with permissions.deny and permissions.ask as lists of strings`;
+}
 var D11_WIN_DETAIL = "Git Bash not found";
 var D11_WIN_FIX = "install Git for Windows";
 var D11_POSIX_DETAIL = "no sh on PATH";
@@ -15317,11 +15324,11 @@ var PROJECT_ANCHOR = "./";
 var PARENT = "..";
 var WHITESPACE = " 	\n\r";
 var BASH_SUBJECT = Object.freeze({ tool: BASH_TOOL });
-function denyFiles(projectDir, agent) {
+function denyFiles(projectDir, agent, env) {
   if (agent !== "claude-code") return [];
-  const home = homeDirOf(process.env);
-  const cfg = process.env[CLAUDE_CONFIG_DIR_ENV];
-  const userDir = cfg !== void 0 && cfg !== "" ? cfg : home === null ? null : claudeDirOf(process.env, home);
+  const home = homeDirOf(env);
+  const cfg = env[CLAUDE_CONFIG_DIR_ENV];
+  const userDir = cfg !== void 0 && cfg !== "" ? cfg : home === null ? null : claudeDirOf(env, home);
   const project = [join3(projectDir, CLAUDE_DIR, LOCAL_SETTINGS), join3(projectDir, CLAUDE_DIR, SETTINGS)];
   return userDir === null ? project : [...project, join3(userDir, SETTINGS)];
 }
@@ -15353,18 +15360,29 @@ function ruleList(v) {
   if (v === void 0) return [];
   return Array.isArray(v) && v.every((p) => typeof p === "string") ? v : null;
 }
-function readUserRules(projectDir, agent) {
+function readUserRules(projectDir, agent, env = process.env) {
+  const all = readAll(projectDir, agent, env);
+  return all.bad.length > 0 && !all.read ? null : { deny: all.deny, ask: all.ask };
+}
+function readAll(projectDir, agent, env) {
   const deny2 = [];
   const ask = [];
-  for (const file2 of denyFiles(projectDir, agent)) {
+  const bad = [];
+  let read3 = false;
+  for (const file2 of denyFiles(projectDir, agent, env)) {
     const r = readOne(file2);
-    if (r.kind === "bad") return null;
+    if (r.kind === "bad") bad.push(file2);
     if (r.kind === "ok") {
+      read3 = true;
       deny2.push(...r.deny);
       ask.push(...r.ask);
     }
   }
-  return { deny: deny2, ask };
+  return { deny: deny2, ask, bad, read: read3 };
+}
+function skippedRuleFiles(projectDir, agent, env) {
+  const all = readAll(projectDir, agent, env);
+  return { bad: all.bad, othersApply: all.read };
 }
 function tokenize(glob, path8) {
   const toks = [];
@@ -15466,6 +15484,38 @@ function denyPatternFromAny(text, patterns, from) {
     if (p === null || p.tool !== BASH_TOOL) continue;
     const starts = commandStarts(p.glob, text);
     for (let j = 0; j <= text.length; j++) if (from[j] === 1 && starts[j] === 1) return pattern;
+  }
+  return null;
+}
+var CODE_WORD_PUNCT = "_-.$";
+var ASCII_LAST = "\x7F";
+var SPACE_OR_TAB = " 	";
+function isCodeWord(ch) {
+  return ch >= "a" && ch <= "z" || ch >= "A" && ch <= "Z" || ch >= "0" && ch <= "9" || ch > ASCII_LAST || CODE_WORD_PUNCT.includes(ch);
+}
+function codeEnds(text, prefix) {
+  const n = text.length;
+  const ends = new Uint8Array(n + 1);
+  ends[n] = 1;
+  for (let k = 0; k < n; k++) {
+    const ch = text[k];
+    if (!isCodeWord(ch) && (prefix || !SPACE_OR_TAB.includes(ch))) ends[k] = 1;
+  }
+  return ends;
+}
+function codeTextHit(text, patterns) {
+  let prefixEnds = null;
+  let exactEnds = null;
+  for (const pattern of patterns) {
+    const p = parsePattern(pattern);
+    if (p === null || p.tool !== BASH_TOOL || !literalsPresent(p.glob, text)) continue;
+    const prefix = p.glob.endsWith(PREFIX_RULE);
+    const ends = prefix ? prefixEnds ??= codeEnds(text, true) : exactEnds ??= codeEnds(text, false);
+    const body = prefix ? p.glob.slice(0, p.glob.length - PREFIX_RULE.length) : p.glob;
+    const starts = matchStarts(tokenize(body, false), text, false, ends);
+    for (let j = 0; j <= text.length; j++) {
+      if (starts[j] === 1 && (j === 0 || !isCodeWord(text[j - 1]))) return pattern;
+    }
   }
   return null;
 }
@@ -15694,6 +15744,20 @@ var SED_PRINT = "p";
 var SED_SCRIPT_FLAGS = ["-e", "--expression"];
 var EXE_SUFFIX2 = ".exe";
 var COMMAND_STARTS = ";&|(`\n\r";
+var PYTHON = "python";
+var NODE_EVAL = ["-e", "--eval", "-p", "--print"];
+var PS_COMMAND = ["-c", "-C", "-command", "-Command"];
+var INLINE_CODE_FLAGS = /* @__PURE__ */ new Map([
+  [PYTHON, ["-c"]],
+  ["py", ["-c"]],
+  ["node", NODE_EVAL],
+  ["bun", NODE_EVAL],
+  ["ruby", ["-e"]],
+  ["perl", ["-e", "-E"]],
+  ["php", ["-r"]],
+  ["pwsh", PS_COMMAND],
+  ["powershell", PS_COMMAND]
+]);
 var ALLOW = Object.freeze({ kind: "allow" });
 var deny = (reason) => ({ kind: "deny", reason });
 var str = (v) => typeof v === "string" ? v : void 0;
@@ -15759,7 +15823,7 @@ function userDenyHit(canonical, input, cwd, rules) {
     if (byFile !== null) return byFile;
     const code = str(input.code);
     if (code === void 0) return null;
-    return isShellLanguage(input.language) ? shellHit(code, rules) : matchesAnyDenyPattern(code, rules);
+    return isShellLanguage(input.language) ? shellHit(code, rules) : codeTextHit(code, rules);
   }
   if (canonical === CTX_BATCH && Array.isArray(input.commands)) {
     for (const c of input.commands) {
@@ -15783,7 +15847,20 @@ function shellHit(cmd, rules) {
   const parsed = parseShell(cmd);
   if (!parsed.ok) return couldMatchRule(cmd, rules);
   for (const c of unwrap(parsed.commands)) {
-    const h = segmentHit(c, rules);
+    const h = segmentHit(c, rules) ?? inlineCodeHit(c, rules);
+    if (h !== null) return h;
+  }
+  return null;
+}
+function inlineCodeHit(c, rules) {
+  if (rules.length === 0) return null;
+  let name = c.argv0.toLowerCase();
+  if (name.endsWith(EXE_SUFFIX2)) name = name.slice(0, name.length - EXE_SUFFIX2.length);
+  const flags = INLINE_CODE_FLAGS.get(name.startsWith(PYTHON) ? PYTHON : name);
+  if (flags === void 0) return null;
+  for (let i = 0; i + 1 < c.args.length; i++) {
+    if (!flags.includes(c.args[i])) continue;
+    const h = codeTextHit(c.args[i + 1], rules);
     if (h !== null) return h;
   }
   return null;
@@ -21031,7 +21108,7 @@ function toolSetSources(ev, project, env) {
   return src;
 }
 async function preToolUse(ev, row5, project, env) {
-  const rules = readUserRules(project.worktree, ev.agent);
+  const rules = readUserRules(project.worktree, ev.agent, env);
   const userDeny = rules === null ? null : rules.deny;
   const decision0 = decide(ev, row5, userDeny, project, rules === null ? [] : rules.ask);
   let decision = decision0;
@@ -24739,8 +24816,9 @@ function tomlTableSpans(text) {
 function parseHostConfig(agent, path8, text, format) {
   try {
     return format === "toml" ? scanToml(text).value : scanJson(text, format).value;
-  } catch {
-    throw new CtxError("CONFIG_PARSE_FAILED", { agent, path: path8, format });
+  } catch (e) {
+    const detail = e instanceof ParseError ? `line ${e.lineNumber}, column ${e.column + 1}: ${e.message}` : e instanceof SyntaxError ? e.message : void 0;
+    throw new CtxError("CONFIG_PARSE_FAILED", detail === void 0 ? { agent, path: path8, format } : { agent, path: path8, format, detail });
   }
 }
 function hostConfigValueAt(value, path8) {
@@ -25722,7 +25800,11 @@ function noProjectRow(kind) {
 function needsProjectRow(id) {
   return unknown2(id, DOCTOR_NEEDS_PROJECT_DETAIL);
 }
-function checkMode(adapter, hostPermission) {
+function checkMode(adapter, hostPermission, rules) {
+  if (rules !== void 0 && rules.bad.length > 0) {
+    const detail = D10_RULES_SKIPPED_DETAIL(adapter.denyChannel, rules.bad, rules.othersApply);
+    return rules.othersApply ? warn("D10", detail, D10_RULES_SKIPPED_FIX(rules.bad)) : fail2("D10", detail, D10_RULES_SKIPPED_FIX(rules.bad));
+  }
   if (hostPermission === "missing") return fail2("D10", D10_PERMISSION_MISSING_DETAIL, D10_PERMISSION_FIX);
   if (hostPermission === "wired") return pass("D10", D10_PERMISSION_DETAIL(adapter.denyChannel));
   return pass("D10", D10_DETAIL(adapter.denyChannel));
@@ -29215,8 +29297,8 @@ async function runDoctorChecks(ctx, adapter, host0) {
       return r.row;
     },
     D9: () => checkIndex(project),
-    D10: () => checkMode(adapter, ctx.hostPermission),
-    // D-1331-OC-PERM-1
+    D10: () => checkMode(adapter, ctx.hostPermission, skippedRuleFiles(project.worktree, adapter.id, env)),
+    // D-1331-OC-PERM-1, D-1470-SETTINGS-SKIP-1
     D11: () => checkRuntimes(env, checkShell(env))
   };
   const rows = [];

@@ -7646,8 +7646,9 @@ function tomlTableSpans(text2) {
 function parseHostConfig(agent, path17, text2, format) {
   try {
     return format === "toml" ? scanToml(text2).value : scanJson(text2, format).value;
-  } catch {
-    throw new CtxError("CONFIG_PARSE_FAILED", { agent, path: path17, format });
+  } catch (e) {
+    const detail = e instanceof ParseError ? `line ${e.lineNumber}, column ${e.column + 1}: ${e.message}` : e instanceof SyntaxError ? e.message : void 0;
+    throw new CtxError("CONFIG_PARSE_FAILED", detail === void 0 ? { agent, path: path17, format } : { agent, path: path17, format, detail });
   }
 }
 function hostConfigValueAt(value, path17) {
@@ -9062,44 +9063,22 @@ function vscodeSettingsGate(env, home, cwd, managedFile = managedSettingsPath(en
 }
 
 // src/setup/qwen-gate.ts
-import { existsSync as existsSync17, readFileSync as readFileSync13 } from "node:fs";
-import path10 from "node:path";
-var KEY = "disableAllHooks";
-var SETTINGS = "settings.json";
-var SYSTEM_ENV = "QWEN_CODE_SYSTEM_SETTINGS_PATH";
-var HOME_ENV = "QWEN_HOME";
-var DARWIN_SYSTEM = "/Library/Application Support/QwenCode/settings.json";
-var WIN_SYSTEM = "C:\\ProgramData\\qwen-code\\settings.json";
-var LINUX_SYSTEM = "/etc/qwen-code/settings.json";
-function settingsFiles(env, home, cwd, platform) {
-  const sys = env[SYSTEM_ENV] || (platform === "darwin" ? DARWIN_SYSTEM : platform === "win32" ? WIN_SYSTEM : LINUX_SYSTEM);
-  const userDir = env[HOME_ENV] || path10.join(home, ".qwen");
-  return [sys, path10.join(userDir, SETTINGS), path10.join(cwd, ".qwen", SETTINGS)];
-}
-function qwenHooksOff(env, home, cwd = process.cwd(), platform = process.platform) {
-  for (const file of settingsFiles(env, home, cwd, platform)) {
-    if (!existsSync17(file)) continue;
-    let value;
-    try {
-      value = hostConfigValueAt(parseHostConfig("qwen", file, hostText(readFileSync13(file, "utf8")), "jsonc"), [KEY]);
-    } catch {
-      continue;
-    }
-    if (value === true) return `qwen runs no hook: "${KEY}" is true in ${file}; set it to false`;
-  }
-  return void 0;
-}
+import { existsSync as existsSync18, readFileSync as readFileSync14 } from "node:fs";
+import path12 from "node:path";
+
+// src/setup/print.ts
+import { readFileSync as readFileSync13 } from "node:fs";
 
 // src/setup/codex-trust.ts
 import { createHash } from "node:crypto";
-import { existsSync as existsSync18, realpathSync as realpathSync8 } from "node:fs";
-import path12 from "node:path";
+import { existsSync as existsSync17, realpathSync as realpathSync8 } from "node:fs";
+import path11 from "node:path";
 import { spawn as spawn3, spawnSync as spawnSync3 } from "node:child_process";
 
 // src/setup/spawn-bin.ts
 import { spawnSync as spawnSync2 } from "node:child_process";
 import { accessSync as accessSync2, constants as fsc, statSync as statSync3 } from "node:fs";
-import path11 from "node:path";
+import path10 from "node:path";
 var WIN_EXT = ".COM;.EXE;.BAT;.CMD";
 var WIN_SHIM_EXTS = Object.freeze([".cmd", ".bat"]);
 var DEFAULT_COMSPEC = "cmd.exe";
@@ -9110,10 +9089,10 @@ function whichBin(bin, env, platform = process.platform) {
   const get = (k) => envGet(env, k);
   const win = platform === "win32";
   const exts = win ? (get("PATHEXT") || WIN_EXT).split(";").filter(Boolean) : [""];
-  const names = win && path11.extname(bin) ? [bin] : exts.map((e) => bin + e.toLowerCase());
+  const names = win && path10.extname(bin) ? [bin] : exts.map((e) => bin + e.toLowerCase());
   for (const dir of pathEntries(get("PATH") ?? "", platform)) {
     for (const n3 of names) {
-      const f2 = path11.join(dir, n3);
+      const f2 = path10.join(dir, n3);
       try {
         accessSync2(f2, fsc.X_OK);
         if (statSync3(f2).isFile()) return f2;
@@ -9154,7 +9133,7 @@ function winCmdLine(file, args, env = {}) {
   return `"${[file, ...args].map(q).join(" ")}"`;
 }
 function spawnForm(file, args, env, platform = process.platform) {
-  if (platform === "win32" && WIN_SHIM_EXTS.includes(path11.extname(file).toLowerCase())) {
+  if (platform === "win32" && WIN_SHIM_EXTS.includes(path10.extname(file).toLowerCase())) {
     return { command: envGet(env, "COMSPEC") || DEFAULT_COMSPEC, args: ["/d", "/v:off", "/s", "/c", winCmdLine(file, args, env)], windowsVerbatimArguments: true };
   }
   return { command: file, args, windowsVerbatimArguments: false };
@@ -9191,13 +9170,13 @@ function snake(name) {
   return out2;
 }
 function realFile(file) {
-  let dir = path12.resolve(file);
+  let dir = path11.resolve(file);
   const rest = [];
-  while (!existsSync18(dir) && path12.dirname(dir) !== dir) {
-    rest.unshift(path12.basename(dir));
-    dir = path12.dirname(dir);
+  while (!existsSync17(dir) && path11.dirname(dir) !== dir) {
+    rest.unshift(path11.basename(dir));
+    dir = path11.dirname(dir);
   }
-  return path12.join(realpathSync8(dir), ...rest);
+  return path11.join(realpathSync8(dir), ...rest);
 }
 var ASK_TIMEOUT_MS = 1e4;
 var ASK_TRIES = 3;
@@ -9226,10 +9205,10 @@ function askCodexHome(env) {
   return void 0;
 }
 function sameDir(a2, b3, platform = process.platform) {
-  if (platform !== "win32") return path12.posix.normalize(a2) === path12.posix.normalize(b3);
+  if (platform !== "win32") return path11.posix.normalize(a2) === path11.posix.normalize(b3);
   const norm = (p3) => {
     const bare = p3.startsWith(WIN_VERBATIM_PREFIX) ? p3.slice(WIN_VERBATIM_PREFIX.length) : p3;
-    const n3 = path12.win32.normalize(bare).toLowerCase();
+    const n3 = path11.win32.normalize(bare).toLowerCase();
     return n3.length > 3 && n3.endsWith("\\") ? n3.slice(0, -1) : n3;
   };
   return norm(a2) === norm(b3);
@@ -9240,9 +9219,9 @@ function codexKeyDir(o2, platform = process.platform) {
 function codexTrustEntries(hooksFile, doc, command, env) {
   const out2 = [];
   if (!isObj3(doc) || !isObj3(doc.hooks)) return out2;
-  const abs = path12.resolve(hooksFile);
-  const dir = codexKeyDir({ dir: path12.dirname(abs), asked: env ? askCodexHome(env) : void 0, real: env && !env.CODEX_HOME ? (p3) => path12.resolve(p3) : realFile });
-  const real2 = (dir.startsWith(WIN_VERBATIM_PREFIX) ? path12.win32 : path12).join(dir, path12.basename(abs));
+  const abs = path11.resolve(hooksFile);
+  const dir = codexKeyDir({ dir: path11.dirname(abs), asked: env ? askCodexHome(env) : void 0, real: env && !env.CODEX_HOME ? (p3) => path11.resolve(p3) : realFile });
+  const real2 = (dir.startsWith(WIN_VERBATIM_PREFIX) ? path11.win32 : path11).join(dir, path11.basename(abs));
   for (const [event, groups] of Object.entries(doc.hooks)) {
     if (!Array.isArray(groups)) continue;
     groups.forEach((g2, gi) => {
@@ -9396,6 +9375,117 @@ function untrustedPluginHooksDetail(hooks) {
   return `codex lists ${bad.length} of ${hooks.length} context-mode plugin hooks ${state}, so they do not run; ${CODEX_UNTRUSTED_FIX}`;
 }
 
+// src/setup/print.ts
+var SHELL_SAFE_PUNCT = "@%+=:,./-_";
+function isShellSafe(s) {
+  if (s === "") return false;
+  for (const c3 of s) {
+    const alnum = c3 >= "a" && c3 <= "z" || c3 >= "A" && c3 <= "Z" || c3 >= "0" && c3 <= "9";
+    if (!alnum && !SHELL_SAFE_PUNCT.includes(c3)) return false;
+  }
+  return true;
+}
+function shellWord(s) {
+  return isShellSafe(s) ? s : `'${s.replaceAll("'", `'"'"'`)}'`;
+}
+function printPlan(row, env) {
+  const steps = [];
+  const h2 = row.hookInstall;
+  if (row.config) {
+    const c3 = row.config;
+    const trust = h2.kind === "file" && h2.trust === c3.file ? codexTrustEntries(h2.file, h2.shape, h2.command, env) : [];
+    const block2 = editHostConfigText(row.id, c3.file, "", c3.format, [...configEdits(c3), ...trust]).text;
+    steps.push({ kind: "config", file: c3.file, format: c3.format, key: c3.key, block: block2 });
+  } else if (row.cli) {
+    for (const args of row.cli.install) steps.push({ kind: "run", argv: [row.cli.bin, ...args], ...row.cli.input ? { input: row.cli.input } : {} });
+  }
+  if (h2.kind === "file") steps.push({ kind: "hook", file: h2.file, block: JSON.stringify(h2.shape, null, 2) + "\n" });
+  else if (h2.kind === "plugin-list") steps.push({ kind: "hook", file: h2.file, block: JSON.stringify({ [h2.key[0]]: [h2.entry] }, null, 2) + "\n" });
+  const sk = row.skillInstall;
+  if (sk.kind === "dir") {
+    for (const f2 of sk.files) steps.push({ kind: "skill", file: f2.file, block: renderSkill(readFileSync13(f2.src, "utf8"), sk.prefixes) });
+  }
+  return { agent: row.id, steps, verify: `context-mode doctor --agents ${row.id}` };
+}
+function extraText(p3) {
+  let out2 = "";
+  for (const s of p3.steps) {
+    if (s.kind === "hook") out2 += `
+Hooks: add the hook block from \`context-mode setup --print ${p3.agent} --json\` to ${s.file}
+(keep your own entries).
+`;
+    if (s.kind === "skill") out2 += `
+Skill: put this in ${s.file}:
+
+${s.block}`;
+  }
+  return out2;
+}
+function printText(p3) {
+  const tail = `${extraText(p3)}
+Then restart the agent and check it: ${p3.verify}
+`;
+  const cfg = p3.steps.find((s) => s.kind === "config");
+  if (cfg && cfg.kind === "config") {
+    return `Manual setup for ${p3.agent}. Put this in ${cfg.file}
+(If the folder or file is missing, create it. If the file exists, add the context-mode entry
+and keep the rest. These paths are for this machine.)
+
+${cfg.block}${tail}`;
+  }
+  const runs = p3.steps.filter((s) => s.kind === "run");
+  if (!runs.length) return `${p3.agent} has no manual step. Run: context-mode setup --agents ${p3.agent}
+`;
+  const ask = runs.find((s) => s.input)?.input?.trim();
+  const extra = ask ? `${runs[0].argv[0]} asks to confirm: answer ${ask}.
+` : "";
+  return `Manual setup for ${p3.agent}. Run:
+
+${runs.map((s) => s.argv.map(shellWord).join(" ")).join("\n")}
+${extra}${tail}`;
+}
+
+// src/setup/qwen-gate.ts
+var KEY = "disableAllHooks";
+var SETTINGS = "settings.json";
+var SYSTEM_ENV = "QWEN_CODE_SYSTEM_SETTINGS_PATH";
+var HOME_ENV = "QWEN_HOME";
+var DARWIN_SYSTEM = "/Library/Application Support/QwenCode/settings.json";
+var WIN_SYSTEM = "C:\\ProgramData\\qwen-code\\settings.json";
+var LINUX_SYSTEM = "/etc/qwen-code/settings.json";
+function settingsFiles(env, home, cwd, platform) {
+  const sys = env[SYSTEM_ENV] || (platform === "darwin" ? DARWIN_SYSTEM : platform === "win32" ? WIN_SYSTEM : LINUX_SYSTEM);
+  return [sys, path12.join(qwenUserDir(env, home), SETTINGS), path12.join(cwd, ".qwen", SETTINGS)];
+}
+var qwenUserDir = (env, home) => env[HOME_ENV] || path12.join(home, ".qwen");
+var MANIFEST = "qwen-extension.json";
+function qwenLinkGone(env, home, name, pkgDir) {
+  const file = path12.join(qwenUserDir(env, home), "extensions", name, ".qwen-extension-install.json");
+  let doc;
+  try {
+    doc = JSON.parse(readFileSync14(file, "utf8"));
+  } catch {
+    return void 0;
+  }
+  const source = typeof doc === "object" && doc !== null && doc.type === "link" ? doc.source : void 0;
+  if (typeof source !== "string" || existsSync18(path12.join(source, MANIFEST))) return void 0;
+  const fix = `mkdir -p ${shellWord(source)} && cp ${shellWord(path12.join(pkgDir, MANIFEST))} ${shellWord(path12.join(source, MANIFEST))} && qwen extensions uninstall ${name} && context-mode setup`;
+  return { file, source, fix };
+}
+function qwenHooksOff(env, home, cwd = process.cwd(), platform = process.platform) {
+  for (const file of settingsFiles(env, home, cwd, platform)) {
+    if (!existsSync18(file)) continue;
+    let value;
+    try {
+      value = hostConfigValueAt(parseHostConfig("qwen", file, hostText(readFileSync14(file, "utf8")), "jsonc"), [KEY]);
+    } catch {
+      continue;
+    }
+    if (value === true) return `qwen runs no hook: "${KEY}" is true in ${file}; set it to false`;
+  }
+  return void 0;
+}
+
 // src/setup/copilot-hooks.ts
 import { spawn as spawn4 } from "node:child_process";
 import { realpathSync as realpathSync9 } from "node:fs";
@@ -9493,7 +9583,7 @@ function listCopilotHooks(env, file, cwd) {
 
 // src/setup/engine.ts
 import { spawn as spawn5, spawnSync as spawnSync4 } from "node:child_process";
-import { closeSync as closeSync3, existsSync as existsSync19, mkdirSync as mkdirSync5, mkdtempSync, openSync as openSync3, readFileSync as readFileSync14, readSync as readSync3, readdirSync as readdirSync6, realpathSync as realpathSync10, rmSync as rmSync2, statSync as statSync4, writeFileSync as writeFileSync3 } from "node:fs";
+import { closeSync as closeSync3, existsSync as existsSync19, mkdirSync as mkdirSync5, mkdtempSync, openSync as openSync3, readFileSync as readFileSync15, readSync as readSync3, readdirSync as readdirSync6, realpathSync as realpathSync10, rmSync as rmSync2, statSync as statSync4, writeFileSync as writeFileSync3 } from "node:fs";
 import { tmpdir as tmpdir2 } from "node:os";
 import path14 from "node:path";
 
@@ -9569,7 +9659,7 @@ var HOOK_ROUNDS = 5;
 var P95 = 0.95;
 var VERIFY_TIMEOUT_MS = 1e4;
 var INSTALL_TIMEOUT_MS = 12e4;
-var MANIFEST = SETUP_MANIFEST_FILE;
+var MANIFEST2 = SETUP_MANIFEST_FILE;
 var MANIFEST_DONE = "manifest.removed.json";
 var FILES = "files";
 var V1_HOOK_MARK = "context-mode hook";
@@ -9594,7 +9684,7 @@ function owningPackage(dir) {
     const f2 = path14.join(d, "package.json");
     if (existsSync19(f2)) {
       try {
-        return String(JSON.parse(hostText(readFileSync14(f2, "utf8"))).name);
+        return String(JSON.parse(hostText(readFileSync15(f2, "utf8"))).name);
       } catch {
         return void 0;
       }
@@ -9627,10 +9717,10 @@ function runBin(bin, args, env, input, timeout = VERIFY_TIMEOUT_MS) {
   return spawnShim(hostBin(bin, env).file ?? bin, args, env, { encoding: "utf8", input, timeout, maxBuffer: Infinity });
 }
 function readOr(file) {
-  return existsSync19(file) ? hostText(readFileSync14(file, "utf8")) : void 0;
+  return existsSync19(file) ? hostText(readFileSync15(file, "utf8")) : void 0;
 }
 function readRaw(file) {
-  return existsSync19(file) ? readFileSync14(file, "utf8") : void 0;
+  return existsSync19(file) ? readFileSync15(file, "utf8") : void 0;
 }
 var atomicWrite = atomicWriteFile;
 function pidAlive(pid) {
@@ -9645,8 +9735,9 @@ function p95(xs) {
   const s = [...xs].sort((a2, b3) => a2 - b3);
   return s[Math.min(s.length - 1, Math.ceil(s.length * P95) - 1)];
 }
-function parseFail(_row, file) {
-  return `${file} does not parse; left as is. Fix the file, then re-run setup`;
+function parseFail(_row, file, cause) {
+  const detail = cause instanceof CtxError ? cause.vars.detail : cause instanceof SyntaxError ? cause.message : void 0;
+  return `${file} does not parse${detail === void 0 ? "" : ` (${detail})`}; left as is. Fix the file, then re-run setup`;
 }
 var isObj5 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 function planHookFile(row, hf) {
@@ -9655,8 +9746,8 @@ function planHookFile(row, hf) {
   let doc;
   try {
     doc = JSON.parse(before);
-  } catch {
-    throw new Error(parseFail(row, hf.file));
+  } catch (e) {
+    throw new Error(parseFail(row, hf.file, e));
   }
   if (!isObj5(doc) || !isObj5(doc.hooks)) return void 0;
   const changes = [];
@@ -9700,7 +9791,8 @@ var MARK_LEFT = ["/", "\\", '"'];
 function isOwnHookCommand(cmd, agent) {
   if (typeof cmd !== "string") return false;
   const at = cmd.lastIndexOf(HOOK_BUNDLE);
-  if (at <= 0 || !MARK_LEFT.includes(cmd[at - 1])) return false;
+  if (at <= 0) return false;
+  if (!MARK_LEFT.includes(cmd[at - 1]) && !cmd.startsWith(HOST_SEP_TOKEN, at - HOST_SEP_TOKEN.length)) return false;
   let tail = cmd.slice(at + HOOK_BUNDLE.length);
   if (tail.startsWith('"')) tail = tail.slice(1);
   return tail.trim() === `${AGENT_FLAG} ${agent}`;
@@ -9728,8 +9820,8 @@ function planJsonKeys(row, edits, file, format, want) {
   if (text2 !== void 0 && text2.trim() !== "") {
     try {
       doc = parseHostConfig(row.id, file, text2, format);
-    } catch {
-      throw new Error(parseFail(row, file));
+    } catch (e) {
+      throw new Error(parseFail(row, file, e));
     }
   }
   if (!isObj5(doc)) throw new Error(parseFail(row, file));
@@ -9737,7 +9829,7 @@ function planJsonKeys(row, edits, file, format, want) {
   try {
     res = editHostConfigText(row.id, file, text2 ?? "", format, want(doc));
   } catch (e) {
-    if (e instanceof CtxError) throw new Error(parseFail(row, file));
+    if (e instanceof CtxError) throw new Error(parseFail(row, file, e));
     throw e;
   }
   if (!res.edits.length) return;
@@ -9758,7 +9850,7 @@ function planCodexTrust(row, edits, hooksFile, file, command, env) {
   try {
     res = editHostConfigText(row.id, file, text2 ?? "", "toml", want);
   } catch (e) {
-    if (e instanceof CtxError) throw new Error(parseFail(row, file));
+    if (e instanceof CtxError) throw new Error(parseFail(row, file, e));
     throw e;
   }
   if (!res.edits.length) return;
@@ -9863,7 +9955,7 @@ function planSkills(row, edits) {
   if (s.kind !== "dir") return;
   for (const f2 of s.files) {
     if (!existsSync19(f2.src)) throw new Error(`preflight: ${f2.src} is missing`);
-    const after = renderSkill(readFileSync14(f2.src, "utf8"), s.prefixes);
+    const after = renderSkill(readFileSync15(f2.src, "utf8"), s.prefixes);
     const before = readRaw(f2.file);
     if (before !== after) edits.push({ plain: true, file: f2.file, before, after, changes: [{ file: f2.file, path: f2.name, before: before === void 0 ? null : "old", after: "SKILL.md" }] });
   }
@@ -9885,7 +9977,7 @@ function planRow(row, listed, stale, env, disabled = false) {
     try {
       res = editHostConfigText(row.id, c3.file, before ?? "", c3.format, ownConfigEdits(row, c3, before ?? ""));
     } catch (e) {
-      if (e instanceof CtxError) throw new Error(parseFail(row, c3.file));
+      if (e instanceof CtxError) throw new Error(parseFail(row, c3.file, e));
       throw e;
     }
     if (res.edits.length) edits.push({ file: c3.file, before, after: res.text, changes: res.edits.map((e) => ({ file: c3.file, ...e })) });
@@ -9968,13 +10060,26 @@ var HOST_BROKEN = {
   copilot: [
     { text: "no platform package found", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @github/copilot" },
     { text: "GitHub Copilot CLI was not found", prefix: "copilot not installed: run ", fix: "npm install -g @github/copilot" }
-  ]
+  ],
+  // #1467 D-1467-OMP-BUN-1: OMP 19.4.9 checks its Bun runtime before any command (plugin list, --version, plugin install):
+  // "error: Bun runtime must be >= 1.4.4 (found v1.3.12). Please upgrade: bun upgrade", exit 1, nothing written.
+  omp: [{ text: "Bun runtime must be", prefix: "omp needs a newer Bun: run ", fix: "bun upgrade" }]
 };
 function hostBroken(bin, out2) {
   const b3 = HOST_BROKEN[bin]?.find((e) => out2.includes(e.text));
   if (!b3) return void 0;
   const lines = out2.trim().split("\n");
   return `${b3.prefix}${b3.fix} (${(lines.find((l) => l.includes(b3.text)) ?? lines[0]).trim()})`;
+}
+function installExitLine(bin, file, args, r2, env) {
+  const said = `${r2.stderr}`.trim() || `${r2.stdout}`.trim().split("\n")[0] || "no output";
+  const v = runBin(bin, ["--version"], env);
+  const version = v.status === 0 ? `${v.stdout}`.trim().split("\n")[0] : "";
+  return `${bin} ${args.join(" ")} exited ${r2.status}: ${said} (${[file ?? bin, version].filter(Boolean).join(" ")})`;
+}
+function qwenGone(row, ctx) {
+  const g2 = row.id === "qwen" ? qwenLinkGone(ctx.env, ctx.home, SERVER_KEY, ctx.pkgDir) : void 0;
+  return g2 && { reason: `qwen keeps a link to ${g2.source} (${g2.file}); qwen needs ${path14.join(g2.source, "qwen-extension.json")} there to remove it`, fix: g2.fix };
 }
 function codexGetCheck(what, r2) {
   let doc;
@@ -10062,7 +10167,7 @@ function hookEnabledCheck(row, status) {
 }
 function packageVersion(pkgDir) {
   try {
-    const v = JSON.parse(hostText(readFileSync14(path14.join(pkgDir, "package.json"), "utf8"))).version;
+    const v = JSON.parse(hostText(readFileSync15(path14.join(pkgDir, "package.json"), "utf8"))).version;
     return typeof v === "string" ? v : void 0;
   } catch {
     return void 0;
@@ -10312,12 +10417,12 @@ function skillsCheck(row, pkgDir) {
     const own2 = getAdapter(row.id).toolNamePrefix + SKILL_TOOL_STEM;
     const foreign = [...new Set(ADAPTERS.map((r2) => r2.toolNamePrefix + SKILL_TOOL_STEM))].filter((n3) => n3 !== SKILL_TOOL_STEM && n3 !== own2);
     const bad2 = files.filter((f2) => {
-      const t2 = readFileSync14(f2, "utf8");
+      const t2 = readFileSync15(f2, "utf8");
       return !t2.includes(own2) && foreign.some((n3) => t2.includes(n3));
     });
     return { name: "skills", ok: bad2.length === 0, detail: bad2.length ? `${bad2.join(", ")} without the ${own2}* tool name` : void 0 };
   }
-  const bad = s.files.filter((f2) => readRaw(f2.file) !== (existsSync19(f2.src) ? renderSkill(readFileSync14(f2.src, "utf8"), s.prefixes) : void 0));
+  const bad = s.files.filter((f2) => readRaw(f2.file) !== (existsSync19(f2.src) ? renderSkill(readFileSync15(f2.src, "utf8"), s.prefixes) : void 0));
   return { name: "skills", ok: bad.length === 0, detail: bad.length ? `${bad.map((f2) => f2.file).join(", ")} missing or without the ${s.prefixes.join(" / ") || "plain"} tool prefix` : void 0 };
 }
 var CODEX_CONFIG_FILE2 = "config.toml";
@@ -10542,8 +10647,8 @@ function codexCacheEdits(row, found) {
     let cur;
     try {
       cur = hostConfigValueAt(parseHostConfig(row.id, c3.file, text2, c3.format), c3.key);
-    } catch {
-      throw new Error(parseFail(row, c3.file));
+    } catch (e) {
+      throw new Error(parseFail(row, c3.file, e));
     }
     if (cur !== void 0) {
       const res = editHostConfigText(row.id, c3.file, text2, c3.format, [[c3.key, void 0]]);
@@ -10616,7 +10721,7 @@ function trustPluginHooks(row, ctx, apply2, hooks) {
   try {
     edit = editHostConfigText(row.id, file, text2 ?? "", "toml", pluginTrustEntries(hooks, text2 ? parseHostConfig(row.id, file, text2, "toml") : void 0));
   } catch (e) {
-    if (e instanceof CtxError) throw new Error(parseFail(row, file));
+    if (e instanceof CtxError) throw new Error(parseFail(row, file, e));
     throw e;
   }
   if (!edit.edits.length) return [];
@@ -10681,8 +10786,8 @@ async function enableCopilotHooks(row, ctx, run) {
   if (text2 !== void 0 && text2.trim() !== "") {
     try {
       doc = parseHostConfig(row.id, settings2, text2, "jsonc");
-    } catch {
-      throw new Error(parseFail(row, settings2));
+    } catch (e) {
+      throw new Error(parseFail(row, settings2, e));
     }
   }
   if (!isObjSetup(doc)) throw new Error(parseFail(row, settings2));
@@ -10693,7 +10798,7 @@ async function enableCopilotHooks(row, ctx, run) {
   try {
     edit = editHostConfigText(row.id, settings2, text2 ?? "", "jsonc", [[["disabledHooks"], next]]);
   } catch (e) {
-    if (e instanceof CtxError) throw new Error(parseFail(row, settings2));
+    if (e instanceof CtxError) throw new Error(parseFail(row, settings2, e));
     throw e;
   }
   assertWritable(row, settings2);
@@ -10739,7 +10844,7 @@ var Run = class {
     return path14.join(this.root, BACKUP_DIR, this.runId);
   }
   save() {
-    if (this.manifest) atomicWrite(path14.join(this.dir, MANIFEST), JSON.stringify(this.manifest, null, 2));
+    if (this.manifest) atomicWrite(path14.join(this.dir, MANIFEST2), JSON.stringify(this.manifest, null, 2));
   }
   record(e, bytes) {
     if (!this.manifest) this.manifest = { runId: this.runId, path: this.dir, entries: [] };
@@ -10765,7 +10870,7 @@ function undo(dir, entries, env) {
       continue;
     }
     if (!e.file) continue;
-    if (e.existed && e.backup) atomicWrite(e.file, readFileSync14(path14.join(dir, e.backup), "utf8"));
+    if (e.existed && e.backup) atomicWrite(e.file, readFileSync15(path14.join(dir, e.backup), "utf8"));
     else unlinkWithRetry(e.file);
   }
 }
@@ -10805,7 +10910,7 @@ function takeLock(root, runId, again) {
       let holder = "?";
       let startedAt = 0;
       try {
-        const l = JSON.parse(readFileSync14(file, "utf8"));
+        const l = JSON.parse(readFileSync15(file, "utf8"));
         pid = Number(l.pid);
         holder = String(l.runId ?? "?");
         startedAt = typeof l.startedAt === "number" ? l.startedAt : statSync4(file).mtimeMs;
@@ -10910,7 +11015,7 @@ async function setupRow(row, ctx, run, dryRun, list2 = () => listState(row, ctx.
     }
     for (const args of plan.cli) {
       const r2 = runBin(row.cli.bin, args, ctx.env, row.cli.input ?? "", INSTALL_TIMEOUT_MS);
-      if (!installExitOk(r2.status, r2.status === WIN_EXIT_CRASH && listCheck(row, ctx.env)?.ok === true)) throw new Error(`${row.cli.bin} ${args.join(" ")} exited ${r2.status}: ${`${r2.stderr}`.trim()}`);
+      if (!installExitOk(r2.status, r2.status === WIN_EXIT_CRASH && listCheck(row, ctx.env)?.ok === true)) throw new Error(installExitLine(row.cli.bin, res.bin, args, r2, ctx.env));
     }
     if (plan.cli.length) for (const args of row.cli.remove) run.record({ agent: row.id, undo: { bin: row.cli.bin, args } });
     const refreshNotes = [];
@@ -10939,6 +11044,8 @@ async function setupRow(row, ctx, run, dryRun, list2 = () => listState(row, ctx.
     run.rollback(row.id, ctx.env);
     const broken = row.cli ? hostBroken(row.cli.bin, e.message) : void 0;
     if (broken) return { ...res, status: "SKIPPED", reason: broken };
+    const gone = qwenGone(row, ctx);
+    if (gone) return { ...res, status: "FAIL", reason: `${e.message}; ${gone.reason}`, rolledBack: true, fix: gone.fix };
     return { ...res, status: "FAIL", reason: e.message, rolledBack: true, ...fix ? { fix } : {} };
   }
   return res;
@@ -10980,8 +11087,10 @@ async function runDoctor(opts) {
         res.status = "FAIL";
         res.reason = V1_FORM_REASON;
       } else if (res.changes.length && !onlyTrust(row, res.changes) && !hasPluginIssue(row)) {
+        const gone2 = qwenGone(row, ctx);
         res.status = "FAIL";
-        res.reason = notSetUpReason(row, res, ctx.env);
+        res.reason = gone2?.reason ?? notSetUpReason(row, res, ctx.env);
+        if (gone2) res.fix = gone2.fix;
       } else {
         res.checks = await verifyRow(row, ctx, list2);
         const bad = res.checks.filter((c3) => !c3.ok);
@@ -11081,88 +11190,17 @@ function runRemove(opts) {
   if (held) return { exitCode: 1, restored: 0, error: held };
   let restored = 0;
   try {
-    const runs = readdirSync6(base).map((r2) => path14.join(base, r2)).filter((d) => existsSync19(path14.join(d, MANIFEST))).sort().reverse();
+    const runs = readdirSync6(base).map((r2) => path14.join(base, r2)).filter((d) => existsSync19(path14.join(d, MANIFEST2))).sort().reverse();
     for (const dir of runs) {
-      const m3 = JSON.parse(readFileSync14(path14.join(dir, MANIFEST), "utf8"));
+      const m3 = JSON.parse(readFileSync15(path14.join(dir, MANIFEST2), "utf8"));
       undo(dir, m3.entries, env);
       restored += m3.entries.length;
-      renameWithRetry(path14.join(dir, MANIFEST), path14.join(dir, MANIFEST_DONE));
+      renameWithRetry(path14.join(dir, MANIFEST2), path14.join(dir, MANIFEST_DONE));
     }
   } finally {
     rmSync2(path14.join(root, LOCK_FILE), { force: true });
   }
   return { exitCode: 0, restored };
-}
-
-// src/setup/print.ts
-import { readFileSync as readFileSync15 } from "node:fs";
-var SHELL_SAFE_PUNCT = "@%+=:,./-_";
-function isShellSafe(s) {
-  if (s === "") return false;
-  for (const c3 of s) {
-    const alnum = c3 >= "a" && c3 <= "z" || c3 >= "A" && c3 <= "Z" || c3 >= "0" && c3 <= "9";
-    if (!alnum && !SHELL_SAFE_PUNCT.includes(c3)) return false;
-  }
-  return true;
-}
-function shellWord(s) {
-  return isShellSafe(s) ? s : `'${s.replaceAll("'", `'"'"'`)}'`;
-}
-function printPlan(row, env) {
-  const steps = [];
-  const h2 = row.hookInstall;
-  if (row.config) {
-    const c3 = row.config;
-    const trust = h2.kind === "file" && h2.trust === c3.file ? codexTrustEntries(h2.file, h2.shape, h2.command, env) : [];
-    const block2 = editHostConfigText(row.id, c3.file, "", c3.format, [...configEdits(c3), ...trust]).text;
-    steps.push({ kind: "config", file: c3.file, format: c3.format, key: c3.key, block: block2 });
-  } else if (row.cli) {
-    for (const args of row.cli.install) steps.push({ kind: "run", argv: [row.cli.bin, ...args], ...row.cli.input ? { input: row.cli.input } : {} });
-  }
-  if (h2.kind === "file") steps.push({ kind: "hook", file: h2.file, block: JSON.stringify(h2.shape, null, 2) + "\n" });
-  else if (h2.kind === "plugin-list") steps.push({ kind: "hook", file: h2.file, block: JSON.stringify({ [h2.key[0]]: [h2.entry] }, null, 2) + "\n" });
-  const sk = row.skillInstall;
-  if (sk.kind === "dir") {
-    for (const f2 of sk.files) steps.push({ kind: "skill", file: f2.file, block: renderSkill(readFileSync15(f2.src, "utf8"), sk.prefixes) });
-  }
-  return { agent: row.id, steps, verify: `context-mode doctor --agents ${row.id}` };
-}
-function extraText(p3) {
-  let out2 = "";
-  for (const s of p3.steps) {
-    if (s.kind === "hook") out2 += `
-Hooks: add the hook block from \`context-mode setup --print ${p3.agent} --json\` to ${s.file}
-(keep your own entries).
-`;
-    if (s.kind === "skill") out2 += `
-Skill: put this in ${s.file}:
-
-${s.block}`;
-  }
-  return out2;
-}
-function printText(p3) {
-  const tail = `${extraText(p3)}
-Then restart the agent and check it: ${p3.verify}
-`;
-  const cfg = p3.steps.find((s) => s.kind === "config");
-  if (cfg && cfg.kind === "config") {
-    return `Manual setup for ${p3.agent}. Put this in ${cfg.file}
-(If the folder or file is missing, create it. If the file exists, add the context-mode entry
-and keep the rest. These paths are for this machine.)
-
-${cfg.block}${tail}`;
-  }
-  const runs = p3.steps.filter((s) => s.kind === "run");
-  if (!runs.length) return `${p3.agent} has no manual step. Run: context-mode setup --agents ${p3.agent}
-`;
-  const ask = runs.find((s) => s.input)?.input?.trim();
-  const extra = ask ? `${runs[0].argv[0]} asks to confirm: answer ${ask}.
-` : "";
-  return `Manual setup for ${p3.agent}. Run:
-
-${runs.map((s) => s.argv.map(shellWord).join(" ")).join("\n")}
-${extra}${tail}`;
 }
 
 // src/cli/commands.ts
