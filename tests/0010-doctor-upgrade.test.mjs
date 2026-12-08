@@ -2257,6 +2257,23 @@ describe("ADR-0010 ctx_doctor tool: all checks and order", { concurrency: CONC }
     assert.ok(d2.detail.includes(process.version), `D2 names the PATH node that runs ctx_execute and the server: ${d2.detail}`);
   });
 
+  // #1470: the hook skips a Claude Code settings file that does not parse and says "run ctx_doctor"; doctor names that
+  // file in a WARN or FAIL row. A file that parses is named in no row.
+  test("#1470: doctor names the Claude Code settings file whose permission rules it could not read", async (t) => {
+    const home = tmp(t);
+    const bad = path.join(home, ".claude", "settings.local.json");
+    put(path.join(home, ".claude", "settings.json"), { permissions: { deny: ["Bash(rm:*)"] } });
+    put(bad, '{ "permissions": { "allow": ["Bash(ls)"], }, }');
+    const { rows } = await doctor(home);
+    const text = (r) => r.detail + " " + (r.fixCommand ?? "");
+    const named = rows.filter((r) => text(r).includes(bad));
+    assert.equal(named.length, 1, rows.map((r) => r.id + " " + r.status + " " + text(r)).join("\n"));
+    assert.ok(named[0].status === "WARN" || named[0].status === "FAIL", named[0].id + " " + named[0].status);
+    put(bad, { permissions: { allow: ["Bash(ls)"] } });
+    const { rows: ok } = await doctor(home);
+    assert.equal(ok.filter((r) => text(r).includes(bad)).length, 0);
+  });
+
   test("[M5] doctor/returns-ten-row-ids-D1-D10 in DOCTOR_CHECK_ORDER", async (t) => {
     const { rows } = await doctor(tmp(t));
     assert.deepEqual(rows.map((r) => r.id), ORDER);

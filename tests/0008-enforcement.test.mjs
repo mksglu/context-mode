@@ -25,7 +25,7 @@ import { decode as decodeKiro } from "../src/adapters/kiro.ts";
 import { decode as decodeGemini } from "../src/adapters/gemini.ts";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
-import { matchesAnyDenyPattern, readUserDeny } from "../src/core/policy/user-deny.ts";
+import { matchesAnyDenyPattern, readUserDeny, readUserRules } from "../src/core/policy/user-deny.ts";
 import { AGENT_IDS } from "../src/core/contracts/agents.ts";
 import { handleHook } from "../src/core/hooks/dispatch.ts";
 
@@ -1020,10 +1020,10 @@ describe("ADR-0008 decide rule table and golden rows", () => {
     for (const language of ["shell", "bash", "sh", "zsh", "dash", "ksh", "fish", "/bin/bash", "BASH", "bash.exe"]) {
       assert.deepEqual(decide(ev("ctx_execute", { language, code: "rm -rf ./dummy" }), CC, rules), { kind: "deny", reason: USER_DENY_REASON_PREFIX + "Bash(rm -rf:*)" }, language);
     }
-    // D-1433-DENY-CODE-1: other languages get the rules on the whole code text, no shell parse; a cmd:* rule
-    // anchors at the code start, so a shell word inside a string stays allowed.
+    // D-1433-DENY-CODE-1, #1470: other languages get the rules on the code text, no shell parse; a rule matches a
+    // command that starts at any word start in the text, so a command inside a string is matched too.
     for (const language of ["python", "javascript", "typescript", "powershell", "bashful"]) {
-      assert.equal(decide(ev("ctx_execute", { language, code: "print('rm -rf ./dummy')" }), CC, rules).kind, "allow", language);
+      assert.deepEqual(decide(ev("ctx_execute", { language, code: "print('rm -rf ./dummy')" }), CC, rules), { kind: "deny", reason: USER_DENY_REASON_PREFIX + "Bash(rm -rf:*)" }, language);
     }
   });
 
@@ -1478,6 +1478,69 @@ describe("ADR-0008 user deny rules from settings", () => {
       assert.equal((await run("none-" + tool, null, tool, input)).decision, "allow", tool + " no rule");
       assert.equal((await run("other-" + tool, { ask: ["Bash(curl:*)"] }, tool, input)).decision, "allow", tool + " ask rule not matching");
     }
+  });
+
+  // #1470 (a): Claude Code reads each settings file on its own; a file that does not parse is skipped and the rules of
+  // the files that parse still apply. null (the E2 REQUIRE_SECURITY path) only when no present file could be read.
+  test("#1470: a settings file that does not parse is skipped; the rules of the other files still apply", () => {
+    const { h, p } = fresh("1470-skip");
+    writeSettings(p, "settings.local.json", '{ "permissions": { "allow": ["Bash(ls)"], }, }');
+    writeSettings(p, "settings.json", { permissions: { deny: ["Bash(sudo *)"], ask: ["Bash(npm publish:*)"] } });
+    writeSettings(h, "settings.json", { permissions: { deny: ["Bash(rm:*)"], ask: ["Bash(git push:*)"] } });
+    assert.deepEqual(readUserRules(p, "claude-code"), { deny: ["Bash(sudo *)", "Bash(rm:*)"], ask: ["Bash(npm publish:*)", "Bash(git push:*)"] });
+    assert.deepEqual(readUserDeny(p, "claude-code"), ["Bash(sudo *)", "Bash(rm:*)"]);
+    const { h: h2, p: p2 } = fresh("1470-shape");
+    writeSettings(p2, "settings.json", { permissions: { deny: "Bash(rm *)" } });
+    writeSettings(h2, "settings.json", { permissions: { deny: ["Bash(rm:*)"] } });
+    assert.deepEqual(readUserDeny(p2, "claude-code"), ["Bash(rm:*)"], "a file of the wrong shape is skipped too");
+    const { h: h3, p: p3 } = fresh("1470-allbad");
+    writeSettings(p3, "settings.local.json", "{,}");
+    writeSettings(h3, "settings.json", "not json");
+    assert.equal(readUserDeny(p3, "claude-code"), null, "no present file could be read");
+  });
+
+  // #1470 (a) + (b) through the real hook: Claude Code PreToolUse payload, MCP tool name, settings in a temp HOME.
+  test("#1470: real hook: deny and ask rules apply past a bad settings.local.json and inside non-shell code", async () => {
+    const MCP = "mcp__plugin_context-mode_context-mode__";
+    const RULES = { deny: ["Bash(rm:*)"], ask: ["Bash(git push:*)"] };
+    const run = async (name, tool, tool_input, badLocal = false) => {
+      const { h, p } = fresh(name);
+      writeSettings(h, "settings.json", { permissions: RULES });
+      if (badLocal) writeSettings(p, "settings.local.json", '{ "permissions": { "allow": ["Bash(ls)"], }, }');
+      const env = { HOME: h, USERPROFILE: h, PATH: process.env.PATH, CLAUDE_PROJECT_DIR: p };
+      const savedWrite = process.stderr.write;
+      process.stderr.write = () => true;
+      let out;
+      try {
+        out = await handleHook("claude-code", { hook_event_name: "PreToolUse", session_id: "s-1470", cwd: p, tool_name: MCP + tool, tool_input }, env);
+      } finally {
+        process.stderr.write = savedWrite;
+      }
+      return out.stdout === "" ? "allow" : JSON.parse(out.stdout).hookSpecificOutput?.permissionDecision;
+    };
+    const PUSH = "git push origin main";
+    const RM = "rm -rf /tmp/x";
+    const rows = [
+      // (a) a project settings.local.json with a trailing comma
+      ["a-shell-push", "ctx_execute", { language: "shell", code: PUSH }, true, "ask"],
+      ["a-shell-rm", "ctx_execute", { language: "shell", code: RM }, true, "deny"],
+      ["a-batch-push", "ctx_batch", { commands: ["ls", PUSH] }, true, "ask"],
+      // (b) a command in non-shell code text
+      ["b-js-push", "ctx_execute", { language: "javascript", code: `const { execSync } = require("child_process");\nexecSync("${PUSH}");` }, false, "ask"],
+      ["b-py-push", "ctx_execute", { language: "python", code: `import os\nos.system('${PUSH}')` }, false, "ask"],
+      ["b-py-rm", "ctx_execute", { language: "python", code: `import os\nos.system('${RM}')` }, false, "deny"],
+      ["b-py-list", "ctx_execute", { language: "python", code: `import subprocess\nsubprocess.run("${RM}", shell=True)` }, false, "deny"],
+      ["b-file-push", "ctx_execute", { language: "python", file: "data.log", code: `import os\nos.system('${PUSH}')` }, false, "ask"],
+      // (b) interpreter code given inline to a shell command
+      ["b-batch-py", "ctx_batch", { commands: ["ls", `python3 -c "import os; os.system('${PUSH}')"`] }, false, "ask"],
+      ["b-shell-node", "ctx_execute", { language: "shell", code: `node -e 'require("child_process").execSync("${RM}")'` }, false, "deny"],
+      // a rule word that is part of a longer word is not a command
+      ["n-py-farm", "ctx_execute", { language: "python", code: "print('farm x')\nimport os\nos.rmdir('d')" }, false, "allow"],
+      ["n-js-pushover", "ctx_execute", { language: "javascript", code: "const s = 'git pushover';" }, false, "allow"],
+    ];
+    const got = [];
+    for (const [name, tool, input, badLocal] of rows) got.push(await run("1470-" + name, tool, input, badLocal));
+    assert.deepEqual(rows.map((r, i) => r[0] + " " + got[i]), rows.map((r) => r[0] + " " + r[4]));
   });
 });
 
