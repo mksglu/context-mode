@@ -915,6 +915,61 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
     assert.ok(Buffer.byteLength(out.updatedToolOutput[0].text) < Buffer.byteLength(text), "the model call is replaced");
   });
 
+  // D-1471-SCRIPT-CALL-1 (#1471, #1418): in Code Mode a script calls tools, and the host gives each such call an id that
+  // starts with repl_ or toolu_cc_ (Claude Code 2.1.331 binary: function Dmt(_){return _.startsWith("repl_")||
+  // _.startsWith("toolu_cc_")}). The result goes back to the script, not to the model, so the script gets it whole and
+  // the text is indexed. Payload: the issue's repro, Bash `seq 1 3000` (13893 B), and Read, Grep and MCP shapes.
+  const SEQ_3000 = Array.from({ length: 3000 }, (_, i) => String(i + 1)).join("\n") + "\n";
+  function scriptCallPosts(id) {
+    const n = SEQ_3000.split("\n").length;
+    return {
+      Bash: cc({ hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "seq 1 3000" }, tool_use_id: id,
+        tool_response: { stdout: SEQ_3000, stderr: "", interrupted: false, isImage: false } }),
+      Read: cc({ hook_event_name: "PostToolUse", tool_name: "Read", tool_input: { file_path: "/proj/mid.txt" }, tool_use_id: id,
+        tool_response: { type: "text", file: { filePath: "/proj/mid.txt", content: SEQ_3000, numLines: n, startLine: 1, totalLines: n } } }),
+      Grep: cc({ hook_event_name: "PostToolUse", tool_name: "Grep", tool_input: { pattern: "0" }, tool_use_id: id,
+        tool_response: { mode: "content", numFiles: 1, filenames: [], content: SEQ_3000, numLines: n } }),
+      MCP: cc({ hook_event_name: "PostToolUse", tool_name: "mcp__tix__list", tool_input: {}, tool_use_id: id,
+        tool_response: [{ type: "text", text: SEQ_3000 }] }),
+    };
+  }
+
+  test("D-1471-SCRIPT-CALL-1: a Code Mode script call (repl_, toolu_cc_) gets its large Bash, Read, Grep and MCP result whole, and it is indexed", async () => {
+    assert.equal(Buffer.byteLength(SEQ_3000), 13893, "the issue's seq 1 3000 output");
+    assert.ok(Buffer.byteLength(SEQ_3000) > REPLACE_TRIGGER_BYTES);
+    for (const id of ["repl_89caaca3-5d1e-4c2b-9f0a-1b2c3d4e5f60", "toolu_cc_6710359f2a7b4c8d"]) {
+      for (const [name, p] of Object.entries(scriptCallPosts(id))) {
+        const out = await handleHook("claude-code", p, env);
+        assert.deepEqual(out, { stdout: "", exitCode: 0 }, name + " " + id + ": the script got a replace: " + out.stdout.slice(0, 160));
+        const src = await waitRows("SELECT label FROM sources WHERE session_id = ?", [p.session_id], 1);
+        assert.equal(src.length, 1, name + " " + id + ": the script call output is indexed");
+        assert.ok(src[0].label.includes(id), src[0].label);
+      }
+    }
+  });
+
+  test("D-1471-SCRIPT-CALL-1: the model's own call (toolu_01) of the same outputs is still replaced", async () => {
+    for (const [name, p] of Object.entries(scriptCallPosts("toolu_01AbCdEf"))) {
+      const out = parsed(await handleHook("claude-code", p, env));
+      assert.notEqual(out, null, name + ": the model call is replaced");
+      assert.ok(Buffer.byteLength(JSON.stringify(out.updatedToolOutput)) < Buffer.byteLength(SEQ_3000), name + ": the replace is smaller");
+    }
+  });
+
+  // D-1471-SCRIPT-CALL-2 (#1418 side note): a script's own Read of a large file (for example an output the host saved
+  // to a file) returns to the script too, so it is not denied. The model's own Read of the same file still is.
+  test("D-1471-SCRIPT-CALL-2: PreToolUse Read of a large file from a script (repl_, toolu_cc_) is allowed; the model's Read (toolu_) is denied", async () => {
+    const big = join(repo, "script-read.log");
+    writeFileSync(big, "y".repeat(OUTPUT_CAP * 2));
+    const pre = (id) => cc({ hook_event_name: "PreToolUse", tool_name: "Read", tool_input: { file_path: big }, tool_use_id: id });
+    for (const id of ["repl_d6a94406-1111-2222-3333-444455556666", "toolu_cc_d6a94406"]) {
+      const out = await handleHook("claude-code", pre(id), env);
+      assert.deepEqual(out, { stdout: "", exitCode: 0 }, id + ": the script's Read was denied: " + out.stdout.slice(0, 160));
+    }
+    const d = parsed(await handleHook("claude-code", pre("toolu_01Model"), env));
+    assert.equal(d.permissionDecision, "deny", "the model's Read is still denied");
+  });
+
   test("D-M7-RR-1: rows with no replace (codex, qwen) keep their one path: large PostToolUse is the empty allow", async () => {
     for (const agent of ["codex", "qwen"]) {
       const p = mainBashPost(bigText(40000));
