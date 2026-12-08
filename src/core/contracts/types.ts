@@ -38,6 +38,7 @@ export type Decision =
   | { kind: "allow" }
   | { kind: "hint"; text: string; onceKey: string }
   | { kind: "deny"; reason: string; rewritten?: string }       // ADR-0008: reason carries the rewrite; never allow+updatedInput (Q3)
+  | { kind: "ask"; reason: string }                             // D-1465-CC-ASK-1: the user's permissions.ask rule, Claude Code only
   | { kind: "replace"; output: string };                        // case C, PostToolUse updatedToolOutput (ADR-0016)
 
 // native shape produced by adapter.encode; stderr is set only by the kiro encode (exit 2 returns STDERR to the agent,

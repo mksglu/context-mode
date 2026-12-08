@@ -20,7 +20,7 @@ import { getAdapter, hasRecall, hasReplace } from "../../adapters/table.ts";
 import { decide } from "../policy/decide.ts";
 import { isOwnFile } from "../policy/own-file.ts";
 import { isSubagentCall, pickSubagentCase, toolSetForAgentType, type ToolSetSources } from "../policy/subagent.ts";
-import { readUserDeny } from "../policy/user-deny.ts";
+import { readUserRules } from "../policy/user-deny.ts";
 import { resolveProject } from "../project/resolve.ts";
 import { claudeDirOf, homeDirOf } from "../project/config-dir.ts";
 import { isInside } from "../project/contain.ts";
@@ -352,8 +352,9 @@ function toolSetSources(ev: CanonicalHookEvent, project: ProjectContext, env: No
 // ---------- §4.5 PreToolUse ----------
 
 async function preToolUse(ev: CanonicalHookEvent, row: AdapterRow, project: ProjectContext, env: NodeJS.ProcessEnv): Promise<Decision> {
-  const userDeny = readUserDeny(project.worktree, ev.agent);
-  const decision0 = decide(ev, row, userDeny, project);
+  const rules = readUserRules(project.worktree, ev.agent);
+  const userDeny = rules === null ? null : rules.deny;
+  const decision0 = decide(ev, row, userDeny, project, rules === null ? [] : rules.ask);
   let decision = decision0;
   if (decision0.kind === "deny" && isSubagentCall(ev) && !isUserPolicyDeny(decision0.reason, row)) {
     // Case A keeps decision0 (D-M3-H2-4); case B names the run.mjs wrapper for a shell call.

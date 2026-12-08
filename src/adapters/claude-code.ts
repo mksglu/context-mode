@@ -227,6 +227,8 @@ export function encodeClaudeShape(ev: CanonicalHookEvent, d: Decision, hasReplac
       return out({ additionalContext: d.text });
     case "deny":
       return out({ permissionDecision: "deny", permissionDecisionReason: d.rewritten === undefined ? d.reason : d.rewritten + "\n" + d.reason });
+    case "ask": // D-1465-CC-ASK-1: Claude Code shows its own ask prompt
+      return out({ permissionDecision: "ask", permissionDecisionReason: d.reason });
     case "replace":
       return hasReplace && ev.event === "PostToolUse" ? out({ updatedToolOutput: replaceShape(ev, d.output) }) : { stdout: "", exitCode: 0 };
   }

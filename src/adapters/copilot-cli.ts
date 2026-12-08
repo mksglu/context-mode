@@ -131,6 +131,7 @@ const EMPTY: HookOutput = { stdout: "", exitCode: 0 };
 // hint on PostToolUse and deny off PreToolUse have no native field: silent no-op (D-M3-A3-4).
 export function encode(ev: CanonicalHookEvent, d: Decision, _extra?: string): HookOutput {
   switch (d.kind) {
+    case "ask": // D-1465-CC-ASK-1: ask rules come from Claude Code settings only; this host runs the call
     case "allow":
       return EMPTY;
     case "hint":

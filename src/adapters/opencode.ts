@@ -75,6 +75,7 @@ export function decode(raw: unknown): CanonicalHookEvent {
 // Never throws (shared encode step 3).
 export function encode(ev: CanonicalHookEvent, d: Decision, _extra?: string): HookOutput {
   switch (d.kind) {
+    case "ask": // D-1465-CC-ASK-1: ask rules come from Claude Code settings only; this host runs the call
     case "allow":
       return { stdout: "", exitCode: 0 };
     case "hint":

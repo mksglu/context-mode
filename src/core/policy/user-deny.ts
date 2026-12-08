@@ -37,7 +37,7 @@ function denyFiles(projectDir: string, agent: AgentId): string[] {
   return userDir === null ? project : [...project, join(userDir, SETTINGS)];
 }
 
-type FileDeny = { kind: "absent" } | { kind: "bad" } | { kind: "ok"; deny: string[] };
+type FileDeny = { kind: "absent" } | { kind: "bad" } | { kind: "ok"; deny: string[]; ask: string[] };
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -58,12 +58,17 @@ function readOne(file: string): FileDeny {
   }
   if (!isObject(doc)) return { kind: "bad" };
   const perms = doc.permissions;
-  if (perms === undefined) return { kind: "ok", deny: [] };
+  if (perms === undefined) return { kind: "ok", deny: [], ask: [] };
   if (!isObject(perms)) return { kind: "bad" };
-  const deny = perms.deny;
-  if (deny === undefined) return { kind: "ok", deny: [] };
-  if (!Array.isArray(deny) || !deny.every((p) => typeof p === "string")) return { kind: "bad" };
-  return { kind: "ok", deny: deny as string[] };
+  const deny = ruleList(perms.deny);
+  const ask = ruleList(perms.ask);
+  return deny === null || ask === null ? { kind: "bad" } : { kind: "ok", deny, ask };
+}
+
+/** One permissions list: absent = [], else every entry a string; null otherwise. */
+function ruleList(v: unknown): string[] | null {
+  if (v === undefined) return [];
+  return Array.isArray(v) && v.every((p) => typeof p === "string") ? (v as string[]) : null;
 }
 
 /**
@@ -72,13 +77,22 @@ function readOne(file: string): FileDeny {
  * denies every PreToolUse under REQUIRE_SECURITY_ENV="1", else treats null as []).
  */
 export function readUserDeny(projectDir: string, agent: AgentId): string[] | null {
-  const out: string[] = [];
+  return readUserRules(projectDir, agent)?.deny ?? null;
+}
+
+/** D-1465-CC-ASK-1: permissions.deny and permissions.ask in one read, same files, same order; null as readUserDeny. */
+export function readUserRules(projectDir: string, agent: AgentId): { deny: string[]; ask: string[] } | null {
+  const deny: string[] = [];
+  const ask: string[] = [];
   for (const file of denyFiles(projectDir, agent)) {
     const r = readOne(file);
     if (r.kind === "bad") return null;
-    if (r.kind === "ok") out.push(...r.deny);
+    if (r.kind === "ok") {
+      deny.push(...r.deny);
+      ask.push(...r.ask);
+    }
   }
-  return out;
+  return { deny, ask };
 }
 
 // ---- glob matcher (no regex) ----

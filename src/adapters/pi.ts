@@ -86,7 +86,7 @@ function stdoutFor(ev: CanonicalHookEvent, d: Decision | undefined): HookOutput 
 // allow injects nothing: the native empty shape. Every other result carries the custom-role message fields.
 export function encode(ev: CanonicalHookEvent, d: Decision, _extra?: string): HookOutput | PiHookOutput {
   const out = stdoutFor(ev, d);
-  if (d?.kind === "allow") return out;
+  if (d?.kind === "allow" || d?.kind === "ask") return out; // D-1465-CC-ASK-1: ask rules come from Claude Code settings only
   return { stdout: out.stdout, exitCode: out.exitCode, role: PI_ROLE, content: out.stdout, timestamp: Date.now() };
 }
 
