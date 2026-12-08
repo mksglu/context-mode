@@ -27,6 +27,7 @@ import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { matchesAnyDenyPattern, readUserDeny } from "../src/core/policy/user-deny.ts";
 import { AGENT_IDS } from "../src/core/contracts/agents.ts";
+import { handleHook } from "../src/core/hooks/dispatch.ts";
 
 describe("ADR-0008 lexer", { concurrency: CONC }, () => {
   // Unit tests for src/core/policy/lexer.ts (impl/08 §1, DECISIONS-r9 P1, P3, E1).
@@ -1457,6 +1458,26 @@ describe("ADR-0008 user deny rules from settings", () => {
     const t0 = Date.now();
     assert.equal(matchesAnyDenyPattern(text, ["Bash(*a*a*a*a*a*a*a*a*b)"], BASH), null);
     assert.ok(Date.now() - t0 < 2000);
+  });
+
+  // #1465: permissions.ask rules reach ctx_execute and ctx_batch; Claude Code shows its ask prompt.
+  test("D-ASK-1 (#1465): an ask rule gives permissionDecision ask; deny wins over ask; no rule stays allow", async () => {
+    const MCP = "mcp__plugin_context-mode_context-mode__";
+    const run = async (name, permissions, tool, tool_input) => {
+      const { h, p } = fresh(name);
+      if (permissions) writeSettings(h, "settings.json", { permissions });
+      const env = { HOME: h, USERPROFILE: h, PATH: process.env.PATH, CLAUDE_PROJECT_DIR: p };
+      const out = await handleHook("claude-code", { hook_event_name: "PreToolUse", session_id: "s-1465", cwd: p, tool_name: MCP + tool, tool_input }, env);
+      return out.stdout === "" ? { decision: "allow" } : { decision: JSON.parse(out.stdout).hookSpecificOutput?.permissionDecision, reason: JSON.parse(out.stdout).hookSpecificOutput?.permissionDecisionReason };
+    };
+    const exec = ["ctx_execute", { language: "shell", code: "rm -rf /tmp/x" }];
+    const batch = ["ctx_batch", { commands: ["ls", "rm -rf /tmp/x"] }];
+    for (const [tool, input] of [exec, batch]) {
+      assert.equal((await run("ask-" + tool, { ask: ["Bash(rm:*)"] }, tool, input)).decision, "ask", tool + " ask rule");
+      assert.equal((await run("both-" + tool, { deny: ["Bash(rm:*)"], ask: ["Bash(rm:*)"] }, tool, input)).decision, "deny", tool + " deny wins");
+      assert.equal((await run("none-" + tool, null, tool, input)).decision, "allow", tool + " no rule");
+      assert.equal((await run("other-" + tool, { ask: ["Bash(curl:*)"] }, tool, input)).decision, "allow", tool + " ask rule not matching");
+    }
   });
 });
 
