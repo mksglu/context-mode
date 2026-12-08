@@ -1055,6 +1055,82 @@ exit 127`);
     });
   }
 
+  // #1467: "qwen extensions link <pkg> exited 1: " with no text after it. The install reason read stderr only, so a host
+  // that exits 1 with its text on stdout, or with no text, gave a reason with no cause. The reason carries the host's own
+  // stdout line (or says it printed nothing) and names the host binary and its version, as codexGetCheck does.
+  test("[#1467] setup: a qwen link that exits 1 with an empty stderr names the host's own line, its binary and its version", { skip: process.platform === "win32" && "fake agent binaries are sh scripts" }, async (t) => {
+    for (const [say, want] of [[`echo 'Extension "context-mode" is installed.'`, 'Extension "context-mode" is installed.'], [":", "no output"]]) {
+      const s = sandbox(t);
+      const dir = fakeBin(s.root, "qwen", `if [ "$1" = "--version" ]; then echo "0.29.6"; exit 0; fi
+case "$1 $2" in
+  "extensions list") echo "No extensions installed." ;;
+  "extensions link") read a; ${say}; exit 1 ;;
+esac
+exit 0`);
+      const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["qwen"], runId: "r" });
+      const a = res.agents[0];
+      assert.equal(a.status, "FAIL", JSON.stringify(a, null, 2));
+      assert.ok(a.reason.includes(want), a.reason);
+      assert.ok(a.reason.includes("0.29.6"), `the qwen version: ${a.reason}`);
+      assert.ok(a.reason.includes(path.join(dir, "qwen")), `the qwen binary: ${a.reason}`);
+      assert.equal(a.reason.trimEnd().endsWith(":"), false, a.reason);
+    }
+  });
+
+  // #1467: Qwen Code 0.21.15..0.29.6 keep a link whose source dir is gone (an npm global dir of an old Node version):
+  // <HOME>/.qwen/extensions/context-mode/.qwen-extension-install.json { source: <gone>, type: "link" }. Then `extensions
+  // list` says "No extensions installed.", `extensions link` exits 1 with 'Extension "context-mode" is installed.' and
+  // `extensions uninstall context-mode` exits 1 with "Extension not found.". Setup and doctor name the missing source and
+  // give the steps that clear it with qwen's own commands (a qwen-extension.json back at the source, then uninstall).
+  test("[#1467] setup and doctor: a qwen link to a source dir that is gone names that dir and the qwen steps that clear it", { skip: process.platform === "win32" && "fake agent binaries are sh scripts" }, async (t) => {
+    const s = sandbox(t);
+    const gone = path.join(s.root, "node-22", "lib", "node_modules", "context-mode");
+    put(path.join(s.home, ".qwen", "extensions", "context-mode", ".qwen-extension-install.json"), JSON.stringify({ source: gone, type: "link" }, null, 2));
+    fakeBin(s.root, "qwen", `if [ "$1" = "--version" ]; then echo "0.29.6"; exit 0; fi
+case "$1 $2" in
+  "extensions list") echo "No extensions installed." ;;
+  "extensions link") read a; echo 'Extension "context-mode" is installed.' >&2; exit 1 ;;
+  "extensions uninstall") echo "Extension not found." >&2; exit 1 ;;
+esac
+exit 0`);
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["qwen"], runId: "r" });
+    const a = res.agents[0];
+    assert.equal(a.status, "FAIL", JSON.stringify(a, null, 2));
+    assert.ok(a.reason.includes(gone), `the missing link source: ${a.reason}`);
+    assert.ok(a.fix?.includes("qwen extensions uninstall context-mode"), `qwen's own uninstall step: ${a.fix}`);
+    assert.ok(a.fix?.includes(path.join(gone, "qwen-extension.json")), `the manifest qwen needs back at the source: ${a.fix}`);
+    const doc = await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["qwen"] });
+    assert.ok(doc.agents[0].reason?.includes(gone), `doctor names the missing link source: ${JSON.stringify(doc.agents[0], null, 2)}`);
+  });
+
+  // #1467: OMP checks its own Bun runtime first: "error: Bun runtime must be >= 1.4.4 (found v1.3.12). Please upgrade:
+  // bun upgrade" on stderr, exit 1. That is a host requirement with the host's own fix, so setup and doctor report
+  // SKIPPED with "run bun upgrade" first (D-SETUP-HOST-BROKEN-1), write nothing, and the run does not fail on it. Both
+  // shapes: every omp command stops on the check, or only the install step does (the list passed, as in the report).
+  test("[#1467] setup and doctor: OMP on an old Bun is SKIPPED with run bun upgrade and the host's line, nothing written (D-SETUP-HOST-BROKEN-1)", { skip: process.platform === "win32" && "fake agent binaries are sh scripts" }, async (t) => {
+    const BUN = "error: Bun runtime must be >= 1.4.4 (found v1.3.12). Please upgrade: bun upgrade";
+    for (const list of [`echo "${BUN}" >&2; exit 1`, ":"]) {
+      const s = sandbox(t);
+      const log = path.join(s.root, "omp.log");
+      fakeBin(s.root, "omp", `echo "$@" >> "${log}"
+case "$1 $2" in
+  "plugin list") ${list} ;;
+  *) echo "${BUN}" >&2; exit 1 ;;
+esac
+exit 0`);
+      const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["omp"], runId: "r" });
+      const a = res.agents[0];
+      assert.equal(a.status, "SKIPPED", JSON.stringify(a, null, 2));
+      assert.equal(a.rolledBack, undefined);
+      assert.ok(a.reason.includes("run bun upgrade"), a.reason);
+      assert.ok(a.reason.includes("Bun runtime must be >= 1.4.4 (found v1.3.12)"), a.reason);
+      assert.equal(res.exitCode, 0);
+      assert.equal(existsSync(path.join(s.home, ".omp")), false, "nothing written for a host that cannot start");
+      const doc = await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["omp"] });
+      assert.equal(doc.agents[0].status, "SKIPPED", JSON.stringify(doc.agents[0], null, 2));
+    }
+  });
+
   // D-COPILOT-PRIVATE-DIR-1 (#1432): Copilot CLI refuses a storage dir that group or others can write ("The storage
   // directory is writable by group or other users ..."), and makes ~/.copilot itself with mode 700. The VS Code hook file
   // and the shared skills dir live under ~/.copilot (ADR-0020), so setup makes that dir the same private way, under any
