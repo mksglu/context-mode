@@ -4,7 +4,7 @@
 // so comments and untouched text survive byte for byte.
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { getStaticTOMLValue, parseTOML } from "toml-eslint-parser";
+import { getStaticTOMLValue, ParseError, parseTOML } from "toml-eslint-parser";
 import type { AST } from "toml-eslint-parser";
 import {
   AGENT_ARG, HOST_CONFIG_TEXT_PATH, HOST_NODE_COMMAND, JSON_INDENT_UNIT, JSONC_EXT,
@@ -236,12 +236,15 @@ export function tomlHeaderText(path: readonly string[]): string {
 
 // ------------------------------------------------------------------------------------------ parse API
 
-/** Parse a host config text; any syntax error is CONFIG_PARSE_FAILED (impl/07 §2 Errors). Empty text is {}. */
+/** Parse a host config text; any syntax error is CONFIG_PARSE_FAILED (impl/07 §2 Errors). Empty text is {}.
+ *  #1468: `vars.detail` holds the parser's line, column and reason for the setup line; the ERROR_TEXT line stays. */
 export function parseHostConfig(agent: AgentId, path: string, text: string, format: HostConfigFormat): unknown {
   try {
     return format === "toml" ? scanToml(text).value : scanJson(text, format).value;
-  } catch {
-    throw new CtxError("CONFIG_PARSE_FAILED", { agent, path, format });
+  } catch (e) {
+    const detail = e instanceof ParseError ? `line ${e.lineNumber}, column ${e.column + 1}: ${e.message}`
+      : e instanceof SyntaxError ? e.message : undefined;
+    throw new CtxError("CONFIG_PARSE_FAILED", detail === undefined ? { agent, path, format } : { agent, path, format, detail });
   }
 }
 

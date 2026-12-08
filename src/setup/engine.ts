@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { claudeDirOf, codexDirOf, codexPluginHomeOf, copilotDirOf, dataRootOf, geminiDirOf, kiroDirOf, opencodeDirOf } from "../core/project/config-dir.ts";
-import { AGENT_HOME_DIR, D2_NODE_DETAIL, D2_NODE_FIX, D2_SQLITE_DETAIL, D2_SQLITE_FIX, DB_FILE_NAME, MCP_ENV_FIELD, MCP_ENV_VARS_FIELD, MCP_TOOLS_FIELD, SETUP_MANIFEST_FILE, NATIVE_INSTALL, OPENCODE_CONFIG_FILES, OPENCODE_PLUGIN_KEY, OPENCODE_PLUGINS_KEY, OPENCODE_PLUGIN_PATH, PROJECTS_DIR_NAME, SERVER_KEY, TOOL_ORDER, UPGRADE_KEEP_ASIDE_REASONS, UPGRADE_REPORT_ONLY_REASONS } from "../core/contracts/constants.ts";
+import { AGENT_HOME_DIR, D2_NODE_DETAIL, D2_NODE_FIX, D2_SQLITE_DETAIL, D2_SQLITE_FIX, DB_FILE_NAME, MCP_ENV_FIELD, MCP_ENV_VARS_FIELD, MCP_TOOLS_FIELD, SETUP_MANIFEST_FILE, NATIVE_INSTALL, OPENCODE_CONFIG_FILES, OPENCODE_PLUGIN_KEY, OPENCODE_PLUGINS_KEY, OPENCODE_PLUGIN_PATH, PROJECTS_DIR_NAME, SERVER_KEY, HOST_SEP_TOKEN, TOOL_ORDER, UPGRADE_KEEP_ASIDE_REASONS, UPGRADE_REPORT_ONLY_REASONS } from "../core/contracts/constants.ts";
 import { CtxError, formatError } from "../core/contracts/errors.ts";
 import { nodeTooOld } from "../core/hooks/fallback.ts";
 import { ADAPTERS, getAdapter } from "../adapters/table.ts";
@@ -157,7 +157,11 @@ function p95(xs: number[]): number {
 }
 
 // The agent id is not repeated here: the CLI lines already start with it (`FAIL <id>: <reason>. Fix: ...`).
-function parseFail(_row: CheckRow, file: string): string { return `${file} does not parse; left as is. Fix the file, then re-run setup`; }
+// #1468: the parser's own line, column and reason go in the line, so the user finds the spot without a TOML/JSON tool.
+function parseFail(_row: CheckRow, file: string, cause?: unknown): string {
+  const detail = cause instanceof CtxError ? cause.vars.detail : cause instanceof SyntaxError ? cause.message : undefined;
+  return `${file} does not parse${detail === undefined ? "" : ` (${detail})`}; left as is. Fix the file, then re-run setup`;
+}
 
 // ---------- plan ----------
 
@@ -172,7 +176,7 @@ function planHookFile(row: CheckRow, hf: HookFile): FileEdit | undefined {
   const before = readOr(hf.file);
   if (before === undefined) return undefined;
   let doc: unknown;
-  try { doc = JSON.parse(before); } catch { throw new Error(parseFail(row, hf.file)); }
+  try { doc = JSON.parse(before); } catch (e) { throw new Error(parseFail(row, hf.file, e)); }
   if (!isObj(doc) || !isObj(doc.hooks)) return undefined;
   const changes: Change[] = [];
   const want = hookCommandString(row);
@@ -207,11 +211,14 @@ function planHookFile(row: CheckRow, hf: HookFile): FileEdit | undefined {
 // marker is `hook.mjs` (after a path separator or a quote) then `--agent <id>` and the end of the string. A node upgrade,
 // C:\\ vs c:\\, an 8.3 short name or an nvm-windows switch changes the paths before the marker; the marker stays.
 // String search only (rule: no regex as a mechanism). A leading `& ` (the PowerShell field) is before the marker.
+// #1468 (D-GEMINI-SEP-TOKEN-1): the npm-layout Gemini extension names `${extensionPath}${/}hook.mjs`; the host's
+// `${/}` separator token counts as a path separator too, as in doctor-config (HOOK_SCRIPT_SEPS).
 const MARK_LEFT = ["/", "\\", '"'];
 export function isOwnHookCommand(cmd: unknown, agent: string): boolean {
   if (typeof cmd !== "string") return false;
   const at = cmd.lastIndexOf(HOOK_BUNDLE);
-  if (at <= 0 || !MARK_LEFT.includes(cmd[at - 1])) return false;
+  if (at <= 0) return false;
+  if (!MARK_LEFT.includes(cmd[at - 1]) && !cmd.startsWith(HOST_SEP_TOKEN, at - HOST_SEP_TOKEN.length)) return false;
   let tail = cmd.slice(at + HOOK_BUNDLE.length);
   if (tail.startsWith('"')) tail = tail.slice(1);
   return tail.trim() === `${AGENT_FLAG} ${agent}`;
@@ -247,11 +254,11 @@ function planJsonKeys(row: CheckRow, edits: FileEdit[], file: string, format: Ho
   const text = prior ? prior.after : readOr(file);
   let doc: unknown = {};
   // D-WIN-JSONC-1: the host's own format (OpenCode reads opencode.json as JSONC), read by the one shared host-config parser.
-  if (text !== undefined && text.trim() !== "") { try { doc = parseHostConfig(row.id, file, text, format); } catch { throw new Error(parseFail(row, file)); } }
+  if (text !== undefined && text.trim() !== "") { try { doc = parseHostConfig(row.id, file, text, format); } catch (e) { throw new Error(parseFail(row, file, e)); } }
   if (!isObj(doc)) throw new Error(parseFail(row, file));
   let res;
   try { res = editHostConfigText(row.id, file, text ?? "", format, want(doc)); }
-  catch (e) { if (e instanceof CtxError) throw new Error(parseFail(row, file)); throw e; }
+  catch (e) { if (e instanceof CtxError) throw new Error(parseFail(row, file, e)); throw e; }
   if (!res.edits.length) return;
   const changes = res.edits.map((e) => ({ file, ...e }));
   if (prior) { prior.after = res.text; prior.changes.push(...changes); }
@@ -269,7 +276,7 @@ function planCodexTrust(row: CheckRow, edits: FileEdit[], hooksFile: string, fil
   const text = prior ? prior.after : readOr(file);
   let res;
   try { res = editHostConfigText(row.id, file, text ?? "", "toml", want); }
-  catch (e) { if (e instanceof CtxError) throw new Error(parseFail(row, file)); throw e; }
+  catch (e) { if (e instanceof CtxError) throw new Error(parseFail(row, file, e)); throw e; }
   if (!res.edits.length) return;
   const changes = res.edits.map((e) => ({ file, ...e }));
   if (prior) { prior.after = res.text; prior.changes.push(...changes); }
@@ -407,7 +414,7 @@ function planRow(row: CheckRow, listed: boolean, stale: boolean, env: SetupConte
     const before = readOr(c.file);
     let res;
     try { res = editHostConfigText(row.id, c.file, before ?? "", c.format, ownConfigEdits(row, c, before ?? "")); }
-    catch (e) { if (e instanceof CtxError) throw new Error(parseFail(row, c.file)); throw e; }
+    catch (e) { if (e instanceof CtxError) throw new Error(parseFail(row, c.file, e)); throw e; }
     if (res.edits.length) edits.push({ file: c.file, before, after: res.text, changes: res.edits.map((e) => ({ file: c.file, ...e })) });
   }
   for (const hf of row.hookFiles) { const e = planHookFile(row, hf); if (e) edits.push(e); }
@@ -1090,7 +1097,7 @@ function codexCacheEdits(row: CheckRow, found: string[]): FileEdit[] {
   const text = c ? readOr(c.file) : undefined;
   if (c && text !== undefined) {
     let cur: unknown;
-    try { cur = hostConfigValueAt(parseHostConfig(row.id, c.file, text, c.format), c.key); } catch { throw new Error(parseFail(row, c.file)); }
+    try { cur = hostConfigValueAt(parseHostConfig(row.id, c.file, text, c.format), c.key); } catch (e) { throw new Error(parseFail(row, c.file, e)); }
     if (cur !== undefined) {
       const res = editHostConfigText(row.id, c.file, text, c.format, [[c.key, undefined]]);
       const run = isObj(cur) ? [cur.command, ...(Array.isArray(cur.args) ? cur.args : [])].filter((x) => typeof x === "string").join(" ") : "";
@@ -1160,7 +1167,7 @@ function trustPluginHooks(row: CheckRow, ctx: SetupContext, apply: { run: Run; d
   const text = readOr(file);
   let edit;
   try { edit = editHostConfigText(row.id, file, text ?? "", "toml", pluginTrustEntries(hooks, text ? parseHostConfig(row.id, file, text, "toml") : undefined)); }
-  catch (e) { if (e instanceof CtxError) throw new Error(parseFail(row, file)); throw e; }
+  catch (e) { if (e instanceof CtxError) throw new Error(parseFail(row, file, e)); throw e; }
   if (!edit.edits.length) return [];
   if (!apply.dryRun) {
     assertWritable(row, file);
@@ -1226,14 +1233,14 @@ async function enableCopilotHooks(row: CheckRow, ctx: SetupContext, run: Run): P
   if (!keys.length) return [];
   const text = readOr(settings);
   let doc: unknown = {};
-  if (text !== undefined && text.trim() !== "") { try { doc = parseHostConfig(row.id, settings, text, "jsonc"); } catch { throw new Error(parseFail(row, settings)); } }
+  if (text !== undefined && text.trim() !== "") { try { doc = parseHostConfig(row.id, settings, text, "jsonc"); } catch (e) { throw new Error(parseFail(row, settings, e)); } }
   if (!isObjSetup(doc)) throw new Error(parseFail(row, settings));
   const cur = Array.isArray(doc.disabledHooks) ? doc.disabledHooks : [];
   const next = cur.filter((k) => !keys.includes(k as string));
   if (next.length === cur.length) return [];
   let edit;
   try { edit = editHostConfigText(row.id, settings, text ?? "", "jsonc", [[["disabledHooks"], next]]); }
-  catch (e) { if (e instanceof CtxError) throw new Error(parseFail(row, settings)); throw e; }
+  catch (e) { if (e instanceof CtxError) throw new Error(parseFail(row, settings, e)); throw e; }
   assertWritable(row, settings);
   makeCopilotDirs([settings], ctx);
   const raw = readRaw(settings);
