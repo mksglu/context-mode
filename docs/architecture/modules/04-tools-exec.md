@@ -12,7 +12,8 @@ All from 00 §3.3, verbatim, no new text:
 |---|---|
 | `UNKNOWN_FIELD` | `Unknown field "<f>". Fix: use "queries".` |
 | `TIMEOUT` | `Timed out after <ms> ms. Fix: pass background: true.` |
-| `NO_RUNTIME` | `No <lang> runtime on PATH. Fix: install it or pick another language.` |
+| `NO_RUNTIME` | `No <lang> runtime on PATH. Fix: install it or pick another language.` (a supported id only) |
+| `INVALID_ARGS` | `Invalid argument language "<value>". Fix: pass shell, powershell, javascript, typescript, python, or the name of a program on PATH.` (any other value with no program of that name on PATH, D-1472-LANG-1) |
 | `FETCH_FAILED` | `Fetch failed: <code>. Fix: check the URL or proxy.` |
 | `OUTSIDE_ROOT` | `Path <p> is outside the project and the folders added to this session. Fix: use a path inside <root>, or add its folder to the session (Claude Code /add-dir, Codex --add-dir).` (D-1398-HOST-ROOTS-1) |
 
@@ -54,7 +55,7 @@ This text is frozen (ADR-0005, PR1–PR12 lint); do not fix the "default 120000"
 1. Parse `input` with `ExecuteInput.safeParse`. On failure: `isError: true`, `text = errorText("UNKNOWN_FIELD", { f: firstUnknownKey })` if the Zod issue is `unrecognized_keys`; any other parse failure returns the first Zod issue message as-is (no mapped key — this path is schema-shape, not a named error case).
 2. Resolve the working directory: `ctx.project.worktree`.
 3. If `input.file` is set: call `isInside(ctx.project.containmentRoot, resolve(ctx.project.worktree, input.file))`. False → return `isError: true`, `text = errorText("OUTSIDE_ROOT", { p: input.file, root: ctx.project.containmentRoot })`.
-4. Resolve the runtime binary: `findRuntime(input.language)`. `null` → return `isError: true`, `text = errorText("NO_RUNTIME", { lang: input.language })`.
+4. Resolve the runtime binary: `findRuntime(input.language)`. `null` → return `isError: true`, `text = noRuntimeError(input.language).toLine()`: a supported id gives `NO_RUNTIME` (Windows shell: `NO_GIT_BASH`); any other value gives `INVALID_ARGS` with the value JSON-quoted and the five ids (D-1472-LANG-1).
 5. Build argv for the resolved runtime (00 §4 `runProcess`), per language:
    - `shell`: on POSIX, `[sh, "-c", input.code]`; on Windows, `[sh.exe equivalent found by findRuntime, "-c", input.code]` — no `cmd.exe`/git-Bash choice (TECH-SPEC §8).
    - `powershell`: `[pwsh_or_powershell_path, "-NoProfile", "-NonInteractive", "-Command", preludeAndCode]`, where `preludeAndCode` prepends a UTF-8 BOM and a console-encoding prelude line (`[Console]::OutputEncoding = [System.Text.Encoding]::UTF8`) ahead of `input.code` (TECH-SPEC §8, S-TIMEOUT process-tree note).

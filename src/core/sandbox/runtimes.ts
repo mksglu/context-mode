@@ -2,7 +2,7 @@
 // No cache (PATH may change between calls), no install-path probing, no where/which spawn.
 import { accessSync, constants as fsConstants, statSync } from "node:fs";
 import path from "node:path";
-import { GIT_BASH_RELATIVE, GIT_BIN, PATHEXT_DEFAULT, WIN_SHELL_LANGS } from "../contracts/constants.ts";
+import { EXEC_LANGUAGES, GIT_BASH_RELATIVE, GIT_BIN, PATHEXT_DEFAULT, WIN_SHELL_LANGS } from "../contracts/constants.ts";
 import { CtxError } from "../contracts/errors.ts";
 import { envValue, pathEntries } from "./path-entries.ts";
 
@@ -132,7 +132,15 @@ function findGitBash(env: NodeJS.ProcessEnv): string | null {
   return null;
 }
 
-/** The error a null from findRuntime(lang) becomes: Windows shell languages name the Git for Windows fix. */
+const SUPPORTED_LANGUAGES: readonly string[] = EXEC_LANGUAGES;
+
+/**
+ * The error a null from findRuntime(lang) becomes: Windows shell languages name the Git for Windows fix, and a
+ * supported id names its missing runtime. D-1472-LANG-1: any other value (A9 takes it as a program name) names
+ * itself JSON-quoted, so a newline or a backslash keeps the line whole, and lists the supported ids.
+ */
 export function noRuntimeError(lang: string): CtxError {
-  return isWin() && WIN_SHELL_LANGS.includes(lang) ? new CtxError("NO_GIT_BASH") : new CtxError("NO_RUNTIME", { lang });
+  if (isWin() && WIN_SHELL_LANGS.includes(lang)) return new CtxError("NO_GIT_BASH");
+  if (SUPPORTED_LANGUAGES.includes(lang)) return new CtxError("NO_RUNTIME", { lang });
+  return new CtxError("INVALID_ARGS", { field: "language " + JSON.stringify(lang), action: "pass " + EXEC_LANGUAGES.join(", ") + ", or the name of a program on PATH" });
 }
