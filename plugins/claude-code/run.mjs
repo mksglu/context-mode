@@ -226,6 +226,7 @@ var DENY_INTENT_DEFAULT = "state what you need";
 var DENY_EXEC_TOOL = "ctx_execute";
 var DENY_WEBFETCH_TOOLS = Object.freeze(["ctx_index", "ctx_search"]);
 var USER_DENY_REASON_PREFIX = "Blocked by security policy: matches deny pattern ";
+var USER_ASK_REASON_PREFIX = "context-mode: this call matches your ask rule ";
 var POLICY_UNREADABLE_LINE = "context-mode: your deny rules could not be read. Fix: run ctx_doctor.";
 var PARSE_ERROR_DENY_LINE = "context-mode: could not parse this command; it may be blocked by your own rules. Run it through ctx_execute instead.";
 var HOOK_FAIL_TOOL_KEYS = Object.freeze(["tool_name", "toolName", "tool"]);
@@ -828,6 +829,8 @@ function encodeClaudeShape(ev, d, hasReplace2) {
       return out({ additionalContext: d.text });
     case "deny":
       return out({ permissionDecision: "deny", permissionDecisionReason: d.rewritten === void 0 ? d.reason : d.rewritten + "\n" + d.reason });
+    case "ask":
+      return out({ permissionDecision: "ask", permissionDecisionReason: d.reason });
     case "replace":
       return hasReplace2 && ev.event === "PostToolUse" ? out({ updatedToolOutput: replaceShape(ev, d.output) }) : { stdout: "", exitCode: 0 };
   }
@@ -1016,6 +1019,8 @@ function decode3(raw) {
 }
 function encode3(ev, d, _extra) {
   switch (d.kind) {
+    case "ask":
+    // D-1465-CC-ASK-1: ask rules come from Claude Code settings only; this host runs the call
     case "allow":
       return EMPTY2;
     case "hint":
@@ -1148,6 +1153,8 @@ function decode5(raw) {
 var EMPTY3 = { stdout: "", exitCode: 0 };
 function encode5(ev, d, _extra) {
   switch (d.kind) {
+    case "ask":
+    // D-1465-CC-ASK-1: ask rules come from Claude Code settings only; this host runs the call
     case "allow":
       return EMPTY3;
     case "hint":
@@ -1346,6 +1353,8 @@ function decode7(raw) {
 function encode7(ev, d, _extra) {
   if (ev.event === "UserPromptSubmit") return { stdout: d.kind === "hint" ? d.text : "", exitCode: 0 };
   switch (d.kind) {
+    case "ask":
+    // D-1465-CC-ASK-1: ask rules come from Claude Code settings only; this host runs the call
     case "allow":
       return { stdout: "", exitCode: 0 };
     case "hint":
@@ -1437,7 +1446,7 @@ function stdoutFor(ev, d) {
 }
 function encode9(ev, d, _extra) {
   const out = stdoutFor(ev, d);
-  if (d?.kind === "allow") return out;
+  if (d?.kind === "allow" || d?.kind === "ask") return out;
   return { stdout: out.stdout, exitCode: out.exitCode, role: PI_ROLE, content: out.stdout, timestamp: Date.now() };
 }
 function checkPermission(out) {
@@ -1497,6 +1506,8 @@ function decode10(raw) {
 }
 function encode10(ev, d, _extra) {
   switch (d.kind) {
+    case "ask":
+    // D-1465-CC-ASK-1: ask rules come from Claude Code settings only; this host runs the call
     case "allow":
       return { stdout: "", exitCode: 0 };
     case "hint":
@@ -5737,7 +5748,7 @@ var deny = (reason) => ({ kind: "deny", reason });
 var str = (v) => typeof v === "string" ? v : void 0;
 var present = (v) => v !== void 0 && v !== null;
 var has = (list2, v) => list2.includes(v);
-function decide(ev, row, userDeny, root = ev.cwd) {
+function decide(ev, row, userDeny, root = ev.cwd, userAsk = []) {
   const tool = ev.tool;
   if (tool === void 0) return ALLOW;
   const canonical = tool.canonicalName;
@@ -5750,6 +5761,10 @@ function decide(ev, row, userDeny, root = ev.cwd) {
   } else rules = userDeny;
   const hit = userDenyHit(canonical, input, ev.cwd, rules);
   if (hit !== null) return deny(USER_DENY_REASON_PREFIX + hit);
+  if (canonical === CTX_EXECUTE || canonical === CTX_BATCH) {
+    const askHit = userDenyHit(canonical, input, ev.cwd, userAsk);
+    if (askHit !== null) return { kind: "ask", reason: USER_ASK_REASON_PREFIX + askHit };
+  }
   if (canonical === WEBFETCH) return webFetch(input, row);
   if (canonical === BASH) return bash(ev, row, input, rules, root);
   if (canonical === READ) return read(ev, row, input, root);

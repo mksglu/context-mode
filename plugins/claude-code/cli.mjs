@@ -848,6 +848,8 @@ function encodeClaudeShape(ev, d, hasReplace2) {
       return out2({ additionalContext: d.text });
     case "deny":
       return out2({ permissionDecision: "deny", permissionDecisionReason: d.rewritten === void 0 ? d.reason : d.rewritten + "\n" + d.reason });
+    case "ask":
+      return out2({ permissionDecision: "ask", permissionDecisionReason: d.reason });
     case "replace":
       return hasReplace2 && ev.event === "PostToolUse" ? out2({ updatedToolOutput: replaceShape(ev, d.output) }) : { stdout: "", exitCode: 0 };
   }
@@ -1036,6 +1038,8 @@ function decode3(raw) {
 }
 function encode3(ev, d, _extra) {
   switch (d.kind) {
+    case "ask":
+    // D-1465-CC-ASK-1: ask rules come from Claude Code settings only; this host runs the call
     case "allow":
       return EMPTY2;
     case "hint":
@@ -1168,6 +1172,8 @@ function decode5(raw) {
 var EMPTY3 = { stdout: "", exitCode: 0 };
 function encode5(ev, d, _extra) {
   switch (d.kind) {
+    case "ask":
+    // D-1465-CC-ASK-1: ask rules come from Claude Code settings only; this host runs the call
     case "allow":
       return EMPTY3;
     case "hint":
@@ -1366,6 +1372,8 @@ function decode7(raw) {
 function encode7(ev, d, _extra) {
   if (ev.event === "UserPromptSubmit") return { stdout: d.kind === "hint" ? d.text : "", exitCode: 0 };
   switch (d.kind) {
+    case "ask":
+    // D-1465-CC-ASK-1: ask rules come from Claude Code settings only; this host runs the call
     case "allow":
       return { stdout: "", exitCode: 0 };
     case "hint":
@@ -1457,7 +1465,7 @@ function stdoutFor(ev, d) {
 }
 function encode9(ev, d, _extra) {
   const out2 = stdoutFor(ev, d);
-  if (d?.kind === "allow") return out2;
+  if (d?.kind === "allow" || d?.kind === "ask") return out2;
   return { stdout: out2.stdout, exitCode: out2.exitCode, role: PI_ROLE, content: out2.stdout, timestamp: Date.now() };
 }
 function checkPermission(out2) {
@@ -1517,6 +1525,8 @@ function decode10(raw) {
 }
 function encode10(ev, d, _extra) {
   switch (d.kind) {
+    case "ask":
+    // D-1465-CC-ASK-1: ask rules come from Claude Code settings only; this host runs the call
     case "allow":
       return { stdout: "", exitCode: 0 };
     case "hint":

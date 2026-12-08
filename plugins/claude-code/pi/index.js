@@ -11440,6 +11440,7 @@ var DENY_INTENT_DEFAULT = "state what you need";
 var DENY_EXEC_TOOL = "ctx_execute";
 var DENY_WEBFETCH_TOOLS = Object.freeze(["ctx_index", "ctx_search"]);
 var USER_DENY_REASON_PREFIX = "Blocked by security policy: matches deny pattern ";
+var USER_ASK_REASON_PREFIX = "context-mode: this call matches your ask rule ";
 var POLICY_UNREADABLE_LINE = "context-mode: your deny rules could not be read. Fix: run ctx_doctor.";
 var PARSE_ERROR_DENY_LINE = "context-mode: could not parse this command; it may be blocked by your own rules. Run it through ctx_execute instead.";
 var HOOK_ERROR_LOG_FILE = "hook-errors.log";
@@ -11638,7 +11639,7 @@ var DECISION_ANSWERS_KEY = "answers";
 var DECISION_OPTION_KEY = "option";
 var DECISION_LABEL_JOIN = " | ";
 var RELEASE_REPO_URL = "https://github.com/mksglu/context-mode.git";
-var BUNDLE_SHA = true ? "343deb1e4502ce2b72f01d9cfd94f8b941afddf2" : void 0;
+var BUNDLE_SHA = true ? "35a67328121f6c6ddb7dcbb6b000fbef1fb68a84" : void 0;
 var DOCTOR_CHECK_ORDER = Object.freeze(["D1", "D2", "D3", "D4", "D5", "D5b", "D6", "D7", "D8", "D9", "D10", "D11"]);
 var DOCTOR_LABEL = Object.freeze({
   D1: "version",
@@ -12370,7 +12371,7 @@ function stdoutFor(ev, d) {
 }
 function encode(ev, d, _extra) {
   const out = stdoutFor(ev, d);
-  if (d?.kind === "allow") return out;
+  if (d?.kind === "allow" || d?.kind === "ask") return out;
   return { stdout: out.stdout, exitCode: out.exitCode, role: PI_ROLE, content: out.stdout, timestamp: Date.now() };
 }
 function checkPermission(out) {
@@ -12621,6 +12622,8 @@ function encodeClaudeShape(ev, d, hasReplace2) {
       return out({ additionalContext: d.text });
     case "deny":
       return out({ permissionDecision: "deny", permissionDecisionReason: d.rewritten === void 0 ? d.reason : d.rewritten + "\n" + d.reason });
+    case "ask":
+      return out({ permissionDecision: "ask", permissionDecisionReason: d.reason });
     case "replace":
       return hasReplace2 && ev.event === "PostToolUse" ? out({ updatedToolOutput: replaceShape(ev, d.output) }) : { stdout: "", exitCode: 0 };
   }
@@ -12809,6 +12812,8 @@ function decode4(raw) {
 }
 function encode4(ev, d, _extra) {
   switch (d.kind) {
+    case "ask":
+    // D-1465-CC-ASK-1: ask rules come from Claude Code settings only; this host runs the call
     case "allow":
       return EMPTY2;
     case "hint":
@@ -12941,6 +12946,8 @@ function decode6(raw) {
 var EMPTY3 = { stdout: "", exitCode: 0 };
 function encode6(ev, d, _extra) {
   switch (d.kind) {
+    case "ask":
+    // D-1465-CC-ASK-1: ask rules come from Claude Code settings only; this host runs the call
     case "allow":
       return EMPTY3;
     case "hint":
@@ -13139,6 +13146,8 @@ function decode8(raw) {
 function encode8(ev, d, _extra) {
   if (ev.event === "UserPromptSubmit") return { stdout: d.kind === "hint" ? d.text : "", exitCode: 0 };
   switch (d.kind) {
+    case "ask":
+    // D-1465-CC-ASK-1: ask rules come from Claude Code settings only; this host runs the call
     case "allow":
       return { stdout: "", exitCode: 0 };
     case "hint":
@@ -13228,6 +13237,8 @@ function decode10(raw) {
 }
 function encode10(ev, d, _extra) {
   switch (d.kind) {
+    case "ask":
+    // D-1465-CC-ASK-1: ask rules come from Claude Code settings only; this host runs the call
     case "allow":
       return { stdout: "", exitCode: 0 };
     case "hint":
@@ -15332,21 +15343,28 @@ function readOne(file2) {
   }
   if (!isObject2(doc)) return { kind: "bad" };
   const perms = doc.permissions;
-  if (perms === void 0) return { kind: "ok", deny: [] };
+  if (perms === void 0) return { kind: "ok", deny: [], ask: [] };
   if (!isObject2(perms)) return { kind: "bad" };
-  const deny2 = perms.deny;
-  if (deny2 === void 0) return { kind: "ok", deny: [] };
-  if (!Array.isArray(deny2) || !deny2.every((p) => typeof p === "string")) return { kind: "bad" };
-  return { kind: "ok", deny: deny2 };
+  const deny2 = ruleList(perms.deny);
+  const ask = ruleList(perms.ask);
+  return deny2 === null || ask === null ? { kind: "bad" } : { kind: "ok", deny: deny2, ask };
 }
-function readUserDeny(projectDir, agent) {
-  const out = [];
+function ruleList(v) {
+  if (v === void 0) return [];
+  return Array.isArray(v) && v.every((p) => typeof p === "string") ? v : null;
+}
+function readUserRules(projectDir, agent) {
+  const deny2 = [];
+  const ask = [];
   for (const file2 of denyFiles(projectDir, agent)) {
     const r = readOne(file2);
     if (r.kind === "bad") return null;
-    if (r.kind === "ok") out.push(...r.deny);
+    if (r.kind === "ok") {
+      deny2.push(...r.deny);
+      ask.push(...r.ask);
+    }
   }
-  return out;
+  return { deny: deny2, ask };
 }
 function tokenize(glob, path8) {
   const toks = [];
@@ -15681,7 +15699,7 @@ var deny = (reason) => ({ kind: "deny", reason });
 var str = (v) => typeof v === "string" ? v : void 0;
 var present = (v) => v !== void 0 && v !== null;
 var has = (list4, v) => list4.includes(v);
-function decide(ev, row5, userDeny, root = ev.cwd) {
+function decide(ev, row5, userDeny, root = ev.cwd, userAsk = []) {
   const tool = ev.tool;
   if (tool === void 0) return ALLOW;
   const canonical = tool.canonicalName;
@@ -15694,6 +15712,10 @@ function decide(ev, row5, userDeny, root = ev.cwd) {
   } else rules = userDeny;
   const hit = userDenyHit(canonical, input, ev.cwd, rules);
   if (hit !== null) return deny(USER_DENY_REASON_PREFIX + hit);
+  if (canonical === CTX_EXECUTE || canonical === CTX_BATCH) {
+    const askHit = userDenyHit(canonical, input, ev.cwd, userAsk);
+    if (askHit !== null) return { kind: "ask", reason: USER_ASK_REASON_PREFIX + askHit };
+  }
   if (canonical === WEBFETCH) return webFetch(input, row5);
   if (canonical === BASH) return bash(ev, row5, input, rules, root);
   if (canonical === READ) return read(ev, row5, input, root);
@@ -21009,8 +21031,9 @@ function toolSetSources(ev, project, env) {
   return src;
 }
 async function preToolUse(ev, row5, project, env) {
-  const userDeny = readUserDeny(project.worktree, ev.agent);
-  const decision0 = decide(ev, row5, userDeny, project);
+  const rules = readUserRules(project.worktree, ev.agent);
+  const userDeny = rules === null ? null : rules.deny;
+  const decision0 = decide(ev, row5, userDeny, project, rules === null ? [] : rules.ask);
   let decision = decision0;
   if (decision0.kind === "deny" && isSubagentCall(ev) && !isUserPolicyDeny(decision0.reason, row5)) {
     const set3 = toolSetForAgentType(ev, toolSetSources(ev, project, env));
