@@ -20,7 +20,7 @@ import { parseShell } from "./parse.ts";
 import { psDumpFiles } from "./powershell.ts";
 import { isSubagentCall } from "./subagent.ts";
 import { unwrap } from "./unwrap.ts";
-import { denyPatternFromAny, matchesAnyDenyPattern } from "./user-deny.ts";
+import { codeTextHit, denyPatternFromAny, matchesAnyDenyPattern } from "./user-deny.ts";
 import { READ_DENY_MESSAGE, READ_DENY_RANGE_MESSAGE } from "./read-deny.ts";
 import { isOwnFile } from "./own-file.ts";
 import { isInsideAny } from "../project/contain.ts";
@@ -43,6 +43,15 @@ const SED_PRINT = "p";
 const SED_SCRIPT_FLAGS: readonly string[] = ["-e", "--expression"];
 const EXE_SUFFIX = ".exe";
 const COMMAND_STARTS = ";&|(`\n\r"; // a command can start after these (parse-error "could match", D-M3-E4-8)
+// D-1470-CODE-TEXT-1: interpreters whose flag takes inline code as the next word (`python3 -c CODE`, `node -e CODE`).
+// Names, not tunable values. A name that starts with "python" (python3.12) uses the python flags.
+const PYTHON = "python";
+const NODE_EVAL: readonly string[] = ["-e", "--eval", "-p", "--print"];
+const PS_COMMAND: readonly string[] = ["-c", "-C", "-command", "-Command"];
+const INLINE_CODE_FLAGS: ReadonlyMap<string, readonly string[]> = new Map([
+  [PYTHON, ["-c"]], ["py", ["-c"]], ["node", NODE_EVAL], ["bun", NODE_EVAL],
+  ["ruby", ["-e"]], ["perl", ["-e", "-E"]], ["php", ["-r"]], ["pwsh", PS_COMMAND], ["powershell", PS_COMMAND],
+]);
 
 const ALLOW: Decision = Object.freeze({ kind: "allow" }) as Decision;
 const deny = (reason: string): Decision => ({ kind: "deny", reason });
@@ -136,8 +145,9 @@ function userDenyHit(canonical: string, input: Record<string, unknown>, cwd: str
     if (byFile !== null) return byFile;
     const code = str(input.code);
     if (code === undefined) return null;
-    // D-1433-DENY-CODE-1: a non-shell language gets the Bash rules on its whole code text (the call text, not an OS sandbox).
-    return isShellLanguage(input.language) ? shellHit(code, rules) : matchesAnyDenyPattern(code, rules);
+    // D-1433-DENY-CODE-1, D-1470-CODE-TEXT-1: a non-shell language gets the Bash rules on its code text, a command at
+    // any word start (the call text, not an OS sandbox).
+    return isShellLanguage(input.language) ? shellHit(code, rules) : codeTextHit(code, rules);
   }
   if (canonical === CTX_BATCH && Array.isArray(input.commands)) {
     for (const c of input.commands) {
@@ -168,7 +178,22 @@ function shellHit(cmd: string, rules: string[]): string | null {
   const parsed = parseShell(cmd);
   if (!parsed.ok) return couldMatchRule(cmd, rules);
   for (const c of unwrap(parsed.commands)) {
-    const h = segmentHit(c, rules);
+    const h = segmentHit(c, rules) ?? inlineCodeHit(c, rules);
+    if (h !== null) return h;
+  }
+  return null;
+}
+
+/** D-1470-CODE-TEXT-1: inline interpreter code in a ctx_execute shell or ctx_batch command gets the code-text match. */
+function inlineCodeHit(c: SimpleCommand, rules: string[]): string | null {
+  if (rules.length === 0) return null;
+  let name = c.argv0.toLowerCase();
+  if (name.endsWith(EXE_SUFFIX)) name = name.slice(0, name.length - EXE_SUFFIX.length);
+  const flags = INLINE_CODE_FLAGS.get(name.startsWith(PYTHON) ? PYTHON : name);
+  if (flags === undefined) return null;
+  for (let i = 0; i + 1 < c.args.length; i++) {
+    if (!flags.includes(c.args[i])) continue;
+    const h = codeTextHit(c.args[i + 1], rules);
     if (h !== null) return h;
   }
   return null;

@@ -1606,7 +1606,10 @@ describe("ADR-0001 PreToolUse routing (ported from v1)", () => {
     assert.equal(bash("sudo rm -rf /tmp/x", rules).reason, USER_DENY_REASON_PREFIX + "Bash(sudo:*)");
     assert.equal(bash("git status", rules).kind, "allow");
     assert.equal(decide(ev("ctx_execute", { language: "shell", code: "sudo ls" }), CODEX, rules).kind, "deny");
-    assert.equal(decide(ev("ctx_execute", { language: "python", code: "print('sudo')" }), CODEX, rules).kind, "allow");
+    // #1470 (D-1470-CODE-TEXT-1): code text is matched at every word start, so the word in a string is matched too;
+    // a rule word inside a longer word is not.
+    assert.equal(decide(ev("ctx_execute", { language: "python", code: "print('sudo')" }), CODEX, rules).kind, "deny");
+    assert.equal(decide(ev("ctx_execute", { language: "python", code: "print('pseudo sudoers')" }), CODEX, rules).kind, "allow");
   });
 
   // #1433, ADR-0008 Q5 + impl/08 6.1 step 3: user deny checks the ctx_execute code for every language, not shell only.

@@ -27,12 +27,12 @@ export interface DenySubject { tool: string; projectDir?: string; }
 const BASH_SUBJECT: DenySubject = Object.freeze({ tool: BASH_TOOL });
 
 /** Deny-config files for an agent, project first, then user. Only claude-code documents one (D-M3-E2-1). */
-function denyFiles(projectDir: string, agent: AgentId): string[] {
+function denyFiles(projectDir: string, agent: AgentId, env: NodeJS.ProcessEnv): string[] {
   if (agent !== "claude-code") return [];
   // D-M3-F-8: the homeDirOf rule (D-M1-T3-1, D-WIN-HOME-2: USERPROFILE first on win32, HOME first on POSIX).
-  const home = homeDirOf(process.env);
-  const cfg = process.env[CLAUDE_CONFIG_DIR_ENV];
-  const userDir = cfg !== undefined && cfg !== "" ? cfg : home === null ? null : claudeDirOf(process.env, home);
+  const home = homeDirOf(env);
+  const cfg = env[CLAUDE_CONFIG_DIR_ENV];
+  const userDir = cfg !== undefined && cfg !== "" ? cfg : home === null ? null : claudeDirOf(env, home);
   const project = [join(projectDir, CLAUDE_DIR, LOCAL_SETTINGS), join(projectDir, CLAUDE_DIR, SETTINGS)];
   return userDir === null ? project : [...project, join(userDir, SETTINGS)];
 }
@@ -73,26 +73,46 @@ function ruleList(v: unknown): string[] | null {
 
 /**
  * impl/08 §4.1. Raw deny patterns, project files first, then the user file, unchanged.
- * [] when no deny-config file exists; null when a present file cannot be read or parsed (E2: decide.ts
- * denies every PreToolUse under REQUIRE_SECURITY_ENV="1", else treats null as []).
+ * [] when no deny-config file exists; null when files are present and none can be read or parsed (E2: decide.ts
+ * denies every PreToolUse under REQUIRE_SECURITY_ENV="1", else treats null as []). A file that does not parse while
+ * another one does is skipped (D-1470-SETTINGS-SKIP-1).
  */
-export function readUserDeny(projectDir: string, agent: AgentId): string[] | null {
-  return readUserRules(projectDir, agent)?.deny ?? null;
+export function readUserDeny(projectDir: string, agent: AgentId, env: NodeJS.ProcessEnv = process.env): string[] | null {
+  return readUserRules(projectDir, agent, env)?.deny ?? null;
 }
 
 /** D-1465-CC-ASK-1: permissions.deny and permissions.ask in one read, same files, same order; null as readUserDeny. */
-export function readUserRules(projectDir: string, agent: AgentId): { deny: string[]; ask: string[] } | null {
+export function readUserRules(projectDir: string, agent: AgentId, env: NodeJS.ProcessEnv = process.env): { deny: string[]; ask: string[] } | null {
+  const all = readAll(projectDir, agent, env);
+  return all.bad.length > 0 && !all.read ? null : { deny: all.deny, ask: all.ask };
+}
+
+/**
+ * D-1470-SETTINGS-SKIP-1: each settings file on its own, as Claude Code reads them. A present file that does not parse
+ * (or has the wrong shape) is skipped and named in `bad`; the rules of the files that parse still apply. `read`: at
+ * least one present file parsed.
+ */
+function readAll(projectDir: string, agent: AgentId, env: NodeJS.ProcessEnv): { deny: string[]; ask: string[]; bad: string[]; read: boolean } {
   const deny: string[] = [];
   const ask: string[] = [];
-  for (const file of denyFiles(projectDir, agent)) {
+  const bad: string[] = [];
+  let read = false;
+  for (const file of denyFiles(projectDir, agent, env)) {
     const r = readOne(file);
-    if (r.kind === "bad") return null;
+    if (r.kind === "bad") bad.push(file);
     if (r.kind === "ok") {
+      read = true;
       deny.push(...r.deny);
       ask.push(...r.ask);
     }
   }
-  return { deny, ask };
+  return { deny, ask, bad, read };
+}
+
+/** D-1470-SETTINGS-SKIP-1, for ctx_doctor D10: the present settings files whose rules are skipped, and whether another file parsed. */
+export function skippedRuleFiles(projectDir: string, agent: AgentId, env: NodeJS.ProcessEnv): { bad: string[]; othersApply: boolean } {
+  const all = readAll(projectDir, agent, env);
+  return { bad: all.bad, othersApply: all.read };
 }
 
 // ---- glob matcher (no regex) ----
@@ -219,6 +239,57 @@ export function denyPatternFromAny(text: string, patterns: string[], from: Uint8
     if (p === null || p.tool !== BASH_TOOL) continue;
     const starts = commandStarts(p.glob, text);
     for (let j = 0; j <= text.length; j++) if (from[j] === 1 && starts[j] === 1) return pattern;
+  }
+  return null;
+}
+
+// ---- code text (#1470, D-1470-CODE-TEXT-1) ----
+
+const CODE_WORD_PUNCT = "_-.$"; // part of a word in code text: `os.rmdir`, `--rm`, `git-rm`, `$rm` are no command start or end
+const ASCII_LAST = "\u007f";
+const SPACE_OR_TAB = " \t";
+
+/** ASCII letter or digit, a CODE_WORD_PUNCT char, or any non-ASCII char. */
+function isCodeWord(ch: string): boolean {
+  return (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || (ch >= "0" && ch <= "9") || ch > ASCII_LAST || CODE_WORD_PUNCT.includes(ch);
+}
+
+/**
+ * Allowed ends in code text. `cmd:*`: the text end or any char that is not a word char (whitespace, a quote, a
+ * bracket, `;`), so `os.system('rm')` ends at the quote. Any other glob: the text end or a char that is neither a word
+ * char nor a space or tab (a quote, a bracket, a line end), so an exact rule does not match a longer command.
+ */
+function codeEnds(text: string, prefix: boolean): Uint8Array {
+  const n = text.length;
+  const ends = new Uint8Array(n + 1);
+  ends[n] = 1;
+  for (let k = 0; k < n; k++) {
+    const ch = text[k];
+    if (!isCodeWord(ch) && (prefix || !SPACE_OR_TAB.includes(ch))) ends[k] = 1;
+  }
+  return ends;
+}
+
+/**
+ * D-1470-CODE-TEXT-1: first Bash rule that matches a command written anywhere in code text (ctx_execute code in a
+ * non-shell language, python -c / node -e code), or null. A command starts at the text start or after a char that is
+ * not a word char, so `farm` and `os.rmdir` are not `rm`. The match is on the code text as written; a command the code
+ * builds at run time (string concatenation, decoding) is not in the text. One matcher pass per rule (D-DENY-LINEAR-1);
+ * a rule whose literal runs are not all in the text costs no pass.
+ */
+export function codeTextHit(text: string, patterns: string[]): string | null {
+  let prefixEnds: Uint8Array | null = null;
+  let exactEnds: Uint8Array | null = null;
+  for (const pattern of patterns) {
+    const p = parsePattern(pattern);
+    if (p === null || p.tool !== BASH_TOOL || !literalsPresent(p.glob, text)) continue;
+    const prefix = p.glob.endsWith(PREFIX_RULE);
+    const ends = prefix ? (prefixEnds ??= codeEnds(text, true)) : (exactEnds ??= codeEnds(text, false));
+    const body = prefix ? p.glob.slice(0, p.glob.length - PREFIX_RULE.length) : p.glob;
+    const starts = matchStarts(tokenize(body, false), text, false, ends);
+    for (let j = 0; j <= text.length; j++) {
+      if (starts[j] === 1 && (j === 0 || !isCodeWord(text[j - 1]))) return pattern;
+    }
   }
   return null;
 }

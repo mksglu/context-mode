@@ -31,6 +31,7 @@ import { environmentLine, runtimeInfo, writeIssueReport } from "../ops/doctor-is
 import { claudeDirOf, hostUpdateCommand, codexDirOf, codexRunDirOf, homeDirOf, copilotDirOf, geminiDirOf, kiroDirOf, opencodeDirOf, piAgentDirOf, requireHomeDir, resolveConfigDir } from "../project/config-dir.ts";
 import { indexText } from "../index/text.ts";
 import { buildChildEnv } from "../sandbox/env.ts";
+import { skippedRuleFiles } from "../policy/user-deny.ts";
 import { closeDb, openDb } from "../store/db.ts";
 
 export type { CtxDoctorInput } from "../contracts/types.ts";
@@ -142,7 +143,7 @@ export async function runDoctorChecks(ctx: ToolContext, adapter: AdapterRow, hos
       return r.row;
     },
     D9: () => checkIndex(project),
-    D10: () => checkMode(adapter, ctx.hostPermission), // D-1331-OC-PERM-1
+    D10: () => checkMode(adapter, ctx.hostPermission, skippedRuleFiles(project.worktree, adapter.id, env)), // D-1331-OC-PERM-1, D-1470-SETTINGS-SKIP-1
     D11: () => checkRuntimes(env, checkShell(env)),
   };
   const rows: DoctorRow[] = [];

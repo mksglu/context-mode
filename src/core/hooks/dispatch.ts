@@ -352,7 +352,7 @@ function toolSetSources(ev: CanonicalHookEvent, project: ProjectContext, env: No
 // ---------- §4.5 PreToolUse ----------
 
 async function preToolUse(ev: CanonicalHookEvent, row: AdapterRow, project: ProjectContext, env: NodeJS.ProcessEnv): Promise<Decision> {
-  const rules = readUserRules(project.worktree, ev.agent);
+  const rules = readUserRules(project.worktree, ev.agent, env);
   const userDeny = rules === null ? null : rules.deny;
   const decision0 = decide(ev, row, userDeny, project, rules === null ? [] : rules.ask);
   let decision = decision0;
