@@ -5,7 +5,7 @@ import { geminiSettingsGate } from "./gemini-gate.ts";
 import { zcodeConfigGate } from "./zcode-gate.ts";
 import { piSettingsGate } from "./pi-gate.ts";
 import { vscodeSettingsGate } from "./vscode-gate.ts";
-import { qwenHooksOff } from "./qwen-gate.ts";
+import { qwenHooksOff, qwenLinkGone } from "./qwen-gate.ts";
 import { CODEX_TRUST_PATH, CODEX_UNTRUSTED_FIX, codexTrustEntries, listPluginHooks, pluginTrustEntries, untrustedPluginHooksDetail } from "./codex-trust.ts";
 import type { PluginHook } from "./codex-trust.ts";
 import { listCopilotHooks } from "./copilot-hooks.ts";
@@ -513,6 +513,9 @@ const HOST_BROKEN: Partial<Record<string, readonly { text: string; prefix: strin
     { text: "no platform package found", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @github/copilot" },
     { text: "GitHub Copilot CLI was not found", prefix: "copilot not installed: run ", fix: "npm install -g @github/copilot" },
   ],
+  // #1467 D-1467-OMP-BUN-1: OMP 19.4.9 checks its Bun runtime before any command (plugin list, --version, plugin install):
+  // "error: Bun runtime must be >= 1.4.4 (found v1.3.12). Please upgrade: bun upgrade", exit 1, nothing written.
+  omp: [{ text: "Bun runtime must be", prefix: "omp needs a newer Bun: run ", fix: "bun upgrade" }],
 };
 function hostBroken(bin: string, out: string): string | undefined {
   const b = HOST_BROKEN[bin]?.find((e) => out.includes(e.text));
@@ -523,6 +526,21 @@ function hostBroken(bin: string, out: string): string | undefined {
 
 /** D-1413-CODEX-LIST-1 (#1413), codex-rs/cli/src/mcp_cmd.rs run_get: `codex mcp get <name> --json` prints the server
  *  object ({ name, enabled, transport, ... }), or exits 1 with "Error: No MCP server named '<name>' found." on stderr. */
+/** #1467 D-1467-INSTALL-EXIT-1: the install failure names what the host said (stderr, else its first stdout line, else
+ *  "no output"), then the host file setup ran and its --version line, so a report shows which host gave the exit. */
+function installExitLine(bin: string, file: string | undefined, args: string[], r: ReturnType<typeof spawnSync>, env: SetupContext["env"]): string {
+  const said = `${r.stderr}`.trim() || `${r.stdout}`.trim().split("\n")[0] || "no output";
+  const v = runBin(bin, ["--version"], env);
+  const version = v.status === 0 ? `${v.stdout}`.trim().split("\n")[0] : "";
+  return `${bin} ${args.join(" ")} exited ${r.status}: ${said} (${[file ?? bin, version].filter(Boolean).join(" ")})`;
+}
+
+/** D-1467-QWEN-LINK-GONE-1: the qwen link to a source dir with no qwen-extension.json, as a reason and the steps that clear it. */
+function qwenGone(row: CheckRow, ctx: SetupContext): { reason: string; fix: string } | undefined {
+  const g = row.id === "qwen" ? qwenLinkGone(ctx.env, ctx.home, SERVER_KEY, ctx.pkgDir) : undefined;
+  return g && { reason: `qwen keeps a link to ${g.source} (${g.file}); qwen needs ${path.join(g.source, "qwen-extension.json")} there to remove it`, fix: g.fix };
+}
+
 function codexGetCheck(what: string, r: ReturnType<typeof spawnSync>): Check {
   let doc: unknown;
   try { doc = JSON.parse(`${r.stdout}`); } catch { doc = undefined; }
@@ -1465,7 +1483,7 @@ async function setupRow(row: CheckRow, ctx: SetupContext, run: Run, dryRun: bool
     }
     for (const args of plan.cli) {
       const r = runBin(row.cli!.bin, args, ctx.env, row.cli!.input ?? "", INSTALL_TIMEOUT_MS);
-      if (!installExitOk(r.status, r.status === WIN_EXIT_CRASH && listCheck(row, ctx.env)?.ok === true)) throw new Error(`${row.cli!.bin} ${args.join(" ")} exited ${r.status}: ${`${r.stderr}`.trim()}`);
+      if (!installExitOk(r.status, r.status === WIN_EXIT_CRASH && listCheck(row, ctx.env)?.ok === true)) throw new Error(installExitLine(row.cli!.bin, res.bin, args, r, ctx.env));
     }
     if (plan.cli.length) for (const args of row.cli!.remove) run.record({ agent: row.id, undo: { bin: row.cli!.bin, args } });
     const refreshNotes: string[] = [];
@@ -1496,6 +1514,8 @@ async function setupRow(row: CheckRow, ctx: SetupContext, run: Run, dryRun: bool
     // D-SETUP-HOST-BROKEN-1: the host broke on the install step itself (the list passed): the same SKIPPED line.
     const broken = row.cli ? hostBroken(row.cli.bin, (e as Error).message) : undefined;
     if (broken) return { ...res, status: "SKIPPED", reason: broken };
+    const gone = qwenGone(row, ctx); // D-1467-QWEN-LINK-GONE-1: the link qwen refused points into a dir that is gone
+    if (gone) return { ...res, status: "FAIL", reason: `${(e as Error).message}; ${gone.reason}`, rolledBack: true, fix: gone.fix };
     return { ...res, status: "FAIL", reason: (e as Error).message, rolledBack: true, ...(fix ? { fix } : {}) };
   }
   return res;
@@ -1531,7 +1551,11 @@ export async function runDoctor(opts: SetupOptions): Promise<SetupResult> {
       // #1383 D-1383-DOCTOR-V1-DATA-1: a v1 data dir is user data setup keeps (ADR-0017 R6; ctx_upgrade moves it aside,
       // D-SEC-V1-ASIDE-1), so doctor lists it in res.v1 as a note; only old forms (hooks, MCP entries) fail and name setup.
       if (res.v1.some((f) => !UPGRADE_REPORT_ONLY_REASONS.includes(f.reason) && !UPGRADE_KEEP_ASIDE_REASONS.includes(f.reason))) { res.status = "FAIL"; res.reason = V1_FORM_REASON; }
-      else if (res.changes.length && !onlyTrust(row, res.changes) && !hasPluginIssue(row)) { res.status = "FAIL"; res.reason = notSetUpReason(row, res, ctx.env); }
+      else if (res.changes.length && !onlyTrust(row, res.changes) && !hasPluginIssue(row)) {
+        const gone = qwenGone(row, ctx); // D-1467-QWEN-LINK-GONE-1: setup again would hit the same refused link
+        res.status = "FAIL"; res.reason = gone?.reason ?? notSetUpReason(row, res, ctx.env);
+        if (gone) res.fix = gone.fix;
+      }
       else {
         res.checks = await verifyRow(row, ctx, list);
         const bad = res.checks.filter((c) => !c.ok);

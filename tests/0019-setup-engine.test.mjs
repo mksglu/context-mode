@@ -1106,7 +1106,8 @@ exit 0`);
   // #1467: OMP checks its own Bun runtime first: "error: Bun runtime must be >= 1.4.4 (found v1.3.12). Please upgrade:
   // bun upgrade" on stderr, exit 1. That is a host requirement with the host's own fix, so setup and doctor report
   // SKIPPED with "run bun upgrade" first (D-SETUP-HOST-BROKEN-1), write nothing, and the run does not fail on it. Both
-  // shapes: every omp command stops on the check, or only the install step does (the list passed, as in the report).
+  // shapes for setup: every omp command stops on the check (OMP 19.4.9 on Bun 1.3.12: plugin list, --version and plugin
+  // install all do), or only the install step does. Doctor runs no install, so it reads the host's line from the list.
   test("[#1467] setup and doctor: OMP on an old Bun is SKIPPED with run bun upgrade and the host's line, nothing written (D-SETUP-HOST-BROKEN-1)", { skip: process.platform === "win32" && "fake agent binaries are sh scripts" }, async (t) => {
     const BUN = "error: Bun runtime must be >= 1.4.4 (found v1.3.12). Please upgrade: bun upgrade";
     for (const list of [`echo "${BUN}" >&2; exit 1`, ":"]) {
@@ -1126,8 +1127,10 @@ exit 0`);
       assert.ok(a.reason.includes("Bun runtime must be >= 1.4.4 (found v1.3.12)"), a.reason);
       assert.equal(res.exitCode, 0);
       assert.equal(existsSync(path.join(s.home, ".omp")), false, "nothing written for a host that cannot start");
+      if (list === ":") continue;
       const doc = await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["omp"] });
       assert.equal(doc.agents[0].status, "SKIPPED", JSON.stringify(doc.agents[0], null, 2));
+      assert.ok(doc.agents[0].reason.includes("run bun upgrade"), doc.agents[0].reason);
     }
   });
 
