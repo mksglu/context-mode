@@ -516,6 +516,11 @@ const HOST_BROKEN: Partial<Record<string, readonly { text: string; prefix: strin
   // #1467 D-1467-OMP-BUN-1: OMP 19.4.9 checks its Bun runtime before any command (plugin list, --version, plugin install):
   // "error: Bun runtime must be >= 1.4.4 (found v1.3.12). Please upgrade: bun upgrade", exit 1, nothing written.
   omp: [{ text: "Bun runtime must be", prefix: "omp needs a newer Bun: run ", fix: "bun upgrade" }],
+  // #1475 D-1475-HOST-NO-START-1: Node stops each launcher before the host runs. @openai/codex bin/codex.js throws
+  // "Missing optional dependency @openai/codex-<platform>. Reinstall Codex: <pm> install -g @openai/codex@latest" when its
+  // platform package is gone; npm's gemini shim runs a @google/gemini-cli bundle/gemini.js that is gone (MODULE_NOT_FOUND).
+  codex: [{ text: "Missing optional dependency @openai/codex", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @openai/codex@latest" }],
+  gemini: [{ text: "Cannot find module", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @google/gemini-cli@latest" }],
 };
 function hostBroken(bin: string, out: string): string | undefined {
   const b = HOST_BROKEN[bin]?.find((e) => out.includes(e.text));
@@ -600,9 +605,12 @@ function listState(row: CheckRow, ctx: SetupContext): ListState {
     }
     return { check: { name: "list", ok: false, detail: `${late}; run it in a terminal` }, status: undefined };
   }
-  if (l.reader === "codex-mcp-get") return { check: codexGetCheck(what, r), status: undefined };
   // Gemini 0.65.0 writes the list to stderr (D-INST-2), so both streams count.
   const out = `${r.stdout}${r.stderr}`;
+  // #1475 D-1475-HOST-NO-START-1: a host that cannot start found nothing; its own cause line and fix are the answer.
+  const broken = r.status === 0 ? undefined : hostBroken(l.bin, out);
+  if (broken) return { check: { name: "list", ok: false, detail: broken }, status: undefined, broken };
+  if (l.reader === "codex-mcp-get") return { check: codexGetCheck(what, r), status: undefined };
   // #1428 D-1428-GEMINI-LINK-LIST-1 (as D-1386-OC-LIST-EXIT-1): no list says nothing about our entry. The list check is a
   // WARN that quotes gemini's own lines; hook-registered reads the link on disk. A list without our entry stays red.
   // An exit-0 answer that names context-mode stays a list hit, as before #1428.
@@ -612,7 +620,7 @@ function listState(row: CheckRow, ctx: SetupContext): ListState {
   }
   const ok = r.status === 0 && out.includes("context-mode");
   const check: Check = { name: "list", ok, detail: ok ? undefined : `${what} does not list context-mode` };
-  return { check, status: r.status === 0 ? statusOf(row, `${r.stdout}`) : undefined, broken: r.status === 0 ? undefined : hostBroken(l.bin, out) };
+  return { check, status: r.status === 0 ? statusOf(row, `${r.stdout}`) : undefined };
 }
 
 
@@ -1482,10 +1490,15 @@ async function setupRow(row: CheckRow, ctx: SetupContext, run: Run, dryRun: bool
   const open = openCopilotDir(row, ctx); // D-COPILOT-PRIVATE-DIR-1: the host refuses this dir, so its mode is the one fix
   if (open) return { ...res, status: "FAIL", reason: `${open} is writable by group or others; Copilot CLI keeps its storage dir private`, fix: `chmod go-w ${open}` };
   let plan: Plan;
+  // #1475 D-1475-HOST-NO-START-1: codex has a config row, so setup reads its list only in verify, after the write (no extra
+  // run); a dry run and doctor (one shared list run) read it first, so a host that cannot start is SKIPPED there too.
+  const readsList = needsBin || (dryRun && row.listCommand?.reader === "codex-mcp-get");
+  let down: string | undefined;
+  const verifyList = (): ListState => { const s = listState(row, ctx); down = s.broken; return s; };
   try {
-    const ls = needsBin ? list() : { status: undefined, check: undefined, broken: undefined };
+    const ls = readsList ? list() : { status: undefined, check: undefined, broken: undefined };
     if (ls.broken) return { ...res, status: "SKIPPED", reason: ls.broken };
-    const listed = ls.check?.ok === true && (!ls.noList || linkedExtension(row, ctx).ok);
+    const listed = !!needsBin && ls.check?.ok === true && (!ls.noList || linkedExtension(row, ctx).ok);
     plan = planRow(row, listed, copyCheck(row, ctx.pkgDir)?.ok === false, ctx.env, listed && ls.status === "disabled");
     if (row.id === "omp") planOmpImport(row, plan.edits, ctx);
   } catch (e) { return { ...res, status: "FAIL", reason: (e as Error).message }; }
@@ -1517,7 +1530,7 @@ async function setupRow(row: CheckRow, ctx: SetupContext, run: Run, dryRun: bool
       run.record({ agent: row.id, ran: { bin: row.cli!.bin, args } });
     }
     res.changes.push(...await enableCopilotHooks(row, ctx, run));
-    res.checks = await verifyRow(row, ctx);
+    res.checks = await verifyRow(row, ctx, verifyList);
     if (plan.refresh.length) { // the re-check: a copy that is still old after the host's update
       const w = copyWarn(row, ctx.pkgDir, refreshNotes);
       if (w) res.checks = res.checks.map((c) => (c.name === "copy" ? w : c));
@@ -1533,7 +1546,7 @@ async function setupRow(row: CheckRow, ctx: SetupContext, run: Run, dryRun: bool
     const fix = fixLineOf(row); // before the rollback: it reads the files as setup left them
     const left = run.rollback(row.id, ctx.env);
     // D-SETUP-HOST-BROKEN-1: the host broke on the install step itself (the list passed): the same SKIPPED line.
-    const broken = row.cli ? hostBroken(row.cli.bin, (e as Error).message) : undefined;
+    const broken = down ?? (row.cli ? hostBroken(row.cli.bin, (e as Error).message) : undefined);
     if (broken) return { ...res, status: "SKIPPED", reason: broken };
     const reason = left.length ? `${(e as Error).message}; to finish the rollback, run: ${left.join("; ")}` : (e as Error).message;
     const gone = qwenGone(row, ctx); // D-1467-QWEN-LINK-GONE-1: the link qwen refused points into a dir that is gone
