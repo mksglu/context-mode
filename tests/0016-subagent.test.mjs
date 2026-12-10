@@ -459,6 +459,85 @@ describe("ADR-0016: replace pointer the caller can call (#1342, #1358)", () => {
     assert.equal(s.status, 0, s.stderr);
     assert.ok(s.stdout.includes("JIRA-150 "), s.stdout.slice(0, 300));
   });
+
+  // #1466 (ADR-0027 D3, FR5, D-0027-LOSTBET-1 case a; D-CC-POINTER-2): the twin is the shell form of the same pointer.
+  // A whole read-back through it (terms '') is the ordered read of ctx_search: it gives the output back in order, every
+  // byte, with More: lines past OUTPUT_CAP, and it marks the lost bet on the tool key in the session that made it. The
+  // agent's Bash call that runs the printed twin is a read-back it asked for: it passes whole, as a ctx_search reply does.
+  // Repro on npm 2.2.11 and main 24790d6b (tickets r122-1466): the next output of the same key was replaced again, the
+  // Bash call of the twin was replaced again, and a 39,999 B source came back as its tail only, with no More: line.
+  const sid1466 = () => "s-1466-" + Math.random().toString(36).slice(2);
+  const twinOf = (r) => r.slice(r.lastIndexOf("\n") + 1);
+  const mcp1466 = (sessionId, tool, text) => ({ ...post({ tool_use_id: "toolu_1466" + Math.random().toString(36).slice(2), tool_name: tool,
+    tool_input: { issue_number: 1466 }, tool_response: [{ type: "text", text }] }), session_id: sessionId });
+  const bash1466 = (sessionId, command, stdout) => ({ ...post({ tool_use_id: "toolu_1466" + Math.random().toString(36).slice(2), tool_name: "Bash",
+    tool_input: { command }, tool_response: { stdout, stderr: "", interrupted: false, isImage: false } }), session_id: sessionId });
+  const whole = { stdout: "", exitCode: 0 };
+
+  test("#1466 a whole read-back through the search.mjs twin (terms '') marks the lost bet: the next output of the key passes whole", async () => {
+    const text = big(400, "issue");
+    assert.ok(Buffer.byteLength(text) > C.REPLACE_TRIGGER_BYTES && Buffer.byteLength(text) <= C.OUTPUT_CAP);
+    const cases = [
+      { name: "MCP", same: (sid) => mcp1466(sid, "mcp__tracker__get_issue", text), other: (sid) => mcp1466(sid, "mcp__tracker__list_issues", text) },
+      { name: "Bash", same: (sid) => bash1466(sid, "gh issue view 1466 --comments", text), other: (sid) => bash1466(sid, "gh issue view 1467 --comments", text) },
+    ];
+    for (const c of cases) {
+      const S1 = sid1466();
+      const r = await replaced(c.same(S1));
+      const s = runTwin(twinOf(r), "");
+      assert.equal(s.status, 0, c.name + ": " + s.stderr);
+      assert.deepEqual(await handleHook("claude-code", c.same(S1), env), whole, c.name + ": the bet on this key was lost in S1 (whole read-back through search.mjs): the next output passes whole");
+      assert.notEqual((await handleHook("claude-code", c.other(S1), env)).stdout, "", c.name + ": another key in S1 is still replaced");
+      assert.notEqual((await handleHook("claude-code", c.same(sid1466()), env)).stdout, "", c.name + ": in a new session the key is replaced again");
+    }
+  });
+
+  test("#1466 the search.mjs twin with terms '' gives the whole output back in order, byte for byte, with More: lines past OUTPUT_CAP", async () => {
+    for (const n of [180, 400, 1000]) {
+      const text = big(n, "line");
+      const S = Buffer.byteLength(text);
+      const r = await replaced(mcp1466(sid1466(), "mcp__tracker__get_issue_" + n, text));
+      let s = runTwin(twinOf(r), "");
+      let got = "";
+      let calls = 0;
+      while (calls < 20) {
+        calls++;
+        assert.equal(s.status, 0, s.stderr);
+        assert.ok(Buffer.byteLength(s.stdout) <= C.OUTPUT_CAP + 1, S + " B: a reply fits OUTPUT_CAP: " + Buffer.byteLength(s.stdout));
+        // One head line, the next stored bytes, then a More: line with the next search.mjs call when bytes are left.
+        const reply = s.stdout.endsWith("\n") ? s.stdout.slice(0, -1) : s.stdout;
+        const body = reply.slice(reply.indexOf("\n") + 1);
+        const more = body.lastIndexOf("\nMore: ");
+        got += more < 0 ? body : body.slice(0, more);
+        if (more < 0) break;
+        const line = body.slice(more + 1);
+        const at = line.indexOf("node ");
+        assert.ok(at >= 0, "the More: line is a search.mjs call: " + line);
+        const args = posixWords(line.slice(at + "node ".length));
+        assert.equal(basename(args[0]), C.SEARCH_WRAPPER_FILE, line);
+        s = spawnSync(process.execPath, [shim, ...args.slice(1)], { cwd: tmpdir(), encoding: "utf8", env });
+      }
+      assert.ok(got === text, S + " B: the agent holds the whole output, byte for byte, after " + calls + " calls (" + Buffer.byteLength(got) + " B put together)");
+      assert.ok(calls <= Math.ceil(S / C.OUTPUT_CAP) + 1, S + " B: " + calls + " calls");
+    }
+  });
+
+  test("#1466 the agent's Bash call that runs the printed search.mjs twin passes whole; a search.mjs of another dir is still replaced", async () => {
+    const text = big(400, "issue");
+    const S1 = sid1466();
+    const r = await replaced(mcp1466(S1, "mcp__tracker__get_issue", text));
+    const line = twinOf(r);
+    const [path1466, id, , proj] = posixWords(line.slice(line.indexOf("node ") + "node ".length));
+    const s = runTwin(line, "");
+    assert.equal(s.status, 0, s.stderr);
+    assert.ok(Buffer.byteLength(s.stdout) > C.REPLACE_TRIGGER_BYTES, "the read-back is large: " + Buffer.byteLength(s.stdout));
+    // The command as the agent types it from the printed line, terms '' (the stub's ordered read).
+    const command = C.SEARCH_TWIN_LINE(path1466, id, "", proj).slice(" Or run: ".length);
+    assert.ok(command.startsWith("node "), command);
+    assert.deepEqual(await handleHook("claude-code", bash1466(S1, command, s.stdout), env), whole, "the twin read-back reaches the agent whole: " + command);
+    const elsewhere = C.SEARCH_TWIN_LINE(join(root, "elsewhere", C.SEARCH_WRAPPER_FILE), id, "", proj).slice(" Or run: ".length);
+    assert.notEqual((await handleHook("claude-code", bash1466(S1, elsewhere, s.stdout), env)).stdout, "", "a search.mjs the hook did not print is a plain Bash output: replaced");
+  });
 });
 
 describe("ADR-0016: run wrapper", { concurrency: CONC }, () => {
