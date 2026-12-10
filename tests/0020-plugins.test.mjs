@@ -928,7 +928,7 @@ describe("ADR-0020 plugins", () => {
       // D-1439-ORDERED-HANDLE-1: the handle line names the ranked call, then the same call with queries:[""] for the ordered read.
       const head = ', source:"';
       const at = stub.indexOf(head);
-      assert.ok(at >= 0 && stub.endsWith(' (queries:[""] in order)') && stub.includes("Cut, "), "the stub names the ordered read: " + stub);
+      assert.ok(at >= 0 && stub.endsWith(' ([""] in order)') && stub.includes("Cut, "), "the stub names the ordered read: " + stub);
       const source = stub.slice(at + head.length, stub.indexOf('"', at + head.length));
       const r = await tools.get("ctx_search").execute("e2", { queries: [""], source }, undefined, undefined, ctx);
       const back = r.content.map((c) => c.text).join("");
@@ -942,7 +942,7 @@ describe("ADR-0020 plugins", () => {
       // cut part or ran the first tool again. The 2.2.11 line had no verb ("Cut, N B: ctx_search(...)") and ended in the
       // fragment '; queries:[""] in order'. ADR-0027 FR2 and line 83: the stub says it is cut and names the way back.
       // D-1474-CALL-VERB-1: "Cut, N B." is its own sentence, "Call" comes right before the call, the ordered read is a
-      // note in brackets after it, and the line grows by at most 6 B over the D-1454-CUT-CUE-1 line.
+      // note in brackets after it, and the line is not longer than the D-1454-CUT-CUE-1 line.
       const handlers = new Map();
       const tools = new Map();
       const pi = { on: (n, f) => handlers.set(n, f), registerTool: (t) => tools.set(t.name, t) };
@@ -965,9 +965,9 @@ describe("ADR-0020 plugins", () => {
       assert.ok(line.startsWith(cue), "the cut cue with the full size is its own sentence: " + line);
       assert.equal(line.slice(cue.length, call), "Call ", "a plain verb comes right before the call: " + line);
       const close = line.indexOf("})", call) + 2;
-      assert.equal(line.slice(close), ' (queries:[""] in order)', "after the call only the ordered-read note in brackets: " + line);
+      assert.equal(line.slice(close), ' ([""] in order)', "after the call only the ordered-read note in brackets: " + line);
       const old = "Cut, " + Buffer.byteLength(text) + " B: " + line.slice(call, close) + '; queries:[""] in order';
-      assert.ok(Buffer.byteLength(line) <= Buffer.byteLength(old) + 6, Buffer.byteLength(line) + " > " + Buffer.byteLength(old) + " + 6: " + line);
+      assert.ok(Buffer.byteLength(line) <= Buffer.byteLength(old), Buffer.byteLength(line) + " > " + Buffer.byteLength(old) + ": " + line);
       // The exact call in the line runs as written and gives back the asked row; the ordered read still starts at byte 0.
       const args = JSON.parse("{" + line.slice(call + "ctx_search({".length, close - 2).replace("queries:", '"queries":').replace(", source:", ', "source":') + "}");
       const hit = (await tools.get("ctx_search").execute("c2", args, undefined, undefined, ctx)).content.map((c) => c.text).join("");

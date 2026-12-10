@@ -451,7 +451,7 @@ describe("ADR-0016: replace pointer the caller can call (#1342, #1358)", () => {
   test("#1358 main-session MCP result: query is never empty, and the search.mjs line returns a middle line from any cwd", async () => {
     const p = post({ tool_use_id: "tu-mcp", tool_name: "mcp__atlassian__getJiraIssue", tool_input: { issueIdOrKey: "X" }, tool_response: [{ type: "text", text: big(400, "JIRA") }] });
     const r = await replaced(p);
-    // D-1439-ORDERED-HANDLE-1: the handle line now also names the ordered read (queries:[""] is in order); the main query
+    // D-1439-ORDERED-HANDLE-1: the handle line now also names the ordered read ([""] in order); the main query
     // itself is still never empty (#1358): it is the tool name.
     assert.equal(r.includes(CC + 'ctx_search({queries:[""]'), false, r);
     assert.ok(r.includes(CC + "ctx_search({queries:[\"mcp__atlassian__getJiraIssue\"]"), "the main pointer stays: " + r);

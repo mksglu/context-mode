@@ -56,10 +56,14 @@ export const REPLACE_CHUNK_BYTES = 48; // D-M7-SV-3: was 256; two whole chunks f
 // D-1454-CUT-CUE-1 (#1454, ADR-0027 line 83): the line opens with "Cut, N B: " so the caller knows the lines above are
 // a part of an N B output, not all of it. The size moves to the head and " is" and the last "." go, so the line keeps
 // its byte length: the stub size stays the same, byte for byte.
+// D-1474-CALL-VERB-1 (#1474, ADR-0027 FR2 and line 83): small models (pi, local) act on a plain order. "Cut, N B." is
+// its own sentence, "Call" comes right before the call, and the ordered read is a note in brackets after it,
+// ([""] in order): the same call with queries:[""]. The line ends on the call, not on a fragment, and it is 2 B
+// shorter than the D-1454-CUT-CUE-1 line: the stub size stays the same or gets smaller.
 export function REPLACE_HANDLE_LINE(intent: string, handle: string, bytes: number, prefix = "", asked = ""): string {
   const queries = asked === "" ? [intent] : [intent, asked];
   const source = JSON.stringify(handle);
-  return "Cut, " + bytes + " B: " + prefix + "ctx_search({queries:[" + queries.map((q) => JSON.stringify(q)).join(",") + "], source:" + source + "}); queries:[\"\"] in order";
+  return "Cut, " + bytes + " B. Call " + prefix + "ctx_search({queries:[" + queries.map((q) => JSON.stringify(q)).join(",") + "], source:" + source + "}) ([\"\"] in order)";
 }
 // D-CC-POINTER-1 (#1342, ADR-0016 line 16): the handle line of a subagent replace in case B or C. It names no ctx
 // tool (the subagent cannot call one). It states the size and the short id; it names Read with offset and limit
