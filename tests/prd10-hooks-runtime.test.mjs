@@ -1187,7 +1187,7 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
     assert.equal(Buffer.byteLength(text), 6128);
     const p = mainBashPost(text, "Print test output");
     const replaced = replacedText(parsed(await handleHook("claude-code", p, env)).updatedToolOutput);
-    const src = query("SELECT id FROM sources WHERE session_id = ?", p.session_id);
+    const src = query("SELECT id, label FROM sources WHERE session_id = ?", p.session_id);
     assert.equal(src.length, 1, "the output is stored");
     const id = "s" + Number(src[0].id).toString(36);
     const intent = p.tool_input.description;
@@ -1204,13 +1204,32 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
     assert.ok(handle.includes('queries:[""]'), "the ordered read stays named: " + handle);
     // The D-1439-ORDERED-HANDLE-1 line, written out: the stub with the cue is not larger than with that line.
     const before = CCP + "ctx_search({queries:[" + JSON.stringify(intent) + "], source:" + JSON.stringify(id) + "}) (6128 B); queries:[\"\"] is in order.";
-    assert.ok(Buffer.byteLength(handle) <= Buffer.byteLength(before), Buffer.byteLength(handle) + " > " + Buffer.byteLength(before) + ": " + handle);
-    assert.ok(Buffer.byteLength(replaced) <= Buffer.byteLength(replaced.slice(0, nl + 1) + before + twin), "stub bytes do not grow");
+    // D-1474-CALL-VERB-1 (#1474): the line may grow by 6 B for "Call" and the bracketed note; it counts inside the
+    // selection budget (D-CR3-HANDLE-1), so the stub stays inside the same bound.
+    assert.ok(Buffer.byteLength(handle) <= Buffer.byteLength(before) + 6, Buffer.byteLength(handle) + " > " + Buffer.byteLength(before) + " + 6: " + handle);
+    const { moreLine } = await import("../src/core/index/select.ts");
+    const bound = REPLACE_RETURN_BYTES + Buffer.byteLength("\n" + moreLine(intent, src[0].label)) + Buffer.byteLength(twin);
+    assert.ok(Buffer.byteLength(replaced) <= bound, "stub bytes do not grow: " + Buffer.byteLength(replaced) + " > " + bound);
     // The unit: the same cue, at no more bytes, with and without the host prefix.
     for (const pre of ["", CCP]) {
       const u = REPLACE_HANDLE_LINE("q", "s1", 6128, pre);
       assert.ok(u.startsWith("Cut") && u.slice(0, u.indexOf(pre + "ctx_search(")).includes("6128 B"), u);
-      assert.ok(Buffer.byteLength(u) <= Buffer.byteLength(pre + 'ctx_search({queries:["q"], source:"s1"}) (6128 B); queries:[""] is in order.'), u);
+      assert.ok(Buffer.byteLength(u) <= Buffer.byteLength(pre + 'ctx_search({queries:["q"], source:"s1"}) (6128 B); queries:[""] is in order.') + 6, u);
+    }
+  });
+
+  // #1474 (ADR-0027 FR2, line 83): small local models on pi did not act on "Cut, N B: ctx_search(...); queries:[""] in order":
+  // no verb, and a fragment after the call. D-1474-CALL-VERB-1: the cue is its own sentence, "Call" names the act,
+  // the ordered read is a bracketed note, and the line grows by at most 6 B (it counts inside the selection budget).
+  test("[#1474] D-1474-CALL-VERB-1: the handle line is a cut cue, then Call and the exact call, then the ordered-read note", () => {
+    for (const pre of ["", CCP]) {
+      for (const asked of ["", "2201 quantity wx"]) {
+        const u = REPLACE_HANDLE_LINE("cat inventory.csv", "s1", 10486, pre, asked);
+        const call = pre + "ctx_search({queries:[" + (asked === "" ? '"cat inventory.csv"' : '"cat inventory.csv","2201 quantity wx"') + '], source:"s1"})';
+        assert.equal(u, "Cut, 10486 B. Call " + call + ' (queries:[""] in order)');
+        const old = "Cut, 10486 B: " + call + '; queries:[""] in order';
+        assert.ok(Buffer.byteLength(u) <= Buffer.byteLength(old) + 6, Buffer.byteLength(u) + " > " + Buffer.byteLength(old) + " + 6");
+      }
     }
   });
 
@@ -3494,8 +3513,8 @@ describe("PRD-v2 section 10: host tool names in hook output", () => {
   test("REPLACE_HANDLE_LINE and renderState take the host prefix; the intent is never rewritten", () => {
     const p = "mcp_context-mode_";
     const line = REPLACE_HANDLE_LINE("grep ctx_search notes", "s1", 9, p);
-    assert.equal(line, "Cut, 9 B: " + p + 'ctx_search({queries:["grep ctx_search notes"], source:"s1"}); queries:[""] in order');
-    assert.equal(REPLACE_HANDLE_LINE("q", "s1", 9), 'Cut, 9 B: ctx_search({queries:["q"], source:"s1"}); queries:[""] in order');
+    assert.equal(line, "Cut, 9 B. Call " + p + 'ctx_search({queries:["grep ctx_search notes"], source:"s1"}) (queries:[""] in order)');
+    assert.equal(REPLACE_HANDLE_LINE("q", "s1", 9), 'Cut, 9 B. Call ctx_search({queries:["q"], source:"s1"}) (queries:[""] in order)');
     const rows = [{
       seq: 1, session_id: "s1", worktree: "/w", agent: "gemini", kind: "prompt", tool: null, key: null, path: null, ok: 1,
       exit_code: null, bytes: 0, body: "fix the login test", turn: 1, sandbox_bytes: 0, returned_bytes: 0, created_at: 0, accessed_at: 0,
