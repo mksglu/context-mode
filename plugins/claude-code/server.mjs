@@ -771,16 +771,16 @@ function cleanEnum(obj) {
 }
 function base64ToUint8Array(base645) {
   const binaryString = atob(base645);
-  const bytes5 = new Uint8Array(binaryString.length);
+  const bytes6 = new Uint8Array(binaryString.length);
   for (let i = 0; i < binaryString.length; i++) {
-    bytes5[i] = binaryString.charCodeAt(i);
+    bytes6[i] = binaryString.charCodeAt(i);
   }
-  return bytes5;
+  return bytes6;
 }
-function uint8ArrayToBase64(bytes5) {
+function uint8ArrayToBase64(bytes6) {
   let binaryString = "";
-  for (let i = 0; i < bytes5.length; i++) {
-    binaryString += String.fromCharCode(bytes5[i]);
+  for (let i = 0; i < bytes6.length; i++) {
+    binaryString += String.fromCharCode(bytes6[i]);
   }
   return btoa(binaryString);
 }
@@ -789,22 +789,22 @@ function base64urlToUint8Array(base64url5) {
   const padding = "=".repeat((4 - base645.length % 4) % 4);
   return base64ToUint8Array(base645 + padding);
 }
-function uint8ArrayToBase64url(bytes5) {
-  return uint8ArrayToBase64(bytes5).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
+function uint8ArrayToBase64url(bytes6) {
+  return uint8ArrayToBase64(bytes6).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
 }
 function hexToUint8Array(hex) {
   const cleanHex = hex.replace(/^0x/, "");
   if (cleanHex.length % 2 !== 0) {
     throw new Error("Invalid hex string length");
   }
-  const bytes5 = new Uint8Array(cleanHex.length / 2);
+  const bytes6 = new Uint8Array(cleanHex.length / 2);
   for (let i = 0; i < cleanHex.length; i += 2) {
-    bytes5[i / 2] = Number.parseInt(cleanHex.slice(i, i + 2), 16);
+    bytes6[i / 2] = Number.parseInt(cleanHex.slice(i, i + 2), 16);
   }
-  return bytes5;
+  return bytes6;
 }
-function uint8ArrayToHex(bytes5) {
-  return Array.from(bytes5).map((b) => b.toString(16).padStart(2, "0")).join("");
+function uint8ArrayToHex(bytes6) {
+  return Array.from(bytes6).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 var Class = class {
   constructor(..._args) {
@@ -8352,16 +8352,16 @@ function cleanEnum2(obj) {
 }
 function base64ToUint8Array2(base645) {
   const binaryString = atob(base645);
-  const bytes5 = new Uint8Array(binaryString.length);
+  const bytes6 = new Uint8Array(binaryString.length);
   for (let i = 0; i < binaryString.length; i++) {
-    bytes5[i] = binaryString.charCodeAt(i);
+    bytes6[i] = binaryString.charCodeAt(i);
   }
-  return bytes5;
+  return bytes6;
 }
-function uint8ArrayToBase642(bytes5) {
+function uint8ArrayToBase642(bytes6) {
   let binaryString = "";
-  for (let i = 0; i < bytes5.length; i++) {
-    binaryString += String.fromCharCode(bytes5[i]);
+  for (let i = 0; i < bytes6.length; i++) {
+    binaryString += String.fromCharCode(bytes6[i]);
   }
   return btoa(binaryString);
 }
@@ -8370,22 +8370,22 @@ function base64urlToUint8Array2(base64url5) {
   const padding = "=".repeat((4 - base645.length % 4) % 4);
   return base64ToUint8Array2(base645 + padding);
 }
-function uint8ArrayToBase64url2(bytes5) {
-  return uint8ArrayToBase642(bytes5).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
+function uint8ArrayToBase64url2(bytes6) {
+  return uint8ArrayToBase642(bytes6).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
 }
 function hexToUint8Array2(hex) {
   const cleanHex = hex.replace(/^0x/, "");
   if (cleanHex.length % 2 !== 0) {
     throw new Error("Invalid hex string length");
   }
-  const bytes5 = new Uint8Array(cleanHex.length / 2);
+  const bytes6 = new Uint8Array(cleanHex.length / 2);
   for (let i = 0; i < cleanHex.length; i += 2) {
-    bytes5[i / 2] = Number.parseInt(cleanHex.slice(i, i + 2), 16);
+    bytes6[i / 2] = Number.parseInt(cleanHex.slice(i, i + 2), 16);
   }
-  return bytes5;
+  return bytes6;
 }
-function uint8ArrayToHex2(bytes5) {
-  return Array.from(bytes5).map((b) => b.toString(16).padStart(2, "0")).join("");
+function uint8ArrayToHex2(bytes6) {
+  return Array.from(bytes6).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 var Class2 = class {
   constructor(..._args) {
@@ -26195,11 +26195,11 @@ function coerceEmbeddedInputRequest(method, key, entry) {
 function syntheticElicitationId() {
   const webCrypto = globalThis.crypto;
   if (webCrypto?.randomUUID !== void 0) return webCrypto.randomUUID();
-  const bytes5 = new Uint8Array(16);
-  webCrypto.getRandomValues(bytes5);
-  bytes5[6] = bytes5[6] & 15 | 64;
-  bytes5[8] = bytes5[8] & 63 | 128;
-  const hex = [...bytes5].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  const bytes6 = new Uint8Array(16);
+  webCrypto.getRandomValues(bytes6);
+  bytes6[6] = bytes6[6] & 15 | 64;
+  bytes6[8] = bytes6[8] & 63 | 128;
+  const hex = [...bytes6].map((byte) => byte.toString(16).padStart(2, "0")).join("");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 function legacyShimFailure(method, message2) {
@@ -28474,7 +28474,7 @@ function PURGE_SUMMARY(rows, scope) {
 var DECISION_SOURCE = "decision";
 var DECISION_USER_LABEL = "decision (user)";
 var RELEASE_REPO_URL = "https://github.com/mksglu/context-mode.git";
-var BUNDLE_SHA = true ? "a5dfdf8f83129796d22437b53c0192f7713c63c4" : void 0;
+var BUNDLE_SHA = true ? "29328e7efbbcca93b24000e5d920e592cba7cb85" : void 0;
 var DOCTOR_CHECK_ORDER = Object.freeze(["D1", "D2", "D3", "D4", "D5", "D5b", "D6", "D7", "D8", "D9", "D10", "D11"]);
 var DOCTOR_LABEL = Object.freeze({
   D1: "version",
@@ -44125,8 +44125,8 @@ function mdChunks(src, cap, lineCut) {
   const stack2 = [];
   let title = "";
   let run = [];
-  const push = (text, bytes5) => {
-    out.push({ ord: out.length, text, bytes: bytes5, title });
+  const push = (text, bytes6) => {
+    out.push({ ord: out.length, text, bytes: bytes6, title });
   };
   const flush = () => {
     if (run.length === 0) return;
@@ -44377,8 +44377,8 @@ function merge4(src, blocks, join27, cap, lineCut) {
   let wide;
   let cur;
   let curBytes = 0;
-  const emit = (start, end, bytes5) => {
-    out.push({ ord: out.length, text: src.slice(start, end), bytes: bytes5 });
+  const emit = (start, end, bytes6) => {
+    out.push({ ord: out.length, text: src.slice(start, end), bytes: bytes6 });
   };
   for (const b of blocks) {
     if (cur !== void 0 && !join27) {
@@ -44396,15 +44396,15 @@ function merge4(src, blocks, join27, cap, lineCut) {
       cur = void 0;
     }
     let start = b.start;
-    let bytes5 = utf8Bytes(src.slice(b.start, b.end));
-    while (bytes5 > cap) {
+    let bytes6 = utf8Bytes(src.slice(b.start, b.end));
+    while (bytes6 > cap) {
       const cut = cutPoint(src, start, b.end, scratch);
       const nl = lineCut ? src.lastIndexOf("\n", cut.end - 1) : -1;
       if (nl > start) {
         const w = utf8Bytes(src.slice(start, nl + 1));
         emit(start, nl + 1, w);
         start = nl + 1;
-        bytes5 -= w;
+        bytes6 -= w;
         continue;
       }
       if (lineCut) {
@@ -44414,23 +44414,23 @@ function merge4(src, blocks, join27, cap, lineCut) {
         if (w <= MAX_CHUNK_BYTES) {
           emit(start, lineEnd, w);
           start = lineEnd;
-          bytes5 -= w;
+          bytes6 -= w;
           continue;
         }
         wide ??= new Uint8Array(MAX_CHUNK_BYTES);
         const big = cutPoint(src, start, lineEnd, wide);
         emit(start, big.end, big.written);
         start = big.end;
-        bytes5 -= big.written;
+        bytes6 -= big.written;
         continue;
       }
       emit(start, cut.end, cut.written);
       start = cut.end;
-      bytes5 -= cut.written;
+      bytes6 -= cut.written;
     }
     if (start >= b.end) continue;
     cur = { start, end: b.end };
-    curBytes = bytes5;
+    curBytes = bytes6;
   }
   if (cur !== void 0) emit(cur.start, cur.end, curBytes);
   return out;
@@ -44745,6 +44745,36 @@ function betKeyOfLabel(label2) {
   return null;
 }
 
+// src/core/store/ordered-read.ts
+var ORDERED_LINE_BACK = 512;
+function bytes(s) {
+  return Buffer.byteLength(s, "utf8");
+}
+function sourceText(db, id) {
+  const rows = db.raw.prepare("SELECT body FROM chunks WHERE source_id = ? ORDER BY CAST(ord AS INTEGER)").all(id);
+  const parts = [];
+  for (let i = 0; i < rows.length; i++) {
+    const body = rows[i].body;
+    parts.push(body);
+    if (i + 1 < rows.length && !body.endsWith("\n") && bytes(body) < MAX_CHUNK_BYTES - 3) parts.push("\n\n");
+  }
+  return parts.join("");
+}
+function pageStart(buf, offset) {
+  let start = Math.min(offset, buf.length);
+  while (start < buf.length && (buf[start] & 192) === 128) start++;
+  return start;
+}
+function pageEnd(buf, start, cap, head, more) {
+  const total = buf.length;
+  if (head + 1 + (total - start) <= cap) return total;
+  let end = start + cap - head - 1 - more - 1;
+  while (end > start && (buf[end] & 192) === 128) end--;
+  const nl = buf.lastIndexOf(10, end - 1);
+  if (nl >= start && nl + 1 > end - ORDERED_LINE_BACK) end = nl + 1;
+  return end;
+}
+
 // src/core/index/auto-memory.ts
 import { readdirSync as readdirSync4, readFileSync as readFileSync4, statSync as statSync4 } from "node:fs";
 import { join as join6 } from "node:path";
@@ -44809,7 +44839,7 @@ function memoryHits(chunks, q, limit) {
 
 // src/core/index/shape.ts
 var SHAPE_MIN_ROWS = 20;
-var bytes = (s) => Buffer.byteLength(s, "utf8");
+var bytes2 = (s) => Buffer.byteLength(s, "utf8");
 function firstNonSpace(s) {
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
@@ -44840,7 +44870,7 @@ function jsonRows(text) {
 }
 function fitRow(row5, skewed, named2, budget) {
   const whole2 = JSON.stringify(row5);
-  if (bytes(whole2) <= budget) return whole2;
+  if (bytes2(whole2) <= budget) return whole2;
   const own4 = Object.keys(row5);
   const tier = (k) => skewed.includes(k) ? 0 : named2.has(k) ? 1 : typeof row5[k] !== "object" || row5[k] === null ? 2 : 3;
   const order = [...own4].sort((a, b) => tier(a) - tier(b) || own4.indexOf(a) - own4.indexOf(b));
@@ -44848,7 +44878,7 @@ function fitRow(row5, skewed, named2, budget) {
   const chosen = /* @__PURE__ */ new Set();
   let used = 2;
   for (const k of order) {
-    const cost = bytes(field(k)) + (chosen.size > 0 ? 1 : 0);
+    const cost = bytes2(field(k)) + (chosen.size > 0 ? 1 : 0);
     if (used + cost > budget) continue;
     chosen.add(k);
     used += cost;
@@ -44878,7 +44908,7 @@ SELECT COUNT(*) AS n FROM sources
 WHERE (:scope <> 'session' OR session_id = :session_id)
   AND (:scope <> 'worktree' OR worktree = :worktree)
   AND (:source IS NULL OR label = :source)`;
-function bytes2(s) {
+function bytes3(s) {
   return Buffer.byteLength(s, "utf8");
 }
 function reply(text, isError) {
@@ -45081,13 +45111,13 @@ function relevance(db, given, scope, ctx, nm, ms, indexed) {
   if (pages.every((p) => p.length === 0)) return zeroHits(db, scope, ctx, input.source, ms, nm, input.queries, offset);
   const moreLine3 = (q, pos) => "More: " + callText([q], scope, nm.arg, "offset:" + pos);
   let reserve = 0;
-  for (const q of input.queries) reserve += bytes2(moreLine3(q, offset + size)) + 1;
+  for (const q of input.queries) reserve += bytes3(moreLine3(q, offset + size)) + 1;
   const total = input.source === DECISION_SOURCE ? /* @__PURE__ */ new Map() : sourceBytes(db, [...new Set(pages.flat().map((h) => h.sourceId))]);
   const spent = /* @__PURE__ */ new Map();
   const lines = nm.note === null ? [] : [nm.note];
   const more = [];
   const shown2 = /* @__PURE__ */ new Set();
-  let used = nm.note === null ? 0 : bytes2(nm.note) + 1;
+  let used = nm.note === null ? 0 : bytes3(nm.note) + 1;
   let stopped = false;
   input.queries.forEach((q, qi) => {
     const hits = pages[qi];
@@ -45097,7 +45127,7 @@ function relevance(db, given, scope, ctx, nm, ms, indexed) {
     }
     const head = "Query " + JSON.stringify(q) + ":";
     lines.push(head);
-    used += bytes2(head) + 1;
+    used += bytes3(head) + 1;
     const again = /* @__PURE__ */ new Map();
     const mine = /* @__PURE__ */ new Set();
     let cut = -1;
@@ -45110,26 +45140,26 @@ function relevance(db, given, scope, ctx, nm, ms, indexed) {
         continue;
       }
       const line = shownLabel(hit.label, hit.sourceId) + " #" + hit.ord + ": " + hit.snippet;
-      if (used + bytes2(line) + 1 + reserve > OUTPUT_CAP) {
+      if (used + bytes3(line) + 1 + reserve > OUTPUT_CAP) {
         cut = offset + count2(hits, i);
         stopped = true;
         break;
       }
       const room = total.get(hit.sourceId);
-      if (room !== void 0 && mine.has(hit.sourceId) && (spent.get(hit.sourceId) ?? 0) + bytes2(line) + 1 > room * SMALL_SOURCE_SHARE * (qi + 1) / input.queries.length) {
+      if (room !== void 0 && mine.has(hit.sourceId) && (spent.get(hit.sourceId) ?? 0) + bytes3(line) + 1 > room * SMALL_SOURCE_SHARE * (qi + 1) / input.queries.length) {
         cut = offset + count2(hits, i);
         break;
       }
       lines.push(line);
       shown2.add(key);
-      used += bytes2(line) + 1;
-      spent.set(hit.sourceId, (spent.get(hit.sourceId) ?? 0) + bytes2(line) + 1);
+      used += bytes3(line) + 1;
+      spent.set(hit.sourceId, (spent.get(hit.sourceId) ?? 0) + bytes3(line) + 1);
       mine.add(hit.sourceId);
     }
     if (again.size > 0) {
       const line = "Same as above: " + [...again].map(([label2, ords]) => label2 + " (chunk " + ords.join(",") + ")").join("; ");
       lines.push(line);
-      used += bytes2(line) + 1;
+      used += bytes3(line) + 1;
     }
     if (cut >= 0) more.push({ q, pos: cut });
     else if (count2(fetched[qi], fetched[qi].length) > count2(fetched[qi], take[qi])) more.push({ q, pos: offset + count2(fetched[qi], take[qi]) });
@@ -45140,21 +45170,10 @@ function relevance(db, given, scope, ctx, nm, ms, indexed) {
   for (const [pos, qs] of byPos) moreLines.push("More: " + callText(qs, scope, nm.arg, "offset:" + pos));
   return reply(lines.concat(moreLines).join("\n"), false);
 }
-var ORDERED_LINE_BACK = 512;
 var SOURCE_IN_SCOPE = `
 SELECT session_id FROM sources WHERE id = :id
   AND (:scope <> 'session' OR session_id = :session_id)
   AND (:scope <> 'worktree' OR worktree = :worktree)`;
-function sourceText(db, id) {
-  const rows = db.raw.prepare("SELECT body FROM chunks WHERE source_id = ? ORDER BY CAST(ord AS INTEGER)").all(id);
-  const parts = [];
-  for (let i = 0; i < rows.length; i++) {
-    const body = rows[i].body;
-    parts.push(body);
-    if (i + 1 < rows.length && !body.endsWith("\n") && bytes2(body) < MAX_CHUNK_BYTES - 3) parts.push("\n\n");
-  }
-  return parts.join("");
-}
 function orderedRead(db, input, scope, ctx, nm) {
   const pick4 = nm.pick;
   if (pick4 === null || pick4.id === null || input.source === void 0 || input.source === DECISION_SOURCE) return null;
@@ -45165,19 +45184,12 @@ function orderedRead(db, input, scope, ctx, nm) {
   const total = buf.length;
   if (total === 0) return null;
   const name = isLongLabel(pick4.label) ? shownLabel(pick4.label, pick4.id) : JSON.stringify(pick4.label);
-  let start = Math.min(input.offset ?? 0, total);
-  while (start < total && (buf[start] & 192) === 128) start++;
+  const start = pageStart(buf, input.offset ?? 0);
   if (start >= total) return reply("No more text past offset " + start + " in source " + name + " (" + total + " B).", false);
   const note = nm.note === null ? "" : " " + nm.note;
   const headOf2 = (end2) => "Source " + name + " in order, bytes " + start + "-" + end2 + " of " + total + ":" + note;
   const moreOf = (end2) => "More: " + callText([""], scope, nm.arg, "offset:" + end2);
-  let end = total;
-  if (bytes2(headOf2(total)) + 1 + (total - start) > OUTPUT_CAP) {
-    end = start + OUTPUT_CAP - bytes2(headOf2(total)) - 1 - bytes2(moreOf(total)) - 1;
-    while (end > start && (buf[end] & 192) === 128) end--;
-    const nl = buf.lastIndexOf(10, end - 1);
-    if (nl >= start && nl + 1 > end - ORDERED_LINE_BACK) end = nl + 1;
-  }
+  const end = pageEnd(buf, start, OUTPUT_CAP, bytes3(headOf2(total)), bytes3(moreOf(total)));
   const text = buf.subarray(start, end).toString("utf8");
   const key = end * 2 >= total ? betKeyOfLabel(pick4.label) : null;
   if (key !== null && !isLostBet(db, row5.session_id, key)) nm.lost = { sessionId: row5.session_id, key, source: sourceHandle(pick4.id) };
@@ -45193,9 +45205,9 @@ function timeline(db, input, scope, ctx, nm, ms) {
   const page2 = ftsQueryTimeline(db, scope, ctx.project, ctx.sessionId, SEARCH_PAGE_SIZE, input.after ?? null, input.source, ms.rows);
   if (page2.rows.length === 0) return zeroHits(db, scope, ctx, input.source, ms, nm, input.queries);
   const moreLine3 = (ts) => "more: " + callText(input.queries, scope, nm.arg, 'sort:"timeline", after:' + ts);
-  const reserve = bytes2(moreLine3(page2.rows[page2.rows.length - 1].ts)) + 1;
+  const reserve = bytes3(moreLine3(page2.rows[page2.rows.length - 1].ts)) + 1;
   const lines = nm.note === null ? [] : [nm.note];
-  let used = nm.note === null ? 0 : bytes2(nm.note) + 1;
+  let used = nm.note === null ? 0 : bytes3(nm.note) + 1;
   let lastTs = null;
   let more = page2.more;
   let i = 0;
@@ -45206,7 +45218,7 @@ function timeline(db, input, scope, ctx, nm, ms) {
     while (i < page2.rows.length && page2.rows[i].ts === ts) {
       const line = timelineLine(page2.rows[i]);
       group.push(line);
-      groupBytes += bytes2(line) + 1;
+      groupBytes += bytes3(line) + 1;
       i += 1;
     }
     if (lastTs !== null && used + groupBytes + reserve > OUTPUT_CAP) {
@@ -45407,7 +45419,7 @@ function indexCombined(db, ctx, label2, ran, deadline, budgetBytes) {
   const stop = flush() ? null : "deadline";
   return { bodies, raw, ids, indexed, total, stop };
 }
-function bytes3(s) {
+function bytes4(s) {
   return Buffer.byteLength(s, "utf8");
 }
 function answer2(db, ctx, ownIds, queries, share, own4) {
@@ -45417,8 +45429,8 @@ function answer2(db, ctx, ownIds, queries, share, own4) {
     if (ctx.signal.aborted) break;
     let hits = ownIds.length === 0 ? [] : ftsQuery(db, q, "session", ctx.project, ctx.sessionId, SEARCH_PAGE_SIZE, 0, void 0, ownIds);
     if (hits.length === 0) hits = ftsQuery(db, q, "session", ctx.project, ctx.sessionId, SEARCH_PAGE_SIZE, 0);
-    const head = "## " + (bytes3(q) > ECHO_MAX_BYTES ? "query " + (qi + 1) : q);
-    let used = bytes3(head) + 1;
+    const head = "## " + (bytes4(q) > ECHO_MAX_BYTES ? "query " + (qi + 1) : q);
+    let used = bytes4(head) + 1;
     const body = [];
     for (const h of hits) {
       const key = chunkKey(h.sourceId, h.ord);
@@ -45428,7 +45440,7 @@ function answer2(db, ctx, ownIds, queries, share, own4) {
         seen.add(key);
         continue;
       }
-      const cost = bytes3(text) + 1;
+      const cost = bytes4(text) + 1;
       if (used + cost > share) continue;
       seen.add(key);
       body.push(text);
@@ -45471,14 +45483,14 @@ async function runBatch(input, ctx, boundMs, budgetBytes) {
       const timeout = formatError3("TIMEOUT", { ms: boundMs });
       const cause = stop ?? (ctx.signal.aborted ? CANCELLED_LINE : idx.stop === "deadline" ? timeout : null);
       notice = cut === null ? stop : cause === null ? cut : cause + " " + cut;
-      const fixed = (exitLine === null ? 0 : bytes3(exitLine) + 1) + (notice === null ? 0 : bytes3(notice) + 1) + bytes3(footer);
+      const fixed = (exitLine === null ? 0 : bytes4(exitLine) + 1) + (notice === null ? 0 : bytes4(notice) + 1) + bytes4(footer);
       const share = Math.floor((OUTPUT_CAP - fixed) / queries.length);
       const answered = answer2(db, ctx, idx.ids, queries, share, idx.bodies);
       sections = answered.lines;
       const unseen = [...idx.bodies].filter(([k, text]) => text !== "" && !answered.seen.has(k)).map(([k]) => idx.raw.get(k));
-      const unseenBytes = unseen.reduce((n, t) => n + bytes3(t) + 1, 0);
+      const unseenBytes = unseen.reduce((n, t) => n + bytes4(t) + 1, 0);
       if (unseen.length === 0 && cut === null) showMore = false;
-      else if (cut === null && unseenBytes <= bytes3(footer) + 1) {
+      else if (cut === null && unseenBytes <= bytes4(footer) + 1) {
         showMore = false;
         sections = [...sections, ...unseen.map((t) => t.endsWith(LINE_SEP) ? t.slice(0, -1) : t)];
       } else showMore = true;
@@ -49700,9 +49712,9 @@ function sourceName(source) {
   const name = at > 0 ? last2.slice(0, at) : last2;
   return name.endsWith(".git") ? name.slice(0, -4) : name;
 }
-function isOwn(source, pkgDir) {
+function isOwn(source, pkgDir, base) {
   if (typeof source !== "string") return false;
-  return real2(source) === real2(pkgDir) || sourceName(source) === SERVER_KEY;
+  return real2(path4.resolve(base, source)) === real2(pkgDir) || sourceName(source) === SERVER_KEY;
 }
 function ownEntries(src, pkgDir) {
   const list3 = hostConfigValueAt(src.doc, [PI_PACKAGES_KEY]);
@@ -49710,7 +49722,7 @@ function ownEntries(src, pkgDir) {
   const out = [];
   for (const e of list3) {
     const obj = typeof e === "object" && e !== null && !Array.isArray(e) ? e : void 0;
-    if (!isOwn(obj ? obj[PI_PACKAGE_SOURCE_KEY] : e, pkgDir)) continue;
+    if (!isOwn(obj ? obj[PI_PACKAGE_SOURCE_KEY] : e, pkgDir, path4.dirname(src.file))) continue;
     const ext = obj?.[EXTENSIONS_KEY];
     out.push({ source: src, patterns: Array.isArray(ext) ? ext.filter((x) => typeof x === "string") : void 0 });
   }
@@ -53533,10 +53545,10 @@ async function doctorReply(ctx, host) {
   const known = projectOrMissing(ctx);
   info.push(...replaceTriggerInfoLines(adapter.id, host.env, "missing" in known ? host.env.CLAUDE_PROJECT_DIR : known.project.worktree));
   const whole2 = [envLine2, table3, ...docs, ...info, ...notes].join("\n");
-  const bytes5 = Buffer.byteLength(whole2, "utf8");
-  if (bytes5 <= REPORT_CAP) return { text: whole2, isError: false, sandboxBytes: bytes5 };
+  const bytes6 = Buffer.byteLength(whole2, "utf8");
+  if (bytes6 <= REPORT_CAP) return { text: whole2, isError: false, sandboxBytes: bytes6 };
   const p = known;
-  if ("missing" in p) return { text: whole2, isError: false, sandboxBytes: bytes5 };
+  if ("missing" in p) return { text: whole2, isError: false, sandboxBytes: bytes6 };
   const db = await openDb(p.project);
   try {
     indexText(db, p.project, ctx.sessionId, REPORT_SOURCE_LABEL, whole2, "text");
@@ -53544,7 +53556,7 @@ async function doctorReply(ctx, host) {
     closeDb(db);
   }
   const text = [envLine2, buildReportHead(input), ...docs, ...info, ...notes].join("\n");
-  return { text, isError: false, sandboxBytes: bytes5 };
+  return { text, isError: false, sandboxBytes: bytes6 };
 }
 function ompCommand(rows, failed) {
   if (!failed) return OMP_LIST_COMMAND;
@@ -58988,14 +59000,14 @@ async function handler4(input, ctx) {
     const db = await openDb(ctx.project);
     let sources = 0;
     let chunks = 0;
-    let bytes5 = 0;
+    let bytes6 = 0;
     let lastId = 0;
     const notes = [];
     try {
       for (const it of items) {
         const text = it.read();
         if (text === void 0) continue;
-        bytes5 += Buffer.byteLength(text, "utf8");
+        bytes6 += Buffer.byteLength(text, "utf8");
         if (it.kind === "html") {
           let readable;
           try {
@@ -59033,7 +59045,7 @@ async function handler4(input, ctx) {
     return {
       text: capBytes(line, OUTPUT_CAP).text,
       isError: false,
-      sandboxBytes: bytes5,
+      sandboxBytes: bytes6,
       journal: { kind: "index", key: from, path: got.file ?? from, exit_code: null }
     };
   } catch (err) {
@@ -59119,9 +59131,9 @@ function firstLine3(body) {
   return (start === 0 && nl < 0 ? body : body.slice(start, nl < 0 ? body.length : nl)).replaceAll("\r", " ");
 }
 function make(section, row5, text, repeatCount, query) {
-  const bytes5 = Buffer.byteLength(text, "utf8");
-  if (bytes5 < 1) throw new Error("compaction: empty candidate line (DECISIONS-r9 M9).");
-  return { section, seq: row5.seq, turn: row5.turn, text, bytes: bytes5, repeatCount, pinned: section === "last_request", query };
+  const bytes6 = Buffer.byteLength(text, "utf8");
+  if (bytes6 < 1) throw new Error("compaction: empty candidate line (DECISIONS-r9 M9).");
+  return { section, seq: row5.seq, turn: row5.turn, text, bytes: bytes6, repeatCount, pinned: section === "last_request", query };
 }
 function capSection(list3) {
   return list3.length > MAX_CANDIDATES ? list3.slice(list3.length - MAX_CANDIDATES) : list3;
@@ -59534,8 +59546,8 @@ function int4(n) {
 function count(n) {
   return n < STATS_MILLION ? int4(n) : (n / STATS_MILLION).toFixed(1) + "M";
 }
-function bytes4(n) {
-  if (n < 0) return "-" + bytes4(-n);
+function bytes5(n) {
+  if (n < 0) return "-" + bytes5(-n);
   if (n < STATS_KIB) return int4(n) + " B";
   let v = n / STATS_KIB;
   let u = 0;
@@ -59572,7 +59584,7 @@ function plural(n, word) {
 function table2(title, rows) {
   const max = Math.max(0, ...rows.map((r) => r.saved));
   const head = "  " + title.padEnd(LABEL_W) + right("Calls", STATS_CALLS_W) + right("Made", NUM_W) + right("Sent", NUM_W) + right("Kept out", NUM_W) + right("%", PCT_W);
-  return [head, ...rows.map((r) => ("  " + label(r.name) + right(count(r.calls), STATS_CALLS_W) + right(bytes4(r.produced), NUM_W) + right(bytes4(r.returned), NUM_W) + right(bytes4(r.saved), NUM_W) + right(pct(r), PCT_W) + " " + bar(r.saved, max, STATS_ROW_BAR)).trimEnd())];
+  return [head, ...rows.map((r) => ("  " + label(r.name) + right(count(r.calls), STATS_CALLS_W) + right(bytes5(r.produced), NUM_W) + right(bytes5(r.returned), NUM_W) + right(bytes5(r.saved), NUM_W) + right(pct(r), PCT_W) + " " + bar(r.saved, max, STATS_ROW_BAR)).trimEnd())];
 }
 function bySaved(a, b) {
   return b.saved - a.saved || b.produced - a.produced || a.returned - b.returned || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
@@ -59653,13 +59665,13 @@ function lastDays(week, allCalls) {
   const head = `Last ${STATS_DAYS} days of use \xB7 ${ymd(week[0].day)} to ${ymd(week[week.length - 1].day)}`;
   const card = calls < allCalls ? [
     cards(["Kept out", "Tokens kept out", "Calls", "Kept out per call"]),
-    cards([bytes4(all), "about " + tokens(all / STATS_BYTES_PER_TOKEN), count(calls), bytes4(calls > 0 ? all / calls : 0)]),
+    cards([bytes5(all), "about " + tokens(all / STATS_BYTES_PER_TOKEN), count(calls), bytes5(calls > 0 ? all / calls : 0)]),
     ""
   ] : [];
   return [
     head,
     ...card,
-    ...week.flatMap((d, i) => saved[i] > 0 ? ["  " + mmdd(d.day) + " " + stack(STATS_WAYS.map(([w]) => d.ways[w]), max, STATS_DAY_BAR).padEnd(STATS_DAY_BAR) + right(bytes4(saved[i]), NUM_W)] : []),
+    ...week.flatMap((d, i) => saved[i] > 0 ? ["  " + mmdd(d.day) + " " + stack(STATS_WAYS.map(([w]) => d.ways[w]), max, STATS_DAY_BAR).padEnd(STATS_DAY_BAR) + right(bytes5(saved[i]), NUM_W)] : []),
     "  " + STATS_WAYS.map(([, ch, name]) => `${ch} ${name}`).join("  "),
     ""
   ];
@@ -59686,9 +59698,9 @@ function report(f, sessionId, agent) {
   const lines = [
     ...head,
     `${scopeName} \xB7 ${plural(focus.calls, "call")}${extra}`,
-    `  ${bytes4(focus.produced)} became ${bytes4(focus.returned)}: ${bytes4(focus.saved)} kept out (${pct(focus)})`,
-    "  " + "Without context-mode".padEnd(LABEL_W) + "|" + bar(focus.produced, top, STATS_HEAD_BAR, "\u2588", "\u2591") + "|" + right(bytes4(focus.produced), NUM_W),
-    "  " + "With context-mode".padEnd(LABEL_W) + "|" + bar(focus.returned, top, STATS_HEAD_BAR, "\u2588", "\u2591") + "|" + right(bytes4(focus.returned), NUM_W),
+    `  ${bytes5(focus.produced)} became ${bytes5(focus.returned)}: ${bytes5(focus.saved)} kept out (${pct(focus)})`,
+    "  " + "Without context-mode".padEnd(LABEL_W) + "|" + bar(focus.produced, top, STATS_HEAD_BAR, "\u2588", "\u2591") + "|" + right(bytes5(focus.produced), NUM_W),
+    "  " + "With context-mode".padEnd(LABEL_W) + "|" + bar(focus.returned, top, STATS_HEAD_BAR, "\u2588", "\u2591") + "|" + right(bytes5(focus.returned), NUM_W),
     ...focus.saved > 0 ? [windowLine(focus.saved), STATS_TOKEN_NOTE] : [],
     ...hookLine(f.redirected, f.replaced),
     "",
@@ -59702,7 +59714,7 @@ function report(f, sessionId, agent) {
     "",
     ...f.top.length > 0 ? [
       "Largest single outputs (made \u2192 sent to the chat)",
-      ...f.top.map((t) => "  " + label(toolName(t.name)) + right(bytes4(t.produced), NUM_W) + " \u2192 " + right(bytes4(t.returned), NUM_W)),
+      ...f.top.map((t) => "  " + label(toolName(t.name)) + right(bytes5(t.produced), NUM_W) + " \u2192 " + right(bytes5(t.returned), NUM_W)),
       ""
     ] : []
   ];
@@ -59721,8 +59733,8 @@ function report(f, sessionId, agent) {
   }
   lines.push("", ...STATS_JOURNAL_HINTS.map((h) => "  " + h), "");
   lines.push(
-    "  " + "Index and search".padEnd(LABEL_W) + `${plural(f.sources.count, "source")} \xB7 ${plural(f.sources.chunks, "chunk")} \xB7 ${bytes4(f.sources.bytes)} \xB7 ${plural(f.tools.find((t) => t.name === "ctx_search")?.calls ?? 0, "ctx_search call")}`,
-    "  " + "Database file".padEnd(LABEL_W) + bytes4(f.dbBytes),
+    "  " + "Index and search".padEnd(LABEL_W) + `${plural(f.sources.count, "source")} \xB7 ${plural(f.sources.chunks, "chunk")} \xB7 ${bytes5(f.sources.bytes)} \xB7 ${plural(f.tools.find((t) => t.name === "ctx_search")?.calls ?? 0, "ctx_search call")}`,
+    "  " + "Database file".padEnd(LABEL_W) + bytes5(f.dbBytes),
     "  " + "Sessions".padEnd(LABEL_W) + `${int4(f.sessions)} \xB7 agents ${int4(f.agents)} \xB7 active days ${int4(f.days)}`,
     "",
     STATS_FOOTER_URL,

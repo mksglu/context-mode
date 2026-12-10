@@ -17,6 +17,9 @@ var INDEX_WRITE_CHUNK = 1048576;
 var RANGE_READ_TOOLS = Object.freeze(["Read", "view"]);
 var READ_RANGE_KEYS = Object.freeze(["offset", "limit", "view_range"]);
 var SKILL_LOAD_TOOLS = Object.freeze(["Skill"]);
+function SEARCH_TWIN_CALL(searchPath, handle, terms, projectDir) {
+  return "node " + shellWord(searchPath) + " " + handle + " " + shellWord(terms) + " " + shellWord(projectDir);
+}
 function shellWord(s) {
   return "'" + s.split("'").join("'\\''") + "'";
 }
@@ -186,7 +189,7 @@ var PATHEXT_DEFAULT = ".COM;.EXE;.BAT;.CMD";
 var SOURCE_LABEL_MAX_CHARS = 80;
 var PLAIN_OUTPUT_ENV = Object.freeze({ NO_COLOR: "1", FORCE_COLOR: "0" });
 var RUN_USAGE_LINE = "Usage: run.mjs <base64>";
-var SEARCH_USAGE_LINE = "Usage: search.mjs <source-id> <terms> [project-dir]";
+var SEARCH_USAGE_LINE = "Usage: search.mjs <source-id> <terms> [project-dir] [offset]";
 var RUN_FAIL_EXIT = 1;
 var RUN_TIMEOUT_EXIT = 124;
 var RUN_LABEL_PREFIX = "run.mjs:";
@@ -203,6 +206,7 @@ var REQUIRE_SECURITY_ENV = "CONTEXT_MODE_REQUIRE_SECURITY";
 var AGENT_FILE_EXT = ".md";
 var PROJECT_PLUGIN_SCOPES = Object.freeze(["local", "project"]);
 var PLUGIN_SCOPE_RANK = Object.freeze({ local: 0, project: 1, user: 2, managed: 2 });
+var MCP_SERVER_TOOL_PREFIX = "mcp__";
 var SCRIPT_CALL_ID_PREFIXES = Object.freeze(["repl_", "toolu_cc_"]);
 var MCP_HINT_EVERY_DEFAULT = 10;
 function readHintEvery(raw) {
@@ -302,6 +306,8 @@ var READ_MEDIA_BY_AGENT = Object.freeze({
 });
 var EDIT_TOOLS = Object.freeze(["Write", "Edit"]);
 var EDIT_PATH_KEYS = Object.freeze(["file_path", "path"]);
+var LOSTBET_META_PREFIX = "lostbet:";
+var SUBAGENT_SOURCE_PREFIX = "subagent:";
 var STATS_COLUMNS = Object.freeze(["Scope", "Produced", "Returned", "Saved", "Reduction %"]);
 var STATS_EMPTY_LINES = Object.freeze([
   "Ready. Your savings show up here after the first tool call.",
@@ -346,6 +352,7 @@ var DOCTOR_LABEL = Object.freeze({
   D11: "shell"
 });
 var ECHO_MAX_BYTES = 256;
+var LABEL_PREVIEW_BYTES = 32;
 var REPORT_SOURCE_LABEL = "ctx_doctor:report";
 var REPORT_POINTER = `ctx_search({queries:["FAIL","PASS","UNKNOWN"], source:${JSON.stringify(REPORT_SOURCE_LABEL)}})`;
 var GIT_LS_REMOTE_TAG_ARGS = Object.freeze(["--tags", "--refs"]);
@@ -2136,6 +2143,18 @@ function closeDb(db) {
   } catch {
   }
 }
+function inWrite(db, fn) {
+  return db.raw.isTransaction ? fn(db) : withWrite(db, fn);
+}
+function metaGet(db, key) {
+  const row = db.raw.prepare("SELECT value FROM meta WHERE key = ?").get(key);
+  return row === void 0 ? null : row.value;
+}
+function metaSet(db, key, v) {
+  inWrite(db, (h) => {
+    h.raw.prepare("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, v);
+  });
+}
 
 // src/core/store/words.ts
 var WORD_RANGES = Object.freeze([
@@ -3873,6 +3892,36 @@ function parseSourceHandle(s) {
   }
   return n > 0 && sourceHandle(n) === s ? n : null;
 }
+function groupDigits(n) {
+  const s = String(Math.trunc(n));
+  let out = "";
+  for (let i = 0; i < s.length; i++) {
+    if (i > 0 && (s.length - i) % 3 === 0) out += ",";
+    out += s[i];
+  }
+  return out;
+}
+function headBytes(s, max) {
+  let out = "";
+  let used = 0;
+  for (const ch of s) {
+    const n = Buffer.byteLength(ch, "utf8");
+    if (used + n > max) break;
+    out += ch;
+    used += n;
+  }
+  return out;
+}
+function isLongLabel(label) {
+  return Buffer.byteLength(label, "utf8") > ECHO_MAX_BYTES;
+}
+function labelPreview(label) {
+  return "label (" + groupDigits(Buffer.byteLength(label, "utf8")) + " B): " + headBytes(label, LABEL_PREVIEW_BYTES) + "\u2026";
+}
+function shownLabel(label, id) {
+  if (!isLongLabel(label)) return label;
+  return (id === null ? "" : sourceHandle(id) + " ") + "[" + labelPreview(label) + "]";
+}
 
 // src/core/index/select.ts
 var READ_CHUNKS = "SELECT ord, body FROM chunks WHERE source_id = ?";
@@ -3911,6 +3960,61 @@ function moreLine(intent, label) {
   const source = label === void 0 ? "" : ", source:" + JSON.stringify(label);
   const query = Buffer.byteLength(intent, "utf8") > ECHO_MAX_BYTES ? "..." : JSON.stringify(intent);
   return "ctx_search({queries:[" + query + "]" + source + "})";
+}
+
+// src/core/store/lost-bet.ts
+function lostKey(sessionId, key) {
+  return LOSTBET_META_PREFIX + sessionId + ":" + key;
+}
+function isLostBet(db, sessionId, key) {
+  return sessionId !== "" && metaGet(db, lostKey(sessionId, key)) !== null;
+}
+function markLostBet(db, sessionId, key, reason, source) {
+  if (sessionId === "" || key === "") return;
+  try {
+    metaSet(db, lostKey(sessionId, key), JSON.stringify({ at: Date.now(), reason, source }));
+  } catch {
+  }
+}
+function betKeyOfLabel(label) {
+  if (label.startsWith(SUBAGENT_SOURCE_PREFIX)) return null;
+  const hash = label.lastIndexOf("#");
+  if (hash <= 0) return null;
+  const stem = label.slice(0, hash);
+  const colon = stem.indexOf(":");
+  if (colon <= 0) return null;
+  if (colon + 1 < stem.length || stem.startsWith(MCP_SERVER_TOOL_PREFIX)) return stem;
+  return null;
+}
+
+// src/core/store/ordered-read.ts
+var ORDERED_LINE_BACK = 512;
+function bytes(s) {
+  return Buffer.byteLength(s, "utf8");
+}
+function sourceText(db, id) {
+  const rows = db.raw.prepare("SELECT body FROM chunks WHERE source_id = ? ORDER BY CAST(ord AS INTEGER)").all(id);
+  const parts = [];
+  for (let i = 0; i < rows.length; i++) {
+    const body = rows[i].body;
+    parts.push(body);
+    if (i + 1 < rows.length && !body.endsWith("\n") && bytes(body) < MAX_CHUNK_BYTES - 3) parts.push("\n\n");
+  }
+  return parts.join("");
+}
+function pageStart(buf, offset) {
+  let start = Math.min(offset, buf.length);
+  while (start < buf.length && (buf[start] & 192) === 128) start++;
+  return start;
+}
+function pageEnd(buf, start, cap, head2, more) {
+  const total = buf.length;
+  if (head2 + 1 + (total - start) <= cap) return total;
+  let end = start + cap - head2 - 1 - more - 1;
+  while (end > start && (buf[end] & 192) === 128) end--;
+  const nl = buf.lastIndexOf(10, end - 1);
+  if (nl >= start && nl + 1 > end - ORDERED_LINE_BACK) end = nl + 1;
+  return end;
 }
 
 // src/core/policy/decide.ts
@@ -5757,9 +5861,9 @@ function isMediaRead(agent, abs) {
   const ext = extname2(abs).toLowerCase();
   const named = types.filter((t) => READ_MEDIA_TYPES[t].exts.includes(ext));
   if (named.length === 0) return false;
-  const bytes2 = head(abs);
-  if (bytes2 === null) return false;
-  return named.some((t) => READ_MEDIA_TYPES[t].sig.every((s) => s.bytes.every((b, i) => bytes2[s.at + i] === b)));
+  const bytes3 = head(abs);
+  if (bytes3 === null) return false;
+  return named.some((t) => READ_MEDIA_TYPES[t].sig.every((s) => s.bytes.every((b, i) => bytes3[s.at + i] === b)));
 }
 
 // src/core/policy/decide.ts
@@ -6673,8 +6777,8 @@ function mdChunks(src, cap, lineCut) {
   const stack = [];
   let title = "";
   let run = [];
-  const push2 = (text, bytes2) => {
-    out.push({ ord: out.length, text, bytes: bytes2, title });
+  const push2 = (text, bytes3) => {
+    out.push({ ord: out.length, text, bytes: bytes3, title });
   };
   const flush = () => {
     if (run.length === 0) return;
@@ -6914,8 +7018,8 @@ function merge(src, blocks, join8, cap, lineCut) {
   let wide;
   let cur;
   let curBytes = 0;
-  const emit = (start, end, bytes2) => {
-    out.push({ ord: out.length, text: src.slice(start, end), bytes: bytes2 });
+  const emit = (start, end, bytes3) => {
+    out.push({ ord: out.length, text: src.slice(start, end), bytes: bytes3 });
   };
   for (const b of blocks) {
     if (cur !== void 0 && !join8) {
@@ -6933,15 +7037,15 @@ function merge(src, blocks, join8, cap, lineCut) {
       cur = void 0;
     }
     let start = b.start;
-    let bytes2 = utf8Bytes(src.slice(b.start, b.end));
-    while (bytes2 > cap) {
+    let bytes3 = utf8Bytes(src.slice(b.start, b.end));
+    while (bytes3 > cap) {
       const cut = cutPoint(src, start, b.end, scratch);
       const nl = lineCut ? src.lastIndexOf("\n", cut.end - 1) : -1;
       if (nl > start) {
         const w = utf8Bytes(src.slice(start, nl + 1));
         emit(start, nl + 1, w);
         start = nl + 1;
-        bytes2 -= w;
+        bytes3 -= w;
         continue;
       }
       if (lineCut) {
@@ -6951,23 +7055,23 @@ function merge(src, blocks, join8, cap, lineCut) {
         if (w <= MAX_CHUNK_BYTES) {
           emit(start, lineEnd, w);
           start = lineEnd;
-          bytes2 -= w;
+          bytes3 -= w;
           continue;
         }
         wide ??= new Uint8Array(MAX_CHUNK_BYTES);
         const big = cutPoint(src, start, lineEnd, wide);
         emit(start, big.end, big.written);
         start = big.end;
-        bytes2 -= big.written;
+        bytes3 -= big.written;
         continue;
       }
       emit(start, cut.end, cut.written);
       start = cut.end;
-      bytes2 -= cut.written;
+      bytes3 -= cut.written;
     }
     if (start >= b.end) continue;
     cur = { start, end: b.end };
-    curBytes = bytes2;
+    curBytes = bytes3;
   }
   if (cur !== void 0) emit(cur.start, cur.end, curBytes);
   return out;
@@ -7028,7 +7132,7 @@ function sourceLabel(command) {
 function moreLine2(bundleDir, sourceId, terms) {
   return RUN_MORE_PREFIX + shellWord(join7(bundleDir, SEARCH_WRAPPER_FILE)) + " " + sourceId + " " + shellWord(terms);
 }
-function bytes(s) {
+function bytes2(s) {
   return Buffer.byteLength(s, "utf8");
 }
 async function runWrapperMain(argv, env) {
@@ -7064,13 +7168,13 @@ async function runWrapperMain(argv, env) {
     if (r.exitCode === null) throw new CtxError("SPAWN_FAILED", { detail: runtime + " gave no exit code in " + cwd });
     const exitCode = r.exitCode;
     const combined = r.stdout.toString("utf8") + (exitCode !== 0 ? r.stderr.toString("utf8") : "");
-    const head2 = "exit " + exitCode + " \xB7 " + bytes(combined) + " B";
+    const head2 = "exit " + exitCode + " \xB7 " + bytes2(combined) + " B";
     const db = await openDb(project);
     let text;
     try {
       const { sourceId } = indexText(db, project, sessionId, sourceLabel(command), combined, "text");
       const more = moreLine2(dirname4(argv[1] ?? ""), sourceId, description);
-      const picked = selectChunks(db, sourceId, description, OUTPUT_CAP - bytes(head2) - bytes(more) - 2);
+      const picked = selectChunks(db, sourceId, description, OUTPUT_CAP - bytes2(head2) - bytes2(more) - 2);
       text = head2 + "\n" + picked.text + (picked.more === null ? "" : "\n" + more);
     } finally {
       closeDb(db);
@@ -7086,14 +7190,18 @@ async function searchWrapperMain(argv, _env) {
   const id = raw.startsWith(SOURCE_ID_PREFIX) ? parseSourceHandle(raw) ?? -1 : Number(raw);
   const terms = argv[3] ?? "";
   const dir = argv[4] ?? "";
-  if (raw === "" || !Number.isSafeInteger(id) || id < 0) {
+  const offset = Number(argv[5] ?? "0");
+  if (raw === "" || !Number.isSafeInteger(id) || id < 0 || !Number.isSafeInteger(offset) || offset < 0) {
     return exit(RUN_FAIL_EXIT, "", SEARCH_USAGE_LINE + "\n");
   }
   try {
-    const db = await openDb(projectOf(argv, dir !== "" ? dir : process.cwd()));
+    const projectDir = dir !== "" ? dir : process.cwd();
+    const db = await openDb(projectOf(argv, projectDir));
     let text;
     try {
-      text = selectChunks(db, id, terms, OUTPUT_CAP).text;
+      const searchPath = join7(dirname4(argv[1] ?? ""), SEARCH_WRAPPER_FILE);
+      const ordered = terms.trim() === "" ? orderedPage(db, id, offset, (end) => "More: " + SEARCH_TWIN_CALL(searchPath, sourceHandle(id), "", projectDir) + " " + end) : null;
+      text = ordered ?? selectChunks(db, id, terms, OUTPUT_CAP).text;
     } finally {
       closeDb(db);
     }
@@ -7102,6 +7210,21 @@ async function searchWrapperMain(argv, _env) {
     if (err instanceof CtxError) return exit(RUN_FAIL_EXIT, "", err.toLine() + "\n");
     throw err;
   }
+}
+function orderedPage(db, id, offset, moreOf) {
+  const row = db.raw.prepare("SELECT session_id, label FROM sources WHERE id = ?").get(id);
+  if (row === void 0) return null;
+  const buf = Buffer.from(sourceText(db, id), "utf8");
+  const total = buf.length;
+  if (total === 0) return null;
+  const name = isLongLabel(row.label) ? shownLabel(row.label, id) : JSON.stringify(row.label);
+  const start = pageStart(buf, offset);
+  if (start >= total) return "No more text past offset " + start + " in source " + name + " (" + total + " B).";
+  const headOf = (end2) => "Source " + name + " in order, bytes " + start + "-" + end2 + " of " + total + ":";
+  const end = pageEnd(buf, start, OUTPUT_CAP - 1, bytes2(headOf(total)), bytes2(moreOf(total)));
+  const key = end * 2 >= total ? betKeyOfLabel(row.label) : null;
+  if (key !== null && !isLostBet(db, row.session_id, key)) markLostBet(db, row.session_id, key, "ordered-read", sourceHandle(id));
+  return headOf(end) + "\n" + buf.subarray(start, end).toString("utf8") + (end < total ? "\n" + moreOf(end) : "");
 }
 
 // src/entries/run.ts
