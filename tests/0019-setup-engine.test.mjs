@@ -1199,6 +1199,68 @@ exit 0`);
     }
   });
 
+  // #1475 (Windows, node 24.20.0, @openai/codex 0.175.0, @google/gemini-cli 0.73.0): setup said "codex FAIL list: codex
+  // mcp get context-mode --json does not find context-mode: file:///C:/.../codex.js:108 throw new Error( ^ (rolled back)"
+  // and "gemini FAIL gemini extensions link <pkg> --consent exited 1: node:internal/modules/cjs/loader:1568 ...", each
+  // with "Fix: context-mode setup --agents <id>" (a loop). Neither host could start: codex's npm launcher throws when its
+  // platform package is gone (bin/codex.js l.108), and npm's gemini shim runs a bundle/gemini.js that is gone. Node prints
+  // the file:line, the source line and "^" before the cause, so the first 3 lines hold no cause. That is a broken host
+  // install with the host's own fix (D-SETUP-HOST-BROKEN-1): SKIPPED with the native npm install line and the host's line,
+  // nothing left on disk, the run does not fail on it, and doctor says the same. Text as the windows-latest repro printed it.
+  const CODEX_NO_PLATFORM = (eol) => ["file:///C:/npm/prefix/node_modules/@openai/codex/bin/codex.js:108", "  throw new Error(", "        ^", "",
+    "Error: Missing optional dependency @openai/codex-win32-x64. Reinstall Codex: npm install -g @openai/codex@latest",
+    "    at findCodexExecutable (file:///C:/npm/prefix/node_modules/@openai/codex/bin/codex.js:108:9)",
+    "    at file:///C:/npm/prefix/node_modules/@openai/codex/bin/codex.js:113:20", "", "Node.js v24.20.0"].join(eol);
+  const GEMINI_NO_BUNDLE = (eol, file) => ["node:internal/modules/cjs/loader:1568", "  throw err;", "  ^", "",
+    `Error: Cannot find module '${file}'`, "    at Module._resolveFilename (node:internal/modules/cjs/loader:1564:15)",
+    "    at Module._load (node:internal/modules/cjs/loader:1341:5)", "    at node:internal/main/run_main_module:33:47 {",
+    "  code: 'MODULE_NOT_FOUND',", "  requireStack: []", "}", "", "Node.js v24.20.0"].join(eol);
+  const crashBin = (s, name, log, text) => {
+    const file = path.join(s.root, `${name}.crash`);
+    writeFileSync(file, text + "\n");
+    fakeBin(s.root, name, `echo "$@" >> "${log}"\ncat "${file}" >&2\nexit 1`);
+  };
+  for (const [eol, variant] of [["\n", "LF"], ["\r\n", "CRLF"]]) {
+    test(`[#1475] setup and doctor: a codex whose launcher has no platform package is SKIPPED with npm install -g @openai/codex@latest and codex's own line, nothing left on disk (${variant}; D-SETUP-HOST-BROKEN-1)`, SKIP_SH_1413, async (t) => {
+      const s = sandbox(t);
+      const log = path.join(s.root, "codex.log");
+      crashBin(s, "codex", log, CODEX_NO_PLATFORM(eol));
+      const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["codex"], runId: "r" });
+      const a = res.agents[0];
+      assert.equal(a.status, "SKIPPED", JSON.stringify(a, null, 2));
+      assert.ok(a.reason.startsWith("host broken: run npm install -g @openai/codex@latest"), a.reason);
+      assert.ok(a.reason.includes("Missing optional dependency @openai/codex-win32-x64"), `the reason holds codex's own cause line: ${a.reason}`);
+      assert.equal(a.reason.includes("does not find context-mode"), false, `codex never ran, so it found nothing: ${a.reason}`);
+      assert.equal(a.fix, undefined, `no setup fix line for a host that cannot start: ${a.fix}`);
+      assert.equal(res.exitCode, 0);
+      assert.equal(existsSync(path.join(s.home, ".codex", "config.toml")), false, "no codex entry left for a host that cannot start");
+      const doc = await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["codex"] });
+      assert.equal(doc.agents[0].status, "SKIPPED", JSON.stringify(doc.agents[0], null, 2));
+      assert.ok(doc.agents[0].reason.startsWith("host broken: run npm install -g @openai/codex@latest"), doc.agents[0].reason);
+    });
+  }
+
+  const GEMINI_BUNDLES = [["Windows npm prefix, CRLF", "\r\n", "C:\\npm\\prefix\\node_modules\\@google\\gemini-cli\\bundle\\gemini.js"], ["POSIX npm prefix, LF", "\n", "/usr/local/lib/node_modules/@google/gemini-cli/bundle/gemini.js"]];
+  for (const [variant, eol, file] of GEMINI_BUNDLES) {
+    test(`[#1475] setup and doctor: a gemini whose npm shim runs a bundle/gemini.js that is gone is SKIPPED with npm install -g @google/gemini-cli@latest and gemini's own line, no link (${variant}; D-SETUP-HOST-BROKEN-1)`, SKIP_SH_1413, async (t) => {
+      const s = sandbox(t);
+      const log = path.join(s.root, "gemini.log");
+      crashBin(s, "gemini", log, GEMINI_NO_BUNDLE(eol, file));
+      const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["gemini"], runId: "r" });
+      const a = res.agents[0];
+      assert.equal(a.status, "SKIPPED", JSON.stringify(a, null, 2));
+      assert.equal(a.rolledBack, undefined, JSON.stringify(a, null, 2));
+      assert.ok(a.reason.startsWith("host broken: run npm install -g @google/gemini-cli@latest"), a.reason);
+      assert.ok(a.reason.includes(`Cannot find module '${file}'`), `the reason holds gemini's own cause line: ${a.reason}`);
+      assert.equal(res.exitCode, 0);
+      assert.equal(readFileSync(log, "utf8").includes("extensions link"), false, `no link for a host that cannot start: ${readFileSync(log, "utf8")}`);
+      assert.equal(existsSync(path.join(s.home, ".gemini")), false, "nothing written for a host that cannot start");
+      const doc = await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["gemini"] });
+      assert.equal(doc.agents[0].status, "SKIPPED", JSON.stringify(doc.agents[0], null, 2));
+      assert.ok(doc.agents[0].reason.startsWith("host broken: run npm install -g @google/gemini-cli@latest"), doc.agents[0].reason);
+    });
+  }
+
   // D-COPILOT-PRIVATE-DIR-1 (#1432): Copilot CLI refuses a storage dir that group or others can write ("The storage
   // directory is writable by group or other users ..."), and makes ~/.copilot itself with mode 700. The VS Code hook file
   // and the shared skills dir live under ~/.copilot (ADR-0020), so setup makes that dir the same private way, under any
