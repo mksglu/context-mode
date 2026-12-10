@@ -132,6 +132,29 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
     assert.ok(cap.lines[0].startsWith("hooks: decode failed: "));
   });
 
+  // #1477: a subprocess host owns no terminal, so its hook keeps the one stderr line. Pi, OMP and OpenCode run handleHook in
+  // their own process, where stderr is the host's TUI: there the failure writes 0 B to stderr. Both keep the hook-errors.log
+  // line (D-HNE-GUARD-1, doctor D5).
+  test("#1477 decode failure: in-process hosts write 0 B to stderr, claude-code keeps its line, all log it", async () => {
+    const logged = () => { try { return readFileSync(hookLogPath(env), "utf8").split("\n").filter((l) => l !== "").length; } catch { return 0; } };
+    const run = async (agent, raw) => {
+      const before = logged();
+      const cap = captureStderr();
+      let out;
+      try { out = await handleHook(agent, raw, env); } finally { cap.restore(); }
+      return { out, stderr: cap.lines.join(""), logged: logged() - before };
+    };
+    for (const agent of ["pi", "omp", "opencode"]) {
+      const r = await run(agent, { type: "Nope" });
+      assert.deepEqual(r.out.exitCode, 0);
+      assert.equal(r.stderr, "", `${agent}: nothing on the host's terminal`);
+      assert.equal(r.logged, 1, `${agent}: one hook-errors.log line`);
+    }
+    const cc = await run("claude-code", { hook_event_name: "Nope" });
+    assert.ok(cc.stderr.startsWith("hooks: decode failed: "), cc.stderr);
+    assert.equal(cc.logged, 1, "claude-code: one hook-errors.log line");
+  });
+
   test("no project: allow, no hint, no DB", async () => {
     const bare = { HOME: root, USERPROFILE: root, PATH: process.env.PATH };
     const out = await handleHook("claude-code", cc({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "curl https://x.y" } }), bare);

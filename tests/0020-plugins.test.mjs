@@ -1291,4 +1291,125 @@ describe("ADR-0020 plugins", () => {
       assert.equal(reads, 2, "read once per tool_result, so a settings change counts at once");
     });
   });
+
+  describe("ADR-0020 in-process hook errors reach the host, not its terminal (#1477)", () => {
+    // #1477: Pi, OMP and OpenCode run handleHook inside the host process, so a hook failure line on process.stderr lands in
+    // the host's TUI (Pi 1.9.0 on Node 24.13.1: NODE_TOO_OLD on every tool call). D-HNE-GUARD-1: the error and its stack
+    // still go to hook-errors.log (doctor D5). The host gets one short line through its own channel, once per error label
+    // per session: Pi and OMP ctx.ui.notify(message, "warning") when ctx.hasUI (types.d.ts:97, Pi 1.9.0); OpenCode 1.19
+    // client.app.log({body: {service, level: "warn", message}}) (@opencode-ai/plugin 1.19.6 PluginInput.client). OpenCode 2
+    // ctx has no log channel (@opencode/plugin 2.5.1 Context), so there the log file is the record.
+    // Trigger: the reporter's own case, process.version below NODE_MIN (repeatable, unlike the one-shot CM_HOOK_FAULT seam).
+    let root;
+    let repo;
+    let oldHome;
+    let n = 0;
+
+    before(() => {
+      root = realpathSync(mkdtempSync(join(tmpdir(), "cm-1477-")));
+      repo = join(root, "repo");
+      mkdirSync(repo);
+      execFileSync("git", ["init", "-q", repo]);
+      oldHome = process.env.HOME;
+      process.env.HOME = root; process.env.USERPROFILE = root;
+    });
+
+    after(() => {
+      process.env.HOME = oldHome;
+      try { rmSync(root, { recursive: true, force: true, maxRetries: 3 }); } catch (err) { if (process.platform !== "win32") throw err; }
+    });
+
+    const logFile = () => join(root, ".context-mode", "hook-errors.log");
+    const logLines = () => {
+      try { return readFileSync(logFile(), "utf8").split("\n").filter((l) => l !== "").map((l) => JSON.parse(l)); } catch { return []; }
+    };
+
+    // The hook runs on Node 24.13.1 (the #1477 report); stderr bytes are counted while it runs.
+    async function onOldNode(fn) {
+      const desc = Object.getOwnPropertyDescriptor(process, "version");
+      const write = process.stderr.write;
+      let bytes = 0;
+      Object.defineProperty(process, "version", { ...desc, value: "v24.13.1" });
+      process.stderr.write = (chunk) => { bytes += Buffer.byteLength(String(chunk)); return true; };
+      try { await fn(); } finally {
+        process.stderr.write = write;
+        Object.defineProperty(process, "version", desc);
+      }
+      return bytes;
+    }
+
+    function piHost(host, hasUI) {
+      const handlers = new Map();
+      piEntry.hostExtension({ on: (name, fn) => handlers.set(name, fn), registerTool() {} }, host);
+      const notes = [];
+      const ctx = { cwd: repo, hasUI, ui: { notify: (message, type) => notes.push({ message, type }) }, sessionManager: { getSessionId: () => host + "-1477-" + ++n } };
+      const bash = (id) => handlers.get("tool_call")({ toolName: "bash", toolCallId: id, input: { command: "echo hi" } }, ctx);
+      return { notes, bash };
+    }
+
+    for (const host of ["pi", "omp"]) {
+      test(`[#1477] ${host}: a hook error writes 0 B to stderr, logs every call, and notifies the TUI once`, async () => {
+        const s = piHost(host, true);
+        const before = logLines().length;
+        const replies = [];
+        const bytes = await onOldNode(async () => { replies.push(await s.bash("c1"), await s.bash("c2")); });
+        assert.equal(bytes, 0, `${host}: nothing reaches the host terminal through process.stderr`);
+        const added = logLines().slice(before);
+        assert.equal(added.length, 2, "hook-errors.log keeps one line per failed call (D5)");
+        assert.ok(added.every((l) => l.agent === host && l.stage === "node" && l.label === "NODE_TOO_OLD"), JSON.stringify(added));
+        assert.equal(s.notes.length, 1, `one notice per error label per session: ${JSON.stringify(s.notes)}`);
+        assert.equal(s.notes[0].type, "warning");
+        assert.ok(s.notes[0].message.includes("Node 24.15.0") && !s.notes[0].message.includes("\n"), s.notes[0].message);
+        assert.ok(replies.every((r) => r?.block === true), "D-1370-OLDNODE-ALLOW-1: the in-process redirect deny stays");
+      });
+
+      test(`[#1477] ${host}: with no UI (print or json mode) a hook error writes 0 B to stderr and still logs`, async () => {
+        const s = piHost(host, false);
+        const before = logLines().length;
+        const bytes = await onOldNode(() => s.bash("c1"));
+        assert.equal(bytes, 0, `${host}: print mode stdout and stderr belong to the host`);
+        assert.equal(logLines().length - before, 1, "the error is in hook-errors.log");
+        assert.equal(s.notes.length, 0, "ctx.ui.notify only when ctx.hasUI");
+      });
+    }
+
+    test("[#1477] opencode 1.19: a hook error writes 0 B to stderr, logs, and sends one warn line to client.app.log", async () => {
+      const sent = [];
+      const hooks = await opencodePlugin.server({ directory: repo, client: { app: { log: async (o) => { sent.push(o); return true; } } } });
+      const before = logLines().length;
+      const bytes = await onOldNode(async () => {
+        for (const callID of ["c1", "c2"]) {
+          await assert.rejects(hooks["tool.execute.before"]({ tool: "bash", sessionID: "oc-1477", callID }, { args: { command: "echo hi" } }), /NODE_TOO_OLD|24\.15\.0/);
+        }
+      });
+      assert.equal(bytes, 0, "nothing reaches the OpenCode TUI through process.stderr");
+      const added = logLines().slice(before);
+      assert.ok(added.length >= 2 && added.every((l) => l.agent === "opencode" && l.stage === "node"), JSON.stringify(added));
+      assert.equal(sent.length, 1, `one client.app.log line per error label per session: ${JSON.stringify(sent)}`);
+      const body = sent[0].body ?? {};
+      assert.equal(body.level, "warn");
+      assert.ok(typeof body.service === "string" && body.service !== "");
+      assert.ok(typeof body.message === "string" && body.message.includes("Node 24.15.0") && !body.message.includes("\n"), body.message);
+    });
+
+    test("[#1477] opencode 2: a hook error writes 0 B to stderr and the error is in hook-errors.log", async () => {
+      const hooks = {};
+      const dispose = await opencodePlugin.default.setup({
+        location: { directory: repo },
+        tool: { hook: async (name, cb) => { hooks[name] = cb; return {}; }, transform: async () => ({}), list: async () => [] },
+        session: { hook: async () => ({}) },
+        event: { subscribe: () => (async function* () {})() },
+      });
+      const before = logLines().length;
+      try {
+        const bytes = await onOldNode(async () => {
+          await assert.rejects(hooks["execute.before"]({ tool: "shell", sessionID: "oc2-1477", id: "c1", input: { command: "echo hi" } }));
+        });
+        assert.equal(bytes, 0, "nothing reaches the OpenCode TUI through process.stderr");
+      } finally {
+        dispose();
+      }
+      assert.ok(logLines().slice(before).some((l) => l.agent === "opencode" && l.stage === "node"), "the error is in hook-errors.log (D5)");
+    });
+  });
 });
