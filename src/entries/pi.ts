@@ -20,6 +20,9 @@ import { INSTRUCTIONS } from "./server.ts";
 export interface PiContext {
   cwd?: string;
   sessionManager?: { getSessionId(): string };
+  /** False in print and json mode (Pi 1.9.0 types.d.ts:97); ui.notify shows one line in the TUI. */
+  hasUI?: boolean;
+  ui?: { notify?(message: string, type?: "info" | "warning" | "error"): void };
 }
 
 export interface PiToolResult {
@@ -167,8 +170,16 @@ export function hostExtension(pi: PiApi, host: PiHostId = "pi"): void {
     if (cwd === "") cwd = str(ctx?.cwd);
   }
 
-  function hook(raw: PiEvent, atTurn: number): Promise<HookOutput> {
-    return handleHook(agent, { ...raw, sessionId, cwd, turn: atTurn }, env);
+  // D-1477-INPROC-STDERR-1 (#1477): a hook failure line reaches the TUI as one notice per error label per session; with no
+  // UI (print, json mode) hook-errors.log holds it, as it does every failure (doctor D5).
+  const noticed = new Set<string>();
+  async function hook(raw: PiEvent, atTurn: number, ctx: PiContext | undefined): Promise<HookOutput> {
+    const out = await handleHook(agent, { ...raw, sessionId, cwd, turn: atTurn }, env);
+    if (out.label !== undefined && out.stderr !== undefined && ctx?.hasUI === true && !noticed.has(out.label)) {
+      noticed.add(out.label);
+      try { ctx.ui?.notify?.(out.stderr.split("\n", 1)[0] ?? "", "warning"); } catch { /* the log line holds it */ }
+    }
+    return out;
   }
 
   // #1246: each instance resolves its own project from its own ctx.cwd, at most once.
@@ -242,7 +253,7 @@ export function hostExtension(pi: PiApi, host: PiHostId = "pi"): void {
     if (rerun && payload !== "") return withPayload(); // the new base + the same payload, once
     let out: HookOutput;
     try {
-      out = await hook({ type: compactPending ? "session_compact" : "session_start" }, turn);
+      out = await hook({ type: compactPending ? "session_compact" : "session_start" }, turn, ctx);
     } catch {
       // §3.3 step 8: retry next turn. Before a first delivery there is nothing to keep; after it, the same
       // payload keeps the prefix stable (D-CACHE-PI-1), and compactPending stays set for the retry.
@@ -269,14 +280,14 @@ export function hostExtension(pi: PiApi, host: PiHostId = "pi"): void {
   pi.on("input", async (event, ctx) => {
     identify(ctx);
     openPrompt = undefined;
-    await hook({ type: "input", message: str(event.text) }, turn + 1);
+    await hook({ type: "input", message: str(event.text) }, turn + 1, ctx);
     return undefined;
   });
 
   // impl/12 §3.4: allow returns nothing; a deny is Pi's {block, reason} (impl/10 §10).
   pi.on("tool_call", async (event, ctx) => {
     identify(ctx);
-    const out = await hook({ type: "tool_call", toolName: event.toolName, toolCallId: event.toolCallId, input: event.input }, turn);
+    const out = await hook({ type: "tool_call", toolName: event.toolName, toolCallId: event.toolCallId, input: event.input }, turn, ctx);
     return checkPermission(out);
   });
 
@@ -289,7 +300,7 @@ export function hostExtension(pi: PiApi, host: PiHostId = "pi"): void {
       type: "tool_result", toolName: event.toolName, toolCallId: event.toolCallId, input: event.input,
       content: textOf(event.content), isError: event.isError === true,
       keep: excludedTools(pi, host).includes(str(event.toolName)),
-    }, turn);
+    }, turn, ctx);
     if (out.stdout === "") return undefined;
     const patch: PiResultPatch = { content: [{ type: "text", text: out.stdout }] };
     if (event.structuredContent !== undefined) patch.structuredContent = event.structuredContent;

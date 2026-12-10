@@ -5,7 +5,7 @@ import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import * as opencodePlugin from "../src/entries/opencode.ts";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, realpathSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import piExtension from "../src/entries/pi.ts";
@@ -1070,13 +1070,22 @@ describe("ADR-0020 plugins", () => {
     const FIRST = INSTRUCTIONS + "\n\n" + RESUME_HINT.split("{prefix}").join("");
     const once = (blocks, part) => blocks.join("\n").split(part).length - 1;
 
-    // Hook failure seam: a project that no longer resolves (an empty cwd -> NO_PROJECT; a missing dir resolves to
-    // its nearest existing parent since D-1409-MISSING-CWD-1) makes handleHook write its stderr line; a throwing
-    // stderr makes that line throw out of handleHook, which is the entry's "hook throws" path.
+    // Hook failure seam: a data root under a plain file makes the hook fail and its hook-errors.log line unwritable, so
+    // logHookError takes its last resort, a stderr line; a throwing stderr makes that line throw out of handleHook,
+    // which is the entry's "hook throws" path. D-1477-INPROC-STDERR-1: an in-process hook writes no stderr otherwise.
     async function withThrowingHook(fn) {
       const write = process.stderr.write;
-      process.stderr.write = () => { throw new Error("hook failed"); };
-      try { return await fn(); } finally { process.stderr.write = write; }
+      const dataDir = process.env.CONTEXT_MODE_DATA_DIR;
+      const file = join(root, "not-a-dir");
+      writeFileSync(file, "");
+      process.env.CONTEXT_MODE_DATA_DIR = join(file, "data");
+      let threw = false;
+      process.stderr.write = () => { threw = true; throw new Error("hook failed"); };
+      try { return await fn(); } finally {
+        process.stderr.write = write;
+        if (dataDir === undefined) delete process.env.CONTEXT_MODE_DATA_DIR; else process.env.CONTEXT_MODE_DATA_DIR = dataDir;
+        assert.ok(threw, "the hook threw");
+      }
     }
 
     test("[T1] array: every OMP block stays, in order, and the payload is the last block, once", async () => {

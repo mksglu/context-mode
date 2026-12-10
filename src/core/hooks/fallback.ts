@@ -77,6 +77,16 @@ export function logHookError(env: NodeJS.ProcessEnv, agent: string, stage: strin
   }
 }
 
+/**
+ * D-1477-INPROC-STDERR-1 (#1477): a failure off the answer path (detached write, spool drain, own-call row). A subprocess
+ * hook prints `line` on stderr; an in-process host (Pi, OMP, OpenCode) owns that stderr, its TUI, so there the error goes
+ * to hook-errors.log (doctor D5). Never throws.
+ */
+export function reportDetached(agent: AgentId, stage: string, err: unknown, line: string): void {
+  if (getAdapter(agent)?.installMode === "in-process") logHookError(process.env, agent, stage, err);
+  else process.stderr.write(line);
+}
+
 /** The last logged hook error as {ts, stage, label}, read from the tail of the log; null when none. Never throws. */
 export function lastHookError(env: NodeJS.ProcessEnv): { ts: string; stage: string; label: string } | null {
   try {

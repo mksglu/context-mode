@@ -3677,8 +3677,11 @@ describe("PRD-v2 section 10: usage rows", () => {
   });
 
   test("[M5] usage/no-project-fails-open-with-no-row", async () => {
-    const out = await handleHook("opencode", { type: "step-finish", sessionID: "s-usage-4", turn: 1 }, env);
+    const { label, stderr, ...out } = await handleHook("opencode", { type: "step-finish", sessionID: "s-usage-4", turn: 1 }, env);
     assert.deepEqual(out, { stdout: "", exitCode: 0 });
+    // D-1477-INPROC-STDERR-1: in process, the failure line rides on the output for the host channel, not on process.stderr.
+    assert.equal(label, "NO_PROJECT");
+    assert.ok(stderr.startsWith("hooks: no project: NO_PROJECT"), stderr);
     await new Promise((r) => setTimeout(r, 100));
     assert.equal(costRows("s-usage-4").length, 0);
   });

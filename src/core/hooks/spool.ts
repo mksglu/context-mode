@@ -14,6 +14,7 @@ import { appendEvent, tagSubagent } from "../journal/append.ts";
 import { deleteChunkRows, insertChunks, insertUnits, reserveSource, type SourceDraft } from "../store/fts.ts";
 import { chunkText } from "../index/chunk.ts";
 import { buildUnits } from "../index/units.ts";
+import { reportDetached } from "./fallback.ts";
 
 /** One hook write. "row": a journal row and the time the hook took it. "src": a text to index as one source; id is
  * the reserved source row (null: not written yet), max the chunk size, units whether line units are written too. */
@@ -193,7 +194,7 @@ export function writeDetached(project: ProjectContext, op: SpoolOp, what: string
         busyUntil = Date.now() + HOOK_BUSY_MS;
         spool(project, op);
       } catch (e) {
-        process.stderr.write("hooks: " + what + " write failed: " + message(e) + "\n");
+        reportDetached(project.agent, what, e, "hooks: " + what + " write failed: " + message(e) + "\n"); // D-1477-INPROC-STDERR-1
       }
     }
   })();
@@ -248,7 +249,7 @@ export function drain(project: ProjectContext, db: DbHandle): boolean {
     try {
       op = JSON.parse(readFileSync(claimed, "utf8")) as SpoolOp;
     } catch (err) {
-      process.stderr.write("hooks: pending write unreadable: " + message(err) + "\n");
+      reportDetached(project.agent, "spool", err, "hooks: pending write unreadable: " + message(err) + "\n");
       renameSync(claimed, base + BAD_SUFFIX); // kept on disk, never applied twice
       continue;
     }
@@ -266,7 +267,7 @@ export function drain(project: ProjectContext, db: DbHandle): boolean {
         }
         return true;
       }
-      process.stderr.write("hooks: pending write failed: " + message(err) + "\n");
+      reportDetached(project.agent, "spool", err, "hooks: pending write failed: " + message(err) + "\n");
       renameSync(claimed, base + BAD_SUFFIX);
       continue;
     }

@@ -41,9 +41,10 @@ export type Decision =
   | { kind: "ask"; reason: string }                             // D-1465-CC-ASK-1: the user's permissions.ask rule, Claude Code only
   | { kind: "replace"; output: string };                        // case C, PostToolUse updatedToolOutput (ADR-0016)
 
-// native shape produced by adapter.encode; stderr is set only by the kiro encode (exit 2 returns STDERR to the agent,
-// Kiro CLI 2.x reference; D-HF-KIRO-SHELL-1).
-export interface HookOutput { stdout: string; stderr?: string; exitCode: 0 | 2; }
+// native shape produced by adapter.encode; stderr is set by the kiro encode (exit 2 returns STDERR to the agent,
+// Kiro CLI 2.x reference; D-HF-KIRO-SHELL-1) and by an in-process hook failure, with its error label (D-1477-INPROC-STDERR-1):
+// the entry shows that line through the host's own channel, and hook.ts prints it when the hook runs as a subprocess.
+export interface HookOutput { stdout: string; stderr?: string; exitCode: 0 | 2; label?: string; }
 
 export type EventKind = "prompt" | "edit" | "cmd" | "toolerr" | "index" | "cost" | "decision"; // ADR-0009 §1 + GP10 + DECISIONS-r6 D3
 export interface JournalRow {

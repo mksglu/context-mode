@@ -42,7 +42,7 @@ import { askedWords } from "./handle-query.ts";
 import { answerDecisions, askOptionLabels, optionEchoDecision, type DecisionPart } from "./decision.ts";
 import { shouldHint } from "./throttle.ts";
 import { CtxError } from "../contracts/errors.ts";
-import { allowOutput, failureOutput, fault, logHookError, nodeTooOld } from "./fallback.ts";
+import { allowOutput, errorLabel, failureOutput, fault, logHookError, nodeTooOld, reportDetached } from "./fallback.ts";
 
 export { failureOutput, logHookError } from "./fallback.ts"; // D-HNE-GUARD-1: the entry's last-resort catch
 export { readStdin, writeOut } from "./io.ts"; // D-M7-HP-1: entry I/O without process.stdin/stdout streams
@@ -71,13 +71,20 @@ export async function handleHook(agent: AgentId, raw: unknown, env: NodeJS.Proce
   }
   const row = getAdapter(agent);
   // D-HNE-GUARD-1: every failure below ends in failureOutput (exit 0, this host's shape, tool table only) and a log line.
+  const lineOf = (stage: string, err: unknown, line?: string): string => line ?? "hooks: " + stage + " failed: " + message(err) + "\n";
   const report = (stage: string, err: unknown, line?: string): void => {
     logHookError(env, agent, stage, err);
-    process.stderr.write(line ?? "hooks: " + stage + " failed: " + message(err) + "\n");
+    process.stderr.write(lineOf(stage, err, line));
   };
+  // D-1477-INPROC-STDERR-1 (#1477): an in-process host (Pi, OMP, OpenCode) owns this process's stderr, its TUI. There the
+  // line rides back on HookOutput.stderr with its label, and the entry shows it through the host's own channel.
   const fail = (stage: string, err: unknown, line?: string): HookOutput => {
-    report(stage, err, line);
-    return failureOutput(agent, raw, err);
+    if (row.installMode !== "in-process") {
+      report(stage, err, line);
+      return failureOutput(agent, raw, err);
+    }
+    logHookError(env, agent, stage, err);
+    return { ...failureOutput(agent, raw, err), stderr: lineOf(stage, err, line).trimEnd(), label: errorLabel(err) };
   };
   // D-1448-BUN-NODE-1 (#1448): under Bun, process.version is Bun's node-compat string, not a Node. The in-process host
   // runs on Bun itself, so the Node floor applies to the PATH node (doctor D2), never to this string.
@@ -308,7 +315,7 @@ function echoDetached(ev: CanonicalHookEvent, project: ProjectContext, prompt: s
       if (part !== null) writeDecisions(db, ev, project, [part]);
     })
     .catch((err: unknown) => {
-      process.stderr.write("hooks: decision write failed: " + message(err) + "\n");
+      reportDetached(ev.agent, "decision", err, "hooks: decision write failed: " + message(err) + "\n");
     });
 }
 
@@ -340,7 +347,7 @@ function askDetached(ev: CanonicalHookEvent, project: ProjectContext, tool: Tool
       metaSet(db, optionsKey(ev.sessionId), JSON.stringify({ seq: last.seq, labels }));
     })
     .catch((err: unknown) => {
-      process.stderr.write("hooks: decision write failed: " + message(err) + "\n");
+      reportDetached(ev.agent, "decision", err, "hooks: decision write failed: " + message(err) + "\n");
     });
 }
 
