@@ -18,6 +18,8 @@ import type {
 } from "../contracts/types.ts";
 import { getAdapter, hasRecall, hasReplace } from "../../adapters/table.ts";
 import { decide } from "../policy/decide.ts";
+import { substitutions } from "../policy/lexer.ts";
+import { parseShell } from "../policy/parse.ts";
 import { isOwnFile } from "../policy/own-file.ts";
 import { isScriptCall, isSubagentCall, pickSubagentCase, toolSetForAgentType, type ToolSetSources } from "../policy/subagent.ts";
 import { readUserRules } from "../policy/user-deny.ts";
@@ -507,6 +509,7 @@ async function postReplace(ev: CanonicalHookEvent, row: AdapterRow, project: Pro
   }
   if (result.bytes <= REPLACE_TRIGGER_BYTES) return ALLOW; // D-M7-SV-1
   if (ompSpillRead(ev, tool)) return ALLOW; // D-1444-OMP-SPILL-1 (#1444): omp's own spill file, which omp told the model to read
+  if (result.bytes <= OUTPUT_CAP && twinReadBack(tool)) return ALLOW; // D-1466-TWIN-READ-1 (#1466): the printed search.mjs call
   if (ownRead(ev, tool, env)) return ALLOW; // D-R48-OWN-FILE-1 (#1326): a skill or rule file reaches the model whole
   if (SKILL_LOAD_TOOLS.includes(tool.canonicalName)) return ALLOW; // D-1404-SKILL-LOAD-1 (#1404): a loaded skill joins the prompt whole
   if (result.keep === true) return ALLOW; // D-M2-MCP-1: an MCP result with a non-text block stays as the host made it
@@ -629,6 +632,17 @@ async function rangedAfterBet(ev: CanonicalHookEvent, row: AdapterRow, project: 
 // D-1402-PLUGIN-CALL-1: MCP tools only. An Agent call a plugin serves for the model may carry the same id prefix.
 function pluginMcpCall(tool: ToolCall): boolean {
   return tool.callId !== undefined && tool.callId.startsWith(PLUGIN_CALL_ID_PREFIX) && tool.name.startsWith(MCP_SERVER_TOOL_PREFIX);
+}
+
+// D-1466-TWIN-READ-1 (#1466, D-CC-POINTER-2): a shell call of the search.mjs this hook prints (next to hook.mjs) as one
+// simple command with no substitution. Its reply is a read-back the agent asked for, as a ctx_search reply is, so it
+// reaches the agent whole up to OUTPUT_CAP. Any other command costs one startsWith; a search.mjs elsewhere stays replaced.
+function twinReadBack(tool: ToolCall): boolean {
+  const command = str(tool.input.command);
+  if (tool.canonicalName !== SHELL_TOOL || !command.startsWith(RUN_WRAPPER_NODE + " ")) return false;
+  const parsed = parseShell(command);
+  if (!parsed.ok || parsed.commands.length !== 1 || parsed.commands[0].redirectsToFile) return false;
+  return parsed.commands[0].args[0] === join(dirname(process.argv[1] ?? ""), SEARCH_WRAPPER_FILE) && substitutions(command).length === 0;
 }
 
 // search.mjs sits next to hook.mjs (D-M3-arch-3, as caseB's run.mjs). A long intent is not echoed (D-NO-LOSSY-CUT-2).

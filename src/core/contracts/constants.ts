@@ -72,7 +72,12 @@ export function SUBAGENT_HANDLE_LINE(handle: string, bytes: number, read: boolea
 // row. search.mjs takes the short id and the project dir, so it works from any cwd and with no MCP server.
 // D-CC-POINTER-5: every word is a POSIX single-quoted word, so the shell runs no $( ), backtick or $VAR in it.
 export function SEARCH_TWIN_LINE(searchPath: string, handle: string, terms: string, projectDir: string): string {
-  return " Or run: node " + shellWord(searchPath) + " " + handle + " " + shellWord(terms) + " " + shellWord(projectDir);
+  return " Or run: " + SEARCH_TWIN_CALL(searchPath, handle, terms, projectDir);
+}
+// D-1466-TWIN-READ-1 (#1466): the twin call itself; with terms '' it reads the output in order, and a fifth word is the
+// byte offset of the next page (the search.mjs More: line).
+export function SEARCH_TWIN_CALL(searchPath: string, handle: string, terms: string, projectDir: string): string {
+  return "node " + shellWord(searchPath) + " " + handle + " " + shellWord(terms) + " " + shellWord(projectDir);
 }
 // D-CC-POINTER-6 (#1406): Claude Code kept the whole output in this file (D-M2-SHAPE-2) and the replace drops the host's
 // persistedOutputPath field, so the pointer names the file. A Read with offset and limit passes whole
@@ -201,7 +206,7 @@ export const PLAIN_OUTPUT_ENV: Readonly<Record<string, string>> = Object.freeze(
 
 // impl/04 §4, ADR-0016 case B: the run.mjs wrapper and its search.mjs follow-up (DEVIATIONS D-M3-X1-1..5).
 export const RUN_USAGE_LINE = "Usage: run.mjs <base64>"; // §4 step 1
-export const SEARCH_USAGE_LINE = "Usage: search.mjs <source-id> <terms> [project-dir]"; // D-M3-X1-2
+export const SEARCH_USAGE_LINE = "Usage: search.mjs <source-id> <terms> [project-dir] [offset]"; // D-M3-X1-2, D-1466-TWIN-READ-1
 export const RUN_FAIL_EXIT = 1; // §4 steps 1, 4: usage error or deny, the command never runs
 export const RUN_TIMEOUT_EXIT = 124; // §4 step 11, A18: POSIX timeout convention
 export const RUN_LABEL_PREFIX = "run.mjs:"; // §4 step 7 source label, + first line of the command

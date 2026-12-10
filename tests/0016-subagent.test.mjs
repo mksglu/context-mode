@@ -517,7 +517,10 @@ describe("ADR-0016: replace pointer the caller can call (#1342, #1358)", () => {
         assert.equal(basename(args[0]), C.SEARCH_WRAPPER_FILE, line);
         s = spawnSync(process.execPath, [shim, ...args.slice(1)], { cwd: tmpdir(), encoding: "utf8", env });
       }
-      assert.ok(got === text, S + " B: the agent holds the whole output, byte for byte, after " + calls + " calls (" + Buffer.byteLength(got) + " B put together)");
+      // The pages put together are the stored text (D-1372-ORDERED-READ-1): the chunker keeps no final line end, and the
+      // last page's own newline (search.mjs ends its reply with one) gives it back.
+      const stored = text.endsWith("\n") ? text.slice(0, -1) : text;
+      assert.ok(got === stored, S + " B: the agent holds the whole output, byte for byte, after " + calls + " calls (" + Buffer.byteLength(got) + " B put together)");
       assert.ok(calls <= Math.ceil(S / C.OUTPUT_CAP) + 1, S + " B: " + calls + " calls");
     }
   });

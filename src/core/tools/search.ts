@@ -3,12 +3,13 @@
 // ctx_search: relevance (ContentStore, BM25 / RRF for scope "project", session first) or timeline
 // (ContentStore + SessionDB + auto-memory, oldest first, epoch-ms `after` cursor).
 import { z } from "zod/v4";
-import { DECISION_SOURCE, LABEL_PAGE_BYTES, MAX_CHUNK_BYTES, OUTPUT_CAP, SEARCH_PAGE_SIZE, SEARCH_REPLY_HITS, SNIPPET_MAX_BYTES } from "../contracts/constants.ts";
+import { DECISION_SOURCE, LABEL_PAGE_BYTES, OUTPUT_CAP, SEARCH_PAGE_SIZE, SEARCH_REPLY_HITS, SNIPPET_MAX_BYTES } from "../contracts/constants.ts";
 import { formatError } from "../contracts/errors.ts";
 import type { CtxSearchInput, DbHandle, Hit, SearchScope, TimelineRow, ToolContext, ToolReply } from "../contracts/types.ts";
 import { capBytes } from "../sandbox/cap.ts";
 import { closeDb, openDb } from "../store/db.ts";
 import { betKeyOfLabel, isLostBet, markLostBet } from "../store/lost-bet.ts";
+import { pageEnd, pageStart, sourceText } from "../store/ordered-read.ts";
 import { collisionLine, ftsListSource, ftsQuery, ftsQueryTimeline, groupDigits, isLongLabel, labelPage, pickSource, rankTexts, shownLabel, sourceCardRow, sourceHandle, type SourcePick } from "../store/fts.ts";
 import { memoryChunks, memoryFileNamed, memoryHits, readAutoMemory } from "../index/auto-memory.ts";
 import { fitRow, jsonRows, namedKeys } from "../index/shape.ts";
@@ -377,25 +378,12 @@ function relevance(db: DbHandle, given: CtxSearchInput, scope: SearchScope, ctx:
 // D-1372-ORDERED-READ-1 (#1372): a `source` call whose queries hold no word of that source (a blank query, or the MCP
 // pointer's tool name) reads the stored text in order, not a ranked listing of short chunks. One head line, then the
 // next stored bytes up to OUTPUT_CAP, then a `More:` line with the byte offset of the next page. The pages put together
-// are the source text: chunks are spans of it, so they join with nothing, except after a block end (a chunk that is
-// neither line-ended nor a full-size cut of a long line), where the chunker dropped the blank-line gap; that gap comes
-// back as one blank line. A query with a word in the source keeps the ranked reply.
-const ORDERED_LINE_BACK = 512; // a page ends after its last newline when one is this close to the cut
+// are the source text (store/ordered-read.ts, shared with the search.mjs twin, D-1466-TWIN-READ-1). A query with a
+// word in the source keeps the ranked reply.
 const SOURCE_IN_SCOPE = `
 SELECT session_id FROM sources WHERE id = :id
   AND (:scope <> 'session' OR session_id = :session_id)
   AND (:scope <> 'worktree' OR worktree = :worktree)`;
-
-function sourceText(db: DbHandle, id: number): string {
-  const rows = db.raw.prepare("SELECT body FROM chunks WHERE source_id = ? ORDER BY CAST(ord AS INTEGER)").all(id) as unknown as Array<{ body: string }>;
-  const parts: string[] = [];
-  for (let i = 0; i < rows.length; i++) {
-    const body = rows[i].body;
-    parts.push(body);
-    if (i + 1 < rows.length && !body.endsWith("\n") && bytes(body) < MAX_CHUNK_BYTES - 3) parts.push("\n\n");
-  }
-  return parts.join("");
-}
 
 // Called by relevance() when every query took the H9 path of page() (no query word in the source).
 function orderedRead(db: DbHandle, input: CtxSearchInput, scope: SearchScope, ctx: ToolContext, nm: Named): ToolReply | null {
@@ -408,19 +396,12 @@ function orderedRead(db: DbHandle, input: CtxSearchInput, scope: SearchScope, ct
   const total = buf.length;
   if (total === 0) return null;
   const name = isLongLabel(pick.label) ? shownLabel(pick.label, pick.id) : JSON.stringify(pick.label);
-  let start = Math.min(input.offset ?? 0, total);
-  while (start < total && (buf[start] & 0xc0) === 0x80) start++;
+  const start = pageStart(buf, input.offset ?? 0);
   if (start >= total) return reply("No more text past offset " + start + " in source " + name + " (" + total + " B).", false);
   const note = nm.note === null ? "" : " " + nm.note;
   const headOf = (end: number): string => "Source " + name + " in order, bytes " + start + "-" + end + " of " + total + ":" + note;
   const moreOf = (end: number): string => "More: " + callText([""], scope, nm.arg, "offset:" + end);
-  let end = total;
-  if (bytes(headOf(total)) + 1 + (total - start) > OUTPUT_CAP) {
-    end = start + OUTPUT_CAP - bytes(headOf(total)) - 1 - bytes(moreOf(total)) - 1;
-    while (end > start && (buf[end] & 0xc0) === 0x80) end--;
-    const nl = buf.lastIndexOf(0x0a, end - 1);
-    if (nl >= start && nl + 1 > end - ORDERED_LINE_BACK) end = nl + 1;
-  }
+  const end = pageEnd(buf, start, OUTPUT_CAP, bytes(headOf(total)), bytes(moreOf(total)));
   const text = buf.subarray(start, end).toString("utf8");
   // D-0027-LOSTBET-1 case a (ADR-0027 FR5): the in-order page-in of a replaced output reached 50% or more of its bytes,
   // so the bet on its tool key (the command, or server + tool) was lost in the session that made it. Marked once.

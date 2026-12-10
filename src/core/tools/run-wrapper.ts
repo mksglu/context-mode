@@ -22,6 +22,7 @@ import {
   RUN_TIMEOUT_EXIT,
   RUN_USAGE_LINE,
   RUN_WRAPPER_AGENT,
+  SEARCH_TWIN_CALL,
   SEARCH_USAGE_LINE,
   SEARCH_WRAPPER_FILE,
   shellWord,
@@ -29,9 +30,11 @@ import {
   USER_DENY_REASON_PREFIX,
 } from "../contracts/constants.ts";
 import { CtxError } from "../contracts/errors.ts";
-import type { CanonicalHookEvent, ProjectContext } from "../contracts/types.ts";
+import type { CanonicalHookEvent, DbHandle, ProjectContext } from "../contracts/types.ts";
 import { selectChunks } from "../index/select.ts";
-import { parseSourceHandle, SOURCE_ID_PREFIX } from "../store/fts.ts";
+import { isLongLabel, parseSourceHandle, shownLabel, SOURCE_ID_PREFIX, sourceHandle } from "../store/fts.ts";
+import { betKeyOfLabel, isLostBet, markLostBet } from "../store/lost-bet.ts";
+import { pageEnd, pageStart, sourceText } from "../store/ordered-read.ts";
 import { decide } from "../policy/decide.ts";
 import { resolveProject } from "../project/resolve.ts";
 import { capBytes } from "../sandbox/cap.ts";
@@ -156,20 +159,25 @@ export async function runWrapperMain(argv: string[], env: NodeJS.ProcessEnv): Pr
 
 /** D-M3-X1-2: search.mjs <source-id> '<terms>' [<project dir>]: the chunks of one indexed output that match the terms.
  * D-CC-POINTER-2 (#1358): the source id is the number or the short handle (s<base36>) a replace names; the
- * optional project dir lets the call work from any cwd. */
+ * optional project dir lets the call work from any cwd. D-1466-TWIN-READ-1 (#1466): blank terms read the output in
+ * order, as the ctx_search ordered read does; a fifth word is the byte offset of the page. */
 export async function searchWrapperMain(argv: string[], _env: NodeJS.ProcessEnv): Promise<never> {
   const raw = argv[2] ?? "";
   const id = raw.startsWith(SOURCE_ID_PREFIX) ? parseSourceHandle(raw) ?? -1 : Number(raw);
   const terms = argv[3] ?? "";
   const dir = argv[4] ?? "";
-  if (raw === "" || !Number.isSafeInteger(id) || id < 0) {
+  const offset = Number(argv[5] ?? "0");
+  if (raw === "" || !Number.isSafeInteger(id) || id < 0 || !Number.isSafeInteger(offset) || offset < 0) {
     return exit(RUN_FAIL_EXIT, "", SEARCH_USAGE_LINE + "\n");
   }
   try {
-    const db = await openDb(projectOf(argv, dir !== "" ? dir : process.cwd()));
+    const projectDir = dir !== "" ? dir : process.cwd();
+    const db = await openDb(projectOf(argv, projectDir));
     let text: string;
     try {
-      text = selectChunks(db, id, terms, OUTPUT_CAP).text;
+      const searchPath = join(dirname(argv[1] ?? ""), SEARCH_WRAPPER_FILE);
+      const ordered = terms.trim() === "" ? orderedPage(db, id, offset, (end) => "More: " + SEARCH_TWIN_CALL(searchPath, sourceHandle(id), "", projectDir) + " " + end) : null;
+      text = ordered ?? selectChunks(db, id, terms, OUTPUT_CAP).text;
     } finally {
       closeDb(db);
     }
@@ -178,4 +186,24 @@ export async function searchWrapperMain(argv: string[], _env: NodeJS.ProcessEnv)
     if (err instanceof CtxError) return exit(RUN_FAIL_EXIT, "", err.toLine() + "\n");
     throw err;
   }
+}
+
+// D-1466-TWIN-READ-1 (#1466, D-1372-ORDERED-READ-1): one page of the stored output in order: a head line, the bytes, and
+// a More: line with the next search.mjs call when bytes are left. The page and its newline fit OUTPUT_CAP.
+// D-0027-LOSTBET-1 case a (ADR-0027 FR5): a page that reaches 50% or more of a replaced output marks the bet on its tool
+// key lost in the session that made it, as the ctx_search ordered read does. Marked once; a failed mark changes nothing.
+function orderedPage(db: DbHandle, id: number, offset: number, moreOf: (end: number) => string): string | null {
+  const row = db.raw.prepare("SELECT session_id, label FROM sources WHERE id = ?").get(id) as { session_id: string; label: string } | undefined;
+  if (row === undefined) return null;
+  const buf = Buffer.from(sourceText(db, id), "utf8");
+  const total = buf.length;
+  if (total === 0) return null;
+  const name = isLongLabel(row.label) ? shownLabel(row.label, id) : JSON.stringify(row.label);
+  const start = pageStart(buf, offset);
+  if (start >= total) return "No more text past offset " + start + " in source " + name + " (" + total + " B).";
+  const headOf = (end: number): string => "Source " + name + " in order, bytes " + start + "-" + end + " of " + total + ":";
+  const end = pageEnd(buf, start, OUTPUT_CAP - 1, bytes(headOf(total)), bytes(moreOf(total)));
+  const key = end * 2 >= total ? betKeyOfLabel(row.label) : null;
+  if (key !== null && !isLostBet(db, row.session_id, key)) markLostBet(db, row.session_id, key, "ordered-read", sourceHandle(id));
+  return headOf(end) + "\n" + buf.subarray(start, end).toString("utf8") + (end < total ? "\n" + moreOf(end) : "");
 }
