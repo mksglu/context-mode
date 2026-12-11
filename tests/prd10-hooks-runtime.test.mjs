@@ -1256,6 +1256,50 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
     }
   });
 
+  // #1480 (wowbbs, pi on win32, ADR-0027 FR2 and line 83): a whole-file read over the trigger came back as
+  // Cut, 4097 B. Call ctx_search({queries:["C:\\Users\\...\\edge-4097.txt"], source:"s1"}) ([""] in order)
+  // The path query doubles every backslash and finds nothing the ordered read does not; the ordered read is only a note.
+  // A whole Read is stored whole, and the one call to name is the ordered read: queries:[""] gives the file back in order.
+  // The stub stays the size it is today (main 46924fac, fresh project, no prompt), within 4 B. A bounded Read passes whole.
+  test("[#1480] a whole pi Read with a Windows path: one readable read-back call, stored whole, same stub size", async () => {
+    // A fresh home and project: source ids s1, s2, s3, and dbFile() keeps reading the one project of this describe.
+    const home = mkdtempSync(join(tmpdir(), "cm-1480-"));
+    const cwd = join(home, "repo");
+    mkdirSync(cwd);
+    execFileSync("git", ["init", "-q", cwd]);
+    const own = { HOME: home, USERPROFILE: home, PATH: process.env.PATH };
+    process.env.HOME = home; process.env.USERPROFILE = home; // resolveConfigDir reads the process env (D-M1-T3-5)
+    try {
+      const path = "C:\\Users\\wowbbs\\Desktop\\cm-repro-1480\\edge-4097.txt";
+      const file = Array.from({ length: 400 }, (_, k) => "row " + (k + 1) + " edge payload alpha beta gamma " + "x".repeat(20)).join("\n");
+      // Stub bytes on main 46924fac for these reads (the D-1474-CALL-VERB-1 line with the path query).
+      for (const [n, id, today] of [[4097, "s1", 176], [4835, "s2", 160], [20000, "s3", 179]]) {
+        const text = file.slice(0, n);
+        assert.equal(Buffer.byteLength(text), n);
+        const raw = { type: "tool_result", sessionId: "s-1480-" + n, cwd, toolName: "read", toolCallId: "c" + n, input: { path }, content: text, isError: false };
+        const out = await handleHook("pi", raw, own);
+        assert.equal(out.exitCode, 0);
+        const stub = out.stdout;
+        assert.ok(stub !== "" && Buffer.byteLength(stub) < n, n + ": the whole read is replaced: " + stub);
+        const line = stub.slice(stub.lastIndexOf("\n") + 1);
+        assert.ok(line.startsWith("Cut, " + n + " B"), n + ": the cut cue names the full size: " + line);
+        assert.ok(line.includes("stored whole"), n + ": the line says the file is stored whole: " + line);
+        assert.ok(line.includes('Call ctx_search({queries:[""], source:' + JSON.stringify(id) + "})"), n + ": the one call is the ordered read: " + line);
+        assert.equal(stub.split("ctx_search(").length, 2, n + ": one call in the stub: " + stub);
+        assert.equal(stub.includes("\\\\"), false, n + ": no doubled backslashes: " + stub);
+        assert.ok(Buffer.byteLength(stub) <= today + 4, n + ": stub bytes stay: " + Buffer.byteLength(stub) + " > " + today + " + 4: " + stub);
+      }
+      // D-R41-READ-OFFSET-1: a bounded pi Read is the user's own window and passes whole.
+      for (const input of [{ path, offset: 1, limit: 400 }, { path, offset: 120 }, { path, limit: 400 }]) {
+        const raw = { type: "tool_result", sessionId: "s-1480-r", cwd, toolName: "read", toolCallId: "cr", input, content: file, isError: false };
+        assert.deepEqual(await handleHook("pi", raw, own), { stdout: "", exitCode: 0 }, JSON.stringify(input));
+      }
+    } finally {
+      process.env.HOME = root; process.env.USERPROFILE = root;
+      rmTemp(home);
+    }
+  });
+
   test("D-CR3-HANDLE-1: a subagent replacement carries the same handle line", async () => {
     const text = bigText(40000);
     const p = cc({ hook_event_name: "PostToolUse", tool_name: "Read", agent_id: "a1", agent_type: "general-purpose", tool_input: { file_path: "/tmp/big.log" }, tool_use_id: "toolu_sub", tool_response: text });
