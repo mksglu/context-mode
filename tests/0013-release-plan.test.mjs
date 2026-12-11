@@ -1143,7 +1143,7 @@ describe("[WHO] D-REL-WHO-1 release plan: who gets this release", { concurrency:
       "| Agent | Channel | Update with |",
       "|---|---|---|",
       "| Claude Code | GitHub | `claude plugin update context-mode@context-mode` |",
-      "| Codex | GitHub, npm for the one-time hook trust step | `codex plugin marketplace upgrade context-mode` |",
+      "| Codex | GitHub, npm for the hook trust step after each update | `codex plugin marketplace upgrade context-mode` |",
       "| Pi | npm | `pi update --extensions` |",
       "",
       "Same version, no code change: Gemini CLI, Qwen Code, Copilot CLI, VS Code (Copilot), Kiro, ZCode, OpenCode, OMP.",

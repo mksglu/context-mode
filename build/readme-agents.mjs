@@ -4,7 +4,7 @@
 // setup registry (src/setup/registry.ts). Every command is copied from the page, never typed here (owner main rule:
 // "tum agentlerin kendi native install commandleri ne ise onlari kullanalim").
 // Block = summary (agent name from the "# Install context-mode v2 on <name>" heading), then
-//   1. a sh fence: the first fence under "## Install" (the agent's own install). Codex adds its one-time hook trust step
+//   1. a sh fence: the first fence under "## Install" (the agent's own install). Codex adds its hook trust step (again after each update, D-1483-CODEX-UPDATE-1)
 //      (the page's "npm i -g context-mode@next" + "context-mode setup --agents codex" fence) as the last lines, after a # comment.
 //   2. a sh fence with "# update", "# check" and "# remove" comment lines:
 //      update = the page's Update fence;
@@ -28,7 +28,7 @@ const TITLE_PREFIX = "# Install context-mode v2 on ";
 export const HOOK_WORDS = Object.freeze({ package: "package", "home-file": "hook file", "in-process": "the plugin's own event handlers" });
 const FALLBACK_INSTALL = "npm + `context-mode setup`";
 export const LINE_PREFIX = "Hooks ✓";
-const TRUST_COMMENT = "# one-time step: trust the plugin hooks";
+const TRUST_COMMENT = "# trust the plugin hooks (Codex asks again after each plugin update)";
 
 /** Fences of one "## <heading>" section: [{ before, lines }], before = the last prose line above the fence. */
 function sectionFences(lines, heading) {

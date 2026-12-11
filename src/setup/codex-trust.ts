@@ -249,6 +249,9 @@ export function pluginTrustEntries(hooks: PluginHook[], doc?: unknown): [readonl
 export const CODEX_PLUGIN_ID = `${SERVER_KEY}@${SERVER_KEY}`;
 /** The one-line fix both doctors print when Codex lists our plugin hooks untrusted. */
 export const CODEX_UNTRUSTED_FIX = "run: context-mode setup";
+/** D-1483-CODEX-UPDATE-1: Codex hashes the whole plugin bundle (plugin_fingerprint.rs), so each plugin update lists our
+ *  hooks "modified". The detail then names the native Codex step before our fix line. */
+const CODEX_MODIFIED_STEP = 'Codex asks to approve plugin hooks again after each plugin update: type /hooks in Codex or restart Codex and pick "Trust all and continue", or ';
 
 /** D-NI-CODEX-TRUST-3: the one trust check for the terminal doctor (hook-registered) and ctx_doctor (D5). Undefined when
  *  every own plugin hook is trusted, or Codex listed none (setup route: hooks.json, checked elsewhere). */
@@ -260,5 +263,5 @@ export function untrustedPluginHooksDetail(hooks: PluginHook[]): string | undefi
   for (const h of bad) counts.set(h.status, (counts.get(h.status) ?? 0) + 1);
   const words = [...counts].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
   const state = words.length === 1 ? words[0][0] : `${words.map(([w]) => w).join(" or ")} (${words.map(([w, n]) => `${n} ${w}`).join(", ")})`;
-  return `codex lists ${bad.length} of ${hooks.length} context-mode plugin hooks ${state}, so they do not run; ${CODEX_UNTRUSTED_FIX}`;
+  return `codex lists ${bad.length} of ${hooks.length} context-mode plugin hooks ${state}, so they do not run; ${counts.has("modified") ? CODEX_MODIFIED_STEP : ""}${CODEX_UNTRUSTED_FIX}`;
 }

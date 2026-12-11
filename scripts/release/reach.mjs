@@ -40,7 +40,7 @@ const AGENT_FILES = Object.freeze({
 });
 // plugins/claude-code/<dir>/ of one agent.
 const PLUGIN_DIR_ALIASES = Object.freeze({ copilot: "copilot-cli" });
-const TRUST_STEP = ", npm for the one-time hook trust step";
+const TRUST_STEP = ", npm for the hook trust step after each update";
 const NPM_GLOBAL = "npm i -g ";
 
 const ROWS = agentRows();

@@ -81,7 +81,7 @@ Hooks ✓ (package) · MCP ✓ · Skills ✓
 ```sh
 codex plugin marketplace add mksglu/context-mode
 codex plugin add context-mode@context-mode
-# one-time step: trust the plugin hooks
+# trust the plugin hooks (Codex asks again after each plugin update)
 npm i -g context-mode
 context-mode setup --agents codex
 ```
