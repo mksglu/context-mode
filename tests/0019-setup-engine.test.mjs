@@ -1001,6 +1001,75 @@ exit 0`);
     }
   });
 
+  // r129 (main CI 48844881728 and 47904482484, windows-latest, qwen 0.29.6 / 0.29.9): "qwen extensions list did not answer
+  // in 10 s". qwen lists in about 1 s (160 fresh-HOME runs: p50 0.55-0.92 s, max 4.23 s); a loaded runner made it slow (2
+  // busy processes per vCPU: max 6.7 s, and the red job ran other hosts 2x slower). nativeState (D-1427-CODEX-PLUGIN-SCOPE-1)
+  // returned FAIL on the timeout before it read disk, so setup never ran `qwen extensions link`. qwen keeps its extensions
+  // on disk: no <qwen dir>/extensions/context-mode means no native install to hide; the link record that `qwen extensions
+  // link` writes (D-1467-QWEN-LINK-GONE-1) is what qwen loads (as D-1476-PI-LIST-DISK-1, D-1428-GEMINI-LINK-LIST-1).
+  const QWEN_EXT_R129 = (s) => path.join(s.home, ".qwen", "extensions", "context-mode");
+  function fakeQwenR129(s, log, { slow = "all" } = {}) {
+    const ext = QWEN_EXT_R129(s);
+    const count = path.join(s.root, "list.count");
+    for (const f of ["qwen-extension.json", path.join("hooks", "qwen.json")]) put(path.join(s.pkgDir, f), readFileSync(path.join(import.meta.dirname, "..", f), "utf8"));
+    fakeBin(s.root, "qwen", `echo "$@" >> "${log}"
+case "$1 $2" in
+  "extensions list") n=$(cat "${count}" 2>/dev/null || echo 0); echo $((n+1)) > "${count}"
+    if [ "${slow}" = all ] || { [ "${slow}" = first ] && [ "$n" = 0 ]; }; then sleep 12; fi
+    if [ -f "${ext}/.qwen-extension-install.json" ]; then printf '%s\\n' "✓ context-mode (2.0.0)" "  Enabled (User): true" "  Enabled (Workspace): true"; else echo "No extensions installed."; fi ;;
+  "extensions link") read a; mkdir -p "${ext}"; printf '{"source":"%s","type":"link"}' "$3" > "${ext}/.qwen-extension-install.json" ;;
+  "extensions uninstall") rm -rf "${ext}" ;;
+esac
+exit 0`);
+    return path.join(ext, ".qwen-extension-install.json");
+  }
+
+  test("[r129] setup: a fresh HOME whose qwen extensions list is killed at the budget links the extension; the list check is a WARN that names the timeout and the link record (D-1427-CODEX-PLUGIN-SCOPE-1, D-1476-PI-LIST-DISK-1)", SKIP_SH_1413, async (t) => {
+    for (const slow of ["all", "first"]) {
+      const s = sandbox(t);
+      const log = path.join(s.root, "qwen.log");
+      const file = fakeQwenR129(s, log, { slow });
+      const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["qwen"], runId: "r" });
+      const a = res.agents[0];
+      assert.equal(a.status, "PASS", `${slow}: ${JSON.stringify(a, null, 2)}`);
+      assert.ok(readFileSync(log, "utf8").includes(`extensions link ${s.pkgDir}`), readFileSync(log, "utf8"));
+      assert.ok(!readFileSync(log, "utf8").includes("uninstall"), readFileSync(log, "utf8"));
+      const list = a.checks.find((c) => c.name === "list");
+      if (slow === "all") {
+        assert.ok(list && list.ok && list.warn, JSON.stringify(a.checks));
+        assert.ok(list.detail.includes("qwen extensions list did not answer in 10 s") && list.detail.includes(file), list.detail);
+      } else assert.ok(list && list.ok && !list.warn, JSON.stringify(a.checks));
+      assert.ok(a.checks.find((c) => c.name === "hook-registered")?.ok, JSON.stringify(a.checks));
+    }
+  });
+
+  test("[r129] doctor: a qwen extensions list killed at the budget is never a PASS by itself: no link record says not set up, the link record setup wrote is a PASS whose list check names the timeout and that file", SKIP_SH_1413, async (t) => {
+    const s = sandbox(t);
+    const file = fakeQwenR129(s, path.join(s.root, "qwen.log"));
+    const before = (await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["qwen"] })).agents[0];
+    assert.equal(before.status, "FAIL", JSON.stringify(before, null, 2));
+    assert.equal(before.reason, "not set up, run context-mode setup");
+    put(file, JSON.stringify({ source: s.pkgDir, type: "link" }));
+    const after = (await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["qwen"] })).agents[0];
+    assert.equal(after.status, "PASS", JSON.stringify(after, null, 2));
+    const list = after.checks.find((c) => c.name === "list");
+    assert.ok(list && list.ok && list.warn, JSON.stringify(after.checks));
+    assert.ok(list.detail.includes("qwen extensions list did not answer in 10 s") && list.detail.includes(file), list.detail);
+  });
+
+  test("[r129] setup: a qwen extensions list killed at the budget over a native copy on disk keeps the FAIL that names the timeout; setup writes nothing over it (D-1427-CODEX-PLUGIN-SCOPE-1)", SKIP_SH_1413, async (t) => {
+    const s = sandbox(t);
+    const log = path.join(s.root, "qwen.log");
+    fakeQwenR129(s, log);
+    put(path.join(QWEN_EXT_R129(s), ".qwen-extension-install.json"), JSON.stringify({ source: "https://github.com/mksglu/context-mode", type: "git" }));
+    put(path.join(QWEN_EXT_R129(s), "qwen-extension.json"), JSON.stringify({ name: "context-mode", version: "2.0.0" }));
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["qwen"], runId: "r" });
+    const a = res.agents[0];
+    assert.equal(a.status, "FAIL", JSON.stringify(a, null, 2));
+    assert.equal(a.reason, "qwen extensions list did not answer in 10 s (SIGTERM); run it in a terminal");
+    assert.ok(!readFileSync(log, "utf8").includes("extensions link"), readFileSync(log, "utf8"));
+  });
+
   // D-OC2-LIST-1 (#1308, Raidan-Ai, Windows, OpenCode 2): "list: opencode mcp list --standalone does not list
   // context-mode" (rolled back). OpenCode 2.2.5 --standalone prints the list before its private server has connected
   // the MCP servers, so it says "No MCP servers configured" for a correct entry. The list check on OpenCode 2 reads
