@@ -28,6 +28,8 @@ export interface OpenCodeApp {
   permission?: HostPermission;
   /** OpenCode 1.19 PluginInput.client (@opencode-ai/plugin 1.19.6): app.log writes the OpenCode server log. */
   client?: OpenCodeClient;
+  /** D-1482-OC1-UPDATE-1: the loader that called the entry, `server` = 1 (1.19), `setup` = 2; ctx_upgrade and doctor D1 name its update line. */
+  hostMajor?: number;
 }
 
 /** The SDK client part this file uses (D-1477-INPROC-STDERR-1). */
@@ -182,6 +184,7 @@ export async function setupLegacy(app: OpenCodeApp) {
           signal: toolCtx.abort ?? new AbortController().signal,
           protocolVersion: "",
         };
+        if (app.hostMajor !== undefined) ctx.hostMajor = app.hostMajor;
         // D-1331-OC-PERM-1 (#1331): OpenCode's own permission rules run before the handler; a deny or a reject
         // rejects here and reaches OpenCode unchanged (the built-in tools do the same).
         const permission = app.permission ?? (typeof toolCtx.ask === "function" ? "wired" : undefined);
@@ -375,6 +378,7 @@ export async function setup(ctx: OpenCode2Context): Promise<() => void> {
   const assert = ctx.permission?.assert;
   const hooks = await setupLegacy({
     directory: ctx.location.directory,
+    hostMajor: 2,
     // D-1331-OC-PERM-1: ctx.permission.assert is the 2.x plugin check (anomalyco/opencode#50652); "missing" feeds D10.
     permission: typeof assert === "function" ? "wired" : "missing",
     assert: async (req, t) => {
@@ -459,6 +463,7 @@ export async function server(input: { directory?: string; client?: OpenCodeClien
   const hooks = await setupLegacy({
     directory: input.directory,
     client: input.client,
+    hostMajor: 1,
     tool(name, def) {
       const shape = (def.args as { shape?: unknown }).shape;
       tool[name] = { ...def, args: shape ?? {} };

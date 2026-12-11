@@ -9,14 +9,21 @@ opencode plugin add context-mode
 Update:
 
 ```sh
-opencode plugin update
+opencode plugin update                           # OpenCode 2
+opencode plugin context-mode --global --force    # OpenCode 1.19
 ```
 
-OpenCode 1.19 (`opencode-ai`) installs with `opencode plugin context-mode --global` and updates with `opencode plugin context-mode --global --force`. On OpenCode 2 that form is an error (`Unknown subcommand`, `Unrecognized flag: --global`).
+Install on OpenCode 1.19 (`opencode-ai`):
+
+```sh
+opencode plugin context-mode --global    # OpenCode 1.19
+```
+
+On OpenCode 1.19, `opencode plugin add` prints the help and `opencode plugin update` installs the npm package `update`, so use the 1.19 lines there (#1482). On OpenCode 2 the 1.19 form is an error (`Unknown subcommand`, `Unrecognized flag: --global`).
 
 Check: `context-mode doctor`
 
-Two OpenCode lines exist: `opencode-ai` (1.19.x, stops at 1.19.5) and `@opencode/cli` (2.x, binary `opencode`; latest 2.2.5). The install command differs: `plugin add` on 2.x, `plugin <module> --global` on 1.19. One plugin serves both: OpenCode 1.19 and KiloCode call `server`; OpenCode 2 reads `exports["./server"]` and calls `setup(ctx)` (D-OC2-SETUP-1). On 2.x, `ctx_*` tools register through `ctx.tool.transform`, and the hooks through `ctx.tool.hook` (execute.before, execute.after), `ctx.session.hook` (prompt, context, compaction) and `ctx.event.subscribe` (session.step.ended).
+Two OpenCode lines exist: `opencode-ai` (1.19.x; the commands above ran on 1.19.6) and `@opencode/cli` (2.x, binary `opencode`; the commands above ran on 2.5.1). The install command differs: `plugin add` on 2.x, `plugin <module> --global` on 1.19. One plugin serves both: OpenCode 1.19 and KiloCode call `server`; OpenCode 2 reads `exports["./server"]` and calls `setup(ctx)` (D-OC2-SETUP-1). On 2.x, `ctx_*` tools register through `ctx.tool.transform`, and the hooks through `ctx.tool.hook` (execute.before, execute.after), `ctx.session.hook` (prompt, context, compaction) and `ctx.event.subscribe` (session.step.ended).
 
 OpenCode loads the plugin from the npm package `main`. `2.0.0-next.5` has no `main`, so OpenCode refuses it; the next npm release has it (D-NI-OPENCODE-1). The MCP entry may still need the fallback below.
 
@@ -54,10 +61,13 @@ opencode mcp list --standalone    # OpenCode 2
 ## Remove
 
 ```sh
-opencode plugin remove context-mode
+opencode plugin remove context-mode              # OpenCode 2
+context-mode setup --remove --agents opencode    # OpenCode 1.19, then drop it from "plugin"
 ```
 
-Then put back what setup changed (OpenCode 1.19 has no `plugin remove`, so use this line there too):
+OpenCode 1.19 has no `plugin remove`. On 1.19, the setup line puts back the files setup changed; the `context-mode` entry that `opencode plugin context-mode --global` wrote to the `plugin` list of `opencode.jsonc` stays, so take it out of that list after the setup line.
+
+On OpenCode 2, put back what setup changed after the remove:
 
 ```sh
 context-mode setup --remove --agents opencode

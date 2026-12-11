@@ -1368,7 +1368,8 @@ describe("ADR-0015 repo: README agent lines", () => {
     for (const r of agentRows()) {
       if (!r.cmds.own) continue;
       const bin = r.cmds.install[0].split(" ")[0];
-      for (const l of r.cmds.remove) assert.ok(l.startsWith(bin + " "), `${r.id}: remove uses ${bin}: ${l}`);
+      // #1482: a host version with no remove of its own (opencode-ai 1.19.6) names its line in a trailing comment and uses setup --remove.
+      for (const l of r.cmds.remove) assert.ok(l.startsWith(bin + " ") || (l.startsWith(`context-mode setup --remove --agents ${r.id} `) && l.includes("  # ")), `${r.id}: remove uses ${bin}: ${l}`);
     }
     assert.ok(renderAgentBlocks().pi.includes("\n# remove\npi remove npm:context-mode\n"), "Pi removes with pi remove");
     const codex = renderAgentBlocks().codex.split("```sh\n")[1].split("\n```")[0].split("\n");

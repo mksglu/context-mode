@@ -13,6 +13,9 @@
 //               agent's own Verify lines (claude plugin list, codex mcp list, ...) and drops the context-mode doctor line;
 //      remove = the agent's own uninstall lines from the page (the "Already installed" switch fence, before the
 //               reinstall), else the first fence under "## Remove".
+//   A fence whose every line ends with a host version comment ("  # OpenCode 1.19") holds one line per host version
+//   (#1482: opencode-ai 1.19.6 has no `plugin add`, `update` or `remove`). The block copies such a fence whole, and an
+//   Install fence introduced by "Install on " joins the install fence.
 //   3. one line "Hooks ✓ (<channel>) · MCP ✓ · Skills ✓" from table.ts and the registry.
 // Usage: node build/readme-agents.mjs [--write]. Without --write it prints the blocks; --write puts them into README.md.
 // build/check-readme.mjs calls checkAgentLines() and fails on any problem.
@@ -60,6 +63,9 @@ function pageOf(id) {
   return { rel, name: title.slice(TITLE_PREFIX.length).trim(), lines };
 }
 
+/** #1482: every line names its host version in a trailing comment. */
+const perVersion = (fence) => fence.length > 0 && fence.every((l) => l.includes("  # "));
+
 /** The commands of one agent, each list copied from its install page. */
 export function agentCommands(id, lines, bin) {
   const install = sectionFences(lines, "## Install");
@@ -68,7 +74,8 @@ export function agentCommands(id, lines, bin) {
   const first = install[0]?.lines ?? [];
   const update = install.find((f) => f.before.startsWith("Update"))?.lines ?? [];
   const own = !first[0]?.startsWith("npm ") && (first[first.length - 1] ?? "").startsWith(`${bin} `);
-  const cmds = { install: [...first], update, check: verify, remove: removeFence, own };
+  const other = install.filter((f) => f.before.startsWith("Install on ") && perVersion(f.lines)).flatMap((f) => f.lines);
+  const cmds = { install: [...first, ...other], update, check: verify, remove: removeFence, own };
   if (!own) return cmds;
   // The trust step: the page's fence that installs the context-mode command from npm, then runs setup (D-README-DWELL-2).
   const setupLine = `context-mode setup --agents ${id}`;
@@ -82,6 +89,8 @@ export function agentCommands(id, lines, bin) {
   if (sw) {
     const off = sw.lines.filter((l) => !first.includes(l));
     if (off.length) cmds.remove = off;
+  } else if (perVersion(removeFence)) {
+    cmds.remove = removeFence;
   } else if (removeFence[0] && !removeFence[0].startsWith("context-mode ")) {
     cmds.remove = [removeFence[0]];
   }

@@ -2750,7 +2750,10 @@ describe("ADR-0010 ctx_upgrade tool", { concurrency: CONC }, () => {
     assert.equal(hostUpdateCommand("claude-code", {}, "darwin"), C.UPGRADE_HOST_COMMAND["claude-code"]);
     assert.equal(hostUpdateCommand("opencode", { CLAUDE_CONFIG_DIR: "/p/cfg" }, "darwin"), C.UPGRADE_HOST_COMMAND.opencode);
     const doctorSrc = readFileSync(new URL("../src/core/tools/doctor.ts", import.meta.url), "utf8");
-    assert.ok(doctorSrc.includes("hostUpdateCommand(agent, env)"), "D1 still reaches hostUpdateCommand through d1UpdateCommand");
+    assert.ok(doctorSrc.includes("hostUpdateCommand(agent, env, process.platform, hostMajor)"), "D1 still reaches hostUpdateCommand through d1UpdateCommand");
+    // #1482: the OpenCode 1.19 loader (hostMajor 1) gets the 1.19 update line; 2.x and no loader keep `opencode plugin update`.
+    assert.equal(hostUpdateCommand("opencode", {}, "darwin", 1), "opencode plugin context-mode --global --force");
+    assert.equal(hostUpdateCommand("opencode", {}, "darwin", 2), C.UPGRADE_HOST_COMMAND.opencode);
   });
 
   test("[M5] upgrade/opencode-release-git-entry-becomes-npm-latest, siblings kept (#1309)", async (t) => {

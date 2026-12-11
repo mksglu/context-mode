@@ -174,16 +174,19 @@ Hooks ✓ (the plugin's own event handlers) · MCP ✓ (ctx tools built into the
 
 ```sh
 opencode plugin add context-mode
+opencode plugin context-mode --global    # OpenCode 1.19
 ```
 
 ```sh
 # update
-opencode plugin update
+opencode plugin update                           # OpenCode 2
+opencode plugin context-mode --global --force    # OpenCode 1.19
 # check
 opencode mcp list --pure          # OpenCode 1.19
 opencode mcp list --standalone    # OpenCode 2
 # remove
-opencode plugin remove context-mode
+opencode plugin remove context-mode              # OpenCode 2
+context-mode setup --remove --agents opencode    # OpenCode 1.19, then drop it from "plugin"
 ```
 
 Hooks ✓ (the plugin's own event handlers) · MCP ✓ · Skills ✓

@@ -188,16 +188,24 @@ export function installSection(text) {
 // D-OC2-NATIVE-CMD-1: OpenCode 2 (@opencode/cli 2.2.5) installs with `opencode plugin add context-mode`, updates with
 // `opencode plugin update` and removes with `opencode plugin remove context-mode`. `opencode plugin context-mode --global`
 // is the 1.19 (opencode-ai) form: on 2.x it is 'Unknown subcommand' plus 'Unrecognized flag: --global'. The 1.19 form may only
-// stand on a line that names 1.19. Plain string search, no regex.
+// stand on a line that names 1.19. #1482: on opencode-ai 1.19.6 `plugin add` prints the help, so the README OpenCode block
+// also gives the 1.19 install line. Plain string search, no regex.
 export const OPENCODE2_INSTALL = "opencode plugin add context-mode";
 export const OPENCODE2_UPDATE = "opencode plugin update";
 export const OPENCODE2_REMOVE = "opencode plugin remove context-mode";
 const OPENCODE1_FORM = "opencode plugin context-mode --global";
 
-/** Every line with the 1.19 form that does not name 1.19, and an opencode install page whose first install line is not the OpenCode 2 command. */
+const OPENCODE_BLOCK = '<details id="install-opencode">';
+
+/** Every line with the 1.19 form that does not name 1.19, an opencode install page whose first install line is not the
+ *  OpenCode 2 command, and a README OpenCode block with no 1.19 install line. */
 export function checkOpencodeCommands(pages) {
   const bad = [];
   for (const [name, text] of Object.entries(pages)) {
+    const at = text.indexOf(OPENCODE_BLOCK);
+    if (at >= 0 && !text.slice(at, text.indexOf("</details>", at)).split("\n").some((l) => l.includes(OPENCODE1_FORM) && l.includes("1.19"))) {
+      bad.push(`${name} OpenCode block needs the OpenCode 1.19 install line: ${OPENCODE1_FORM}`);
+    }
     text.split("\n").forEach((line, i) => {
       if (line.includes(OPENCODE1_FORM) && !line.includes("1.19")) bad.push(`${name}:${i + 1} has the OpenCode 1.19 command as the OpenCode 2 line; OpenCode 2 is ${OPENCODE2_INSTALL}`);
     });

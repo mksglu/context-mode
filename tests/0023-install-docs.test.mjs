@@ -114,7 +114,8 @@ describe("ADR-0023 native install commands per host", { concurrency: CONC }, () 
     zcode: [["zcode plugins marketplace add mksglu/context-mode", "zcode plugins install context-mode@context-mode"], ["zcode plugins update context-mode@context-mode"]],
     pi: [["pi install npm:context-mode"], ["pi update --extensions"]],
     // D-OC2-NATIVE-CMD-1: OpenCode 2 first (@opencode/cli 2.2.5: `plugin add`, `plugin update`); the 1.19 form is a plain line after the block.
-    opencode: [["opencode plugin add context-mode"], ["opencode plugin update"]],
+    // #1482: one update line per OpenCode version, each named in a trailing comment (opencode-ai 1.19.6 has no `plugin update`).
+    opencode: [["opencode plugin add context-mode"], ["opencode plugin update                           # OpenCode 2", "opencode plugin context-mode --global --force    # OpenCode 1.19"]],
     // ADR-0026 M8 (D-OMP-DOCS-1): OMP's own verbs [run omp-r65-platform.md §7].
     omp: [["omp plugin install context-mode"], ["omp plugin upgrade context-mode"]],
   };
@@ -145,7 +146,7 @@ describe("ADR-0023 native install commands per host", { concurrency: CONC }, () 
     assert.ok(install.split("\n").some((l) => l.includes("1.19") && l.includes("opencode plugin context-mode --global")), "1.19 line");
     assert.ok(install.split("\n").some((l) => l.includes("1.19") && l.includes("opencode plugin context-mode --global --force")), "1.19 update line");
     const remove = page.slice(page.indexOf("\n## Remove\n"));
-    assert.equal(fencedBlocks(remove)[0][0], "opencode plugin remove context-mode", "native remove first");
+    assert.equal(fencedBlocks(remove)[0][0], "opencode plugin remove context-mode              # OpenCode 2", "native remove first (#1482: named OpenCode 2)");
   });
 
   // #1482 (@AlienAscension): on opencode-ai 1.19.6 the README line `opencode plugin add context-mode` prints help and
@@ -254,7 +255,8 @@ describe("ADR-0023 native install commands per host", { concurrency: CONC }, () 
       const text = read(...file);
       for (const [id, [install, update]] of Object.entries(NATIVE)) {
         // D-README-FIX-1: README.md shows the install commands as fence lines, so it checks the plain command.
-        for (const cmd of [...install, ...update]) assert.ok(text.includes(file.length === 1 ? cmd : `\`${cmd}\``), `${file.join("/")} lacks ${cmd} (${id})`);
+        // #1482: the table cell holds the command without the page's trailing host version comment.
+        for (const cmd of [...install, ...update]) assert.ok(text.includes(file.length === 1 ? cmd : `\`${cmd.split("  # ")[0].trimEnd()}\``), `${file.join("/")} lacks ${cmd} (${id})`);
       }
       assert.ok(!text.includes("prerelease tag") && !text.includes("current 2.0 release tag"), `${file.join("/")} still names the preview tag`);
       assert.ok(text.includes("context-mode doctor"), `${file.join("/")} lacks doctor`);
