@@ -724,6 +724,46 @@ describe("ADR-0007 call shape on every host", () => {
     await client.close();
   });
 
+  // D-WIN-EXIT-1 (CI runs 48820781929, 48527793063: "bundle did not exit in 2000ms" on windows-latest). The trace of all 31
+  // red probe runs: stdin EOF, then shutdown's closeDb ran PRAGMA wal_checkpoint(PASSIVE) and the last-connection close,
+  // each a sync fsync on the main thread; a throttled runner disk took 0.38-4.9 s, past GP9 "exit < 2 s"
+  // (EXIT_SIGTERM_MS). The preload stands in for that disk on every OS: after stdin EOF each node:sqlite call sleeps
+  // 3 s. A FULL-synced WAL is durable, so the exit path does no SQLite work and the next open replays the WAL.
+  test("[D-WIN-EXIT-1] GP9: after stdin EOF the server does no SQLite work, so a 3 s disk still exits in 2 s; the next open reads the row", { timeout: 60000 }, async (t) => {
+    const work = join(root, "win-exit");
+    mkdirSync(work);
+    execFileSync("git", ["init", "-q", work]);
+    const preload = join(root, "slow-disk-after-eof.mjs");
+    writeFileSync(preload, [
+      "import { DatabaseSync, StatementSync } from 'node:sqlite';",
+      "let eof = false;",
+      "process.stdin.prependOnceListener('end', () => { eof = true; });",
+      "const nap = new Int32Array(new SharedArrayBuffer(4));",
+      "const slow = (fn) => function (...a) { if (eof) Atomics.wait(nap, 0, 0, 3000); return fn.apply(this, a); };",
+      "for (const k of ['exec', 'close', 'prepare']) DatabaseSync.prototype[k] = slow(DatabaseSync.prototype[k]);",
+      "for (const k of ['run', 'get', 'all']) StatementSync.prototype[k] = slow(StatementSync.prototype[k]);",
+    ].join("\n"));
+    const env = { HOME: root, USERPROFILE: root, NODE_OPTIONS: "--import=" + pathToFileURL(preload).href };
+    const projects = join(root, ".context-mode", "projects");
+    const had = existsSync(projects) ? readdirSync(projects) : [];
+    const client = spawnBundle(join(bundleDir, "server.mjs"), env, ["--agent", "opencode"], { cwd: work });
+    t.after(() => client.kill());
+    await client.request("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "win-exit", version: "0" } });
+    const r = await client.request("tools/call", { name: "ctx_index", arguments: { content: "WIN_EXIT_CANARY value=1457", source: "win-exit" } });
+    assert.notEqual(r.isError, true, r.content[0].text);
+    await client.close(); // throws "bundle did not exit in 2000ms" when the exit path waits on the disk
+    const key = readdirSync(projects).filter((d) => !had.includes(d));
+    assert.equal(key.length, 1, key.join(","));
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(join(projects, key[0], "context.db"));
+    try {
+      const row = db.prepare("SELECT count(*) AS n FROM events WHERE tool = 'ctx_index'").get();
+      assert.equal(row.n, 1, "the journal row of the call survives the exit (WAL replay)");
+    } finally {
+      db.close();
+    }
+  });
+
   // D-ORPHAN-WAL-1 (tester, published next.34): "With the main DB deliberately removed and WAL left, doctor just repeats
   // 'run ctx_doctor'." A server is killed with rows still in its WAL, then only context.db goes away.
   async function orphanProject(name) {

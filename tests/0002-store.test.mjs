@@ -20,6 +20,7 @@ import { finishReserved, reserveSource } from "../src/core/store/fts.ts";
 import * as fts from "../src/core/store/fts.ts";
 import * as dispatch from "../src/core/hooks/dispatch.ts";
 import { appendEvent } from "../src/core/journal/append.ts";
+import { writeOrSpool } from "../src/core/hooks/spool.ts";
 import { listLiveOwners, removeOwnerPid, writeOwnerPid } from "../src/core/store/owners.ts";
 import { cleanupProject, sweepDeadProjects } from "../src/core/store/cleanup.ts";
 import { ctxStats } from "../src/core/tools/stats.ts";
@@ -944,6 +945,52 @@ describe("ADR-0002: source reserve", { concurrency: CONC }, () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  // D-WIN-EXIT-1 (CI run 48820781929, H5 "claude-code: hook did not finish" on windows-latest): a replace hook wrote one
+  // output as 3 transactions (source row, chunks, line units), each a sync WAL fsync; a throttled runner disk took 1-2 s
+  // per fsync, so one hook passed VERIFY_TIMEOUT_MS. One output is now one transaction within PRD §4 (INDEX_WRITE_CHUNK).
+  // Counts the COMMITs of this one handle (an own exec on the instance: the describe runs its tests at once).
+  function commitsOf(db, fn) {
+    let n = 0;
+    const exec = db.raw.exec;
+    db.raw.exec = function (sql) { if (String(sql).trim() === "COMMIT") n++; return exec.call(this, sql); };
+    try { fn(); } finally { delete db.raw.exec; }
+    return n;
+  }
+
+  test("[D-WIN-EXIT-1] writeOrSpool stores one output (source row, chunks, line units) in one COMMIT", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-one-commit-"));
+    try {
+      const db = await openDb(project(root));
+      const text = Array.from({ length: 4000 }, (_, i) => "one commit line " + i).join("\n");
+      let id = null;
+      const n = commitsOf(db, () => { id = writeOrSpool(project(root), db, { t: "src", id: null, src: src(root), text, max: 4096, units: true }); });
+      assert.equal(n, 1, "one output, one COMMIT");
+      assert.ok(db.raw.prepare("SELECT COUNT(*) AS n FROM chunks WHERE source_id = ?").get(id).n > 1);
+      assert.equal(db.raw.prepare("SELECT COUNT(*) AS n FROM line_units WHERE source_id = ?").get(id).n, 4000);
+      closeDb(db);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("[D-WIN-EXIT-1] an output over INDEX_WRITE_CHUNK keeps its batched transactions; a failed one-COMMIT write leaves no row", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-one-commit-big-"));
+    try {
+      const db = await openDb(project(root));
+      const big = Array.from({ length: Math.ceil(C.INDEX_WRITE_CHUNK / 20) }, (_, i) => "batched output " + i).join("\n");
+      const n = commitsOf(db, () => { writeOrSpool(project(root), db, { t: "src", id: null, src: src(root), text: big, max: 4096, units: true }); });
+      assert.ok(n >= 3, "PRD §4: at most INDEX_WRITE_CHUNK per transaction, got " + n + " commits");
+      const before = db.raw.prepare("SELECT COUNT(*) AS n FROM sources").get().n;
+      const bad = [{ ord: 0, text: Symbol("not bindable"), bytes: 4 }];
+      assert.throws(() => writeOrSpool(project(root), db, { t: "src", id: null, src: src(root), text: "x", max: 4096, units: false }, bad));
+      assert.equal(db.raw.isTransaction, false);
+      assert.equal(db.raw.prepare("SELECT COUNT(*) AS n FROM sources").get().n, before, "the reserved row rolled back with the chunks");
+      closeDb(db);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("ADR-0002: cost row dedup", { concurrency: CONC }, () => {
@@ -1218,7 +1265,8 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
 describe("ADR-0002: close and WAL checkpoint (GP8, GP9)", () => {
   // Viet report 1 (https://github.com/mksglu/context-mode/blob/274600e2ffab843e89c1dfa09b0d649e650c962f/docs/v2/review/viet/README.md, D-CKPT-LAT-1): ctx_stats and ctx_search took ~1.45 s each on Windows, all inside
   // PRAGMA wal_checkpoint(TRUNCATE) run by closeDb on a read-only handle (now PASSIVE, D-NO-TRUNCATE-1). A read-only handle writes nothing, so it has nothing to
-  // checkpoint. The server's own writer keeps its checkpoint on close (impl/02 §6.3), so committed data still reaches the main file.
+  // checkpoint. A writer keeps its checkpoint on close (impl/02 §6.3), so committed data still reaches the main file; the server's
+  // exit path skips closeDb (D-WIN-EXIT-1), and the next open replays its durable WAL.
 
 
   function ctxFor(root, key) {

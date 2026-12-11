@@ -443,8 +443,11 @@ export async function startServer(argv: string[], env: NodeJS.ProcessEnv): Promi
 
   // §5 step 9, then step 10 (stdio last). No other timer (§5 step 9c).
   let handle: StdioServerHandle | undefined;
-  // §5 step 9a, impl/02 §7.2: removeOwnerPid, then closeDb, each best-effort (never blocks shutdown).
+  // §5 step 9a, impl/02 §7.2: removeOwnerPid, best-effort (never blocks shutdown).
   // D-M5-R1-1: the server also removes its own stop marker, so owners/ holds no file of a dead server.
+  // D-WIN-EXIT-1: no closeDb here. Its checkpoint and the last-connection close are sync fsyncs on the main thread, and a
+  // slow disk took 0.38-4.9 s there, past GP9 "exit < 2 s". Every commit is FULL-synced into the WAL, so the SIGTERM
+  // that follows loses nothing: the next open replays the WAL, and the next writer's close or auto-checkpoint merges it.
   function shutdown(): void {
     for (const db of held) {
       try {
@@ -454,7 +457,6 @@ export async function startServer(argv: string[], env: NodeJS.ProcessEnv): Promi
       } catch (err) {
         console.error(err);
       }
-      closeDb(db); // never throws (impl/02 §6.3)
     }
     handle?.close().catch((err: unknown) => console.error(err));
   }

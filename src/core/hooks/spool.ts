@@ -6,7 +6,7 @@
 const { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } = process.getBuiltinModule("node:fs") as typeof import("node:fs");
 import { join } from "node:path";
 import {
-  HOOK_BUSY_MS, HOOK_SPOOL_DIR, SPOOL_CLAIM_STALE_MS, SPOOL_DRAIN_MS, SQLITE_BUSY_CODE, SQLITE_PRIMARY_CODE_MASK,
+  HOOK_BUSY_MS, HOOK_SPOOL_DIR, INDEX_WRITE_CHUNK, SPOOL_CLAIM_STALE_MS, SPOOL_DRAIN_MS, SQLITE_BUSY_CODE, SQLITE_PRIMARY_CODE_MASK,
 } from "../contracts/constants.ts";
 import type { Chunk, DbHandle, NewJournalRow, ProjectContext } from "../contracts/types.ts";
 import { metaGet, metaSet, openDb, withWrite } from "../store/db.ts";
@@ -87,11 +87,28 @@ function runOp(db: DbHandle, op: SpoolOp, chunks: Chunk[] | undefined, cur: { op
     return null;
   }
   const c = chunks ?? chunkText(op.text, "text", op.max);
+  const units = op.units ? buildUnits(op.text) : [];
+  // D-WIN-EXIT-1: one output is one write transaction, so one WAL fsync, while it fits the PRD §4 bound of
+  // INDEX_WRITE_CHUNK per transaction (insertUnits counts body.length the same way); a larger one keeps the batches.
+  // withWrite joins the open transaction. A failed transaction rolls the reserved row back too, so cur.op drops its id.
+  let bytes = 0;
+  for (const x of c) bytes += x.bytes;
+  for (const u of units) bytes += u.body.length;
+  if (bytes > INDEX_WRITE_CHUNK) return storeSrc(db, op, c, units, chunks === undefined, cur);
+  try {
+    return withWrite(db, () => storeSrc(db, op, c, units, chunks === undefined, cur));
+  } catch (err) {
+    cur.op = op;
+    throw err;
+  }
+}
+
+function storeSrc(db: DbHandle, op: SpoolOp & { t: "src" }, c: Chunk[], units: ReturnType<typeof buildUnits>, spooled: boolean, cur: { op: SpoolOp }): number | null {
   let id = op.id;
   if (id === null) {
     id = reserveSource(db, op.src, c);
     cur.op = { ...op, id };
-  } else if (chunks === undefined) {
+  } else if (spooled) {
     // A spooled finish: the source may hold part of its chunks from the busy try, and a purge may have removed it.
     const sid = id;
     const gone = withWrite(db, (h) => {
@@ -103,7 +120,7 @@ function runOp(db: DbHandle, op: SpoolOp, chunks: Chunk[] | undefined, cur: { op
   }
   try {
     insertChunks(db, id, op.src, c);
-    if (op.units) insertUnits(db, id, op.src.sessionId, buildUnits(op.text));
+    if (op.units) insertUnits(db, id, op.src.sessionId, units);
   } catch (err) {
     // A busy lock keeps the reserved row: the spooled finish clears its partial chunks and writes them again.
     if (isBusy(err)) throw err;

@@ -193,7 +193,10 @@ export async function openDb(project: ProjectContext, opts?: { readOnly?: boolea
 
 // ADR-0002 decision 2: every write transaction starts BEGIN IMMEDIATE. No retry loop on top of
 // DB_TIMEOUT_MS; a SQLITE_BUSY from BEGIN propagates unchanged (impl/02 §6.2).
+// D-WIN-EXIT-1: inside an open transaction fn joins it, as the meta writes do (inWrite): the caller's BEGIN IMMEDIATE
+// holds the lock, one COMMIT (one WAL fsync) ends the burst, and the caller rolls back on a throw.
 export function withWrite<T>(db: DbHandle, fn: (db: DbHandle) => T): T {
+  if (db.raw.isTransaction) return fn(db);
   db.raw.exec("BEGIN IMMEDIATE");
   try {
     const result = fn(db);
@@ -208,7 +211,8 @@ export function withWrite<T>(db: DbHandle, fn: (db: DbHandle) => T): T {
   }
 }
 
-// Every server checkpoints on its own close, no election (impl/02 §6.3). Never throws.
+// A writer checkpoints on its own close, no election (impl/02 §6.3). Never throws. The server's exit path skips
+// closeDb (D-WIN-EXIT-1): its FULL-synced WAL is durable and the next open replays it.
 // PASSIVE, never TRUNCATE: owner main rule (D-NO-TRUNCATE-1). PASSIVE never waits on readers.
 // D-CKPT-LAT-1: a read-only handle wrote nothing, so it has nothing to checkpoint; the writers checkpoint their own WAL.
 export function closeDb(db: DbHandle): void {
