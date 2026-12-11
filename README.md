@@ -53,9 +53,7 @@ Pick your agent: [Claude Code](#install-claude-code) · [Codex](#install-codex) 
 
 Open its block and copy its own install command. Each block also holds the update, check and remove steps, and the [Install guide](https://contextmode.ai/docs/engine/install?utm_source=github&utm_medium=readme&utm_content=install) walks through them.
 
-The plugin needs Node 24.15.0 or later, from the engines field in [package.json](package.json). On Windows, add Git for Windows: the shell tools run in Git Bash, and doctor checks for it.
-contextmode installs as the npm package and command `context-mode`.
-Claude Code, Codex, Gemini CLI and Qwen Code install from GitHub, and each of their commands names the release branch.
+The plugin needs Node 24.15.0 or later, from the engines field in [package.json](package.json). On Windows, add Git for Windows: the shell tools run in Git Bash, and doctor checks for it. contextmode installs as the npm package and command `context-mode`. Claude Code, Codex, Gemini CLI and Qwen Code install from GitHub, and each of their commands names the release branch.
 
 <details id="install-claude-code"><summary><b>Claude Code</b></summary>
 
