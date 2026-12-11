@@ -478,6 +478,39 @@ describe("ADR-0020 plugins", () => {
       assert.equal(typeof out, "string");
     });
 
+    // #1482 (real hosts in a temp HOME): opencode-ai 1.19.6 `opencode plugin update` is `plugin <module>` with module
+    // "update": it installs the npm package `update` as a plugin. 1.19.6 updates a plugin with `opencode plugin
+    // context-mode --global --force` (exit 0). @opencode/cli 2.5.1 `opencode plugin update` exits 0. The 1.19 loader
+    // calls `server(input)`; the 2.x loader calls `setup(ctx)`, so the entry the host called names the host line.
+    // ctx_upgrade writes the OpenCode config under process.env: keep it in the temp HOME of this describe.
+    const ownConfigDir = (t) => {
+      const saved = { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, OPENCODE_CONFIG_DIR: process.env.OPENCODE_CONFIG_DIR };
+      delete process.env.XDG_CONFIG_HOME; delete process.env.OPENCODE_CONFIG_DIR;
+      t.after(() => { for (const [k, v] of Object.entries(saved)) if (v !== undefined) process.env[k] = v; });
+    };
+    test("#1482: ctx_upgrade under the OpenCode 1.19 loader (server) names the 1.19 update command", async (t) => {
+      ownConfigDir(t);
+      const hooks = await opencodePlugin.default.server({ directory: repo });
+      const out = await hooks.tool.ctx_upgrade.execute({}, { sessionID: "s-1482-v1", abort: new AbortController().signal });
+      assert.ok(out.includes("| host update |  | opencode plugin context-mode --global --force |"), out);
+      assert.ok(!out.includes("opencode plugin update"), "1.19 reads `plugin update` as the npm package `update`: " + out);
+    });
+
+    test("#1482: ctx_upgrade under the OpenCode 2 loader (setup) keeps `opencode plugin update`", async (t) => {
+      ownConfigDir(t);
+      const tools = new Map();
+      const ctx = {
+        location: { directory: repo },
+        tool: { hook: async () => ({}), transform: async (cb) => { cb({ add: (t) => tools.set(t.name, t) }); return {}; }, list: async () => [] },
+        session: { hook: async () => ({}) },
+        event: { subscribe: () => (async function* () {})() },
+      };
+      const dispose = await opencodePlugin.default.setup(ctx);
+      const r = await tools.get("ctx_upgrade").execute({}, { sessionID: "s-1482-v2", signal: new AbortController().signal });
+      assert.ok(r.content.includes("| host update |  | opencode plugin update |"), r.content);
+      await dispose();
+    });
+
     test("registered tool: invalid args return the validation message, they do not throw (#621)", async () => {
       const { registered } = await load();
       const out = await registered.get("ctx_search").execute({ queries: 12345 }, { sessionID: "s-bad" });

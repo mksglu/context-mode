@@ -148,6 +148,36 @@ describe("ADR-0023 native install commands per host", { concurrency: CONC }, () 
     assert.equal(fencedBlocks(remove)[0][0], "opencode plugin remove context-mode", "native remove first");
   });
 
+  // #1482 (@AlienAscension): on opencode-ai 1.19.6 the README line `opencode plugin add context-mode` prints help and
+  // exits 1; `opencode plugin context-mode --global` exits 0. 1.19.6 has no `plugin remove` (help, exit 1), and
+  // `plugin update` installs the npm package `update`. @opencode/cli 2.5.1: add, update and remove exit 0.
+  const ocBlock = (text) => { const at = text.indexOf('<details id="install-opencode">'); return at < 0 ? "" : text.slice(at, text.indexOf("</details>", at)); };
+  test("install-native: the README OpenCode block gives OpenCode 2 and OpenCode 1.19 each their own install, update and remove line (#1482)", () => {
+    const lines = ocBlock(read("README.md")).split("\n");
+    assert.ok(lines.length > 1, "README has the install-opencode block");
+    const has = (...parts) => lines.some((l) => parts.every((p) => l.includes(p)));
+    assert.ok(lines.includes(OPENCODE2_INSTALL), "OpenCode 2 install line");
+    assert.ok(lines.some((l) => l.includes("1.19") && l.includes("opencode plugin context-mode --global") && !l.includes("--force")), "1.19 install line");
+    assert.ok(has("1.19", "opencode plugin context-mode --global --force"), "1.19 update line");
+    assert.ok(has("1.19", "context-mode setup --remove --agents opencode"), "1.19 remove line");
+    assert.ok(has("OpenCode 2", "opencode plugin update"), "the update line names OpenCode 2");
+    assert.ok(has("OpenCode 2", "opencode plugin remove context-mode"), "the remove line names OpenCode 2");
+  });
+
+  test("install-native: checkOpencodeCommands fails a README OpenCode block that has no 1.19 install line (#1482)", () => {
+    const only2 = '<details id="install-opencode"><summary><b>OpenCode</b></summary>\n\n```sh\nopencode plugin add context-mode\n```\n\n</details>\n';
+    const out = checkOpencodeCommands({ "README.md": only2 }).join("\n");
+    assert.ok(out.includes("1.19"), "a README OpenCode block with only the OpenCode 2 line is a finding: " + out);
+    const both = only2.replace("opencode plugin add context-mode\n", "opencode plugin add context-mode           # OpenCode 2\nopencode plugin context-mode --global      # OpenCode 1.19\n");
+    assert.deepEqual(checkOpencodeCommands({ "README.md": both }), []);
+  });
+
+  test("install-native: opencode.md names the OpenCode versions the commands ran on, opencode-ai 1.19.6 and @opencode/cli 2.5.1 (#1482)", () => {
+    const install = installSection(read("docs", "install", "opencode.md"));
+    assert.ok(install.includes("1.19.6"), "opencode-ai npm latest is 1.19.6");
+    assert.ok(install.includes("2.5.1"), "@opencode/cli npm latest is 2.5.1");
+  });
+
   test("install-native: the real docs pass checkOpencodeCommands", () => {
     const names = ["README.md", "docs/install/README.md", "docs/install/opencode.md", "docs/architecture/release/NATIVE-INSTALL.md", "docs/architecture/release/HOOKS-FIRE.md", "docs/architecture/release/WINDOWS.md"];
     assert.deepEqual(checkOpencodeCommands(Object.fromEntries(names.map((n) => [n, read(...n.split("/"))]))), []);
