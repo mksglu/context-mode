@@ -76,5 +76,5 @@
     "url": "git+https://github.com/mksglu/context-mode.git"
   },
   "type": "module",
-  "version": "2.2.12"
+  "version": "2.2.13"
 }

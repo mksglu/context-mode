@@ -36,6 +36,10 @@ function REPLACE_HANDLE_LINE(intent, handle, bytes6, prefix = "", asked = "") {
   const source = JSON.stringify(handle);
   return "Cut, " + bytes6 + " B. Call " + prefix + "ctx_search({queries:[" + queries.map((q) => JSON.stringify(q)).join(",") + "], source:" + source + '}) ([""] in order)';
 }
+function REPLACE_READ_LINE(handle, bytes6, prefix = "", asked = "") {
+  const call = prefix + "ctx_search({queries:[" + JSON.stringify(asked) + "], source:" + JSON.stringify(handle) + "})";
+  return "Cut, " + bytes6 + " B, stored whole. Call " + call + (asked === "" ? " (in order)" : ' ([""] in order)');
+}
 function SUBAGENT_HANDLE_LINE(handle, bytes6, read3) {
   return "The full output (" + bytes6 + " B) is stored as " + handle + "; above is the best-matching part." + (read3 ? " Read the file with offset and limit for other lines." : "");
 }
@@ -498,7 +502,7 @@ var DECISION_ANSWERS_KEY = "answers";
 var DECISION_OPTION_KEY = "option";
 var DECISION_LABEL_JOIN = " | ";
 var RELEASE_REPO_URL = "https://github.com/mksglu/context-mode.git";
-var BUNDLE_SHA = true ? "29328e7efbbcca93b24000e5d920e592cba7cb85" : void 0;
+var BUNDLE_SHA = true ? "68eb7fcd67fd1f830d39332adff88ac32cae6d88" : void 0;
 var DOCTOR_CHECK_ORDER = Object.freeze(["D1", "D2", "D3", "D4", "D5", "D5b", "D6", "D7", "D8", "D9", "D10", "D11"]);
 var DOCTOR_LABEL = Object.freeze({
   D1: "version",
@@ -9224,7 +9228,7 @@ function lineShape(text) {
 }
 
 // src/core/hooks/spool.ts
-import { join as join7 } from "node:path";
+import { join as join8 } from "node:path";
 
 // src/core/index/units.ts
 function indentOf(line) {
@@ -9258,6 +9262,162 @@ function buildUnits(text) {
   return out;
 }
 
+// src/core/hooks/fallback.ts
+import { join as join7, resolve as resolve7 } from "node:path";
+var fs = process.getBuiltinModule("node:fs");
+function isRec(v) {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+function firstString(o, keys) {
+  for (const k of keys) if (typeof o[k] === "string") return o[k];
+  return "";
+}
+function inputOf(o) {
+  for (const k of HOOK_FAIL_INPUT_KEYS) {
+    let v = o[k];
+    if (typeof v === "string") {
+      try {
+        v = JSON.parse(v);
+      } catch {
+        v = void 0;
+      }
+    }
+    if (isRec(v)) return v;
+  }
+  return {};
+}
+function homeOf(env) {
+  return env.HOME ?? env.USERPROFILE ?? "";
+}
+function hookLogPath(env) {
+  const dir = env[DATA_DIR_ENV];
+  if (dir !== void 0 && dir !== "") return join7(dataRootOf(env, ""), HOOK_ERROR_LOG_FILE);
+  const home = homeOf(env);
+  return home === "" ? "" : join7(dataRootOf(env, home), HOOK_ERROR_LOG_FILE);
+}
+function errorLabel(err) {
+  const code = isRec(err) ? err.code : void 0;
+  if (typeof code === "string" && code !== "") return code;
+  return err instanceof Error ? err.name : "Error";
+}
+function logHookError(env, agent, stage, err) {
+  try {
+    const file2 = hookLogPath(env);
+    if (file2 === "") return;
+    fs.mkdirSync(join7(file2, ".."), { recursive: true });
+    const line = JSON.stringify({
+      ts: (/* @__PURE__ */ new Date()).toISOString(),
+      agent,
+      stage,
+      label: errorLabel(err),
+      message: err instanceof Error ? err.message : String(err),
+      stack: err instanceof Error ? err.stack ?? "" : ""
+    });
+    fs.appendFileSync(file2, line + "\n");
+  } catch {
+    process.stderr.write("hooks: " + stage + " failed: " + (err instanceof Error ? err.message : String(err)) + "\n");
+  }
+}
+function reportDetached(agent, stage, err, line) {
+  if (getAdapter(agent)?.installMode === "in-process") logHookError(process.env, agent, stage, err);
+  else process.stderr.write(line);
+}
+function lastHookError(env) {
+  try {
+    const file2 = hookLogPath(env);
+    if (file2 === "" || !fs.existsSync(file2)) return null;
+    const fd = fs.openSync(file2, "r");
+    try {
+      const size = fs.fstatSync(fd).size;
+      const start = Math.max(0, size - HOOK_LOG_TAIL_BYTES);
+      const buf = Buffer.alloc(size - start);
+      fs.readSync(fd, buf, 0, buf.length, start);
+      const lines = buf.toString("utf8").split("\n");
+      for (let i = lines.length - 1; i >= 0; i--) {
+        try {
+          const j = JSON.parse(lines[i] ?? "");
+          if (typeof j.ts === "string" && typeof j.stage === "string" && typeof j.label === "string") return { ts: j.ts, stage: j.stage, label: j.label };
+        } catch {
+        }
+      }
+      return null;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+var fired = false;
+function fault(env, stage) {
+  if (fired || env[HOOK_FAULT_ENV] !== stage) return;
+  fired = true;
+  throw new Error("injected fault at " + stage);
+}
+function nodeTooOld(version2) {
+  const a = (version2.startsWith("v") ? version2.slice(1) : version2).split(".");
+  const b = NODE_MIN.split(".");
+  for (let i = 0; i < b.length; i++) {
+    const x = Number(a[i] ?? 0) || 0;
+    const y = Number(b[i]);
+    if (x !== y) return x < y;
+  }
+  return false;
+}
+function has2(list4, name) {
+  return list4 !== void 0 && list4.some((n) => n.toLowerCase() === name);
+}
+function kindOf(row5, name) {
+  const n = name.toLowerCase();
+  if (has2(row5.nativeTools.shell, n) || has2(HOOK_FAIL_TOOLS.shell, n)) return "shell";
+  if (has2(row5.nativeTools.read, n) || has2(HOOK_FAIL_TOOLS.read, n)) return "read";
+  if (has2(row5.nativeTools.grep, n) || has2(HOOK_FAIL_TOOLS.grep, n)) return "grep";
+  if (has2(row5.nativeTools.webfetch, n) || has2(HOOK_FAIL_TOOLS.fetch, n)) return "fetch";
+  return null;
+}
+function isPreTool(row5, event) {
+  const e = event.toLowerCase();
+  return HOOK_FAIL_PRE_EVENTS.includes(e) || (row5.eventMap.PreToolUse ?? "").toLowerCase() === e;
+}
+function bigFile(abs) {
+  try {
+    const st = fs.statSync(abs);
+    return st.isFile() && st.size > OUTPUT_CAP;
+  } catch {
+    return false;
+  }
+}
+function bigRead(agent, input, cwd) {
+  if ((input.offset ?? null) !== null || (input.limit ?? null) !== null) return false;
+  const many = Array.isArray(input[READ_PATH_LIST_KEY]) ? input[READ_PATH_LIST_KEY].filter((x) => typeof x === "string") : [];
+  return [firstString(input, READ_PATH_KEYS), ...many].some((p) => p !== "" && bigFile(resolve7(cwd, p)) && !isMediaRead(agent, resolve7(cwd, p)) && !isOwnFile(agent, cwd, p));
+}
+function allowOutput(agent) {
+  try {
+    return getAdapter(agent).encode({ event: "PreToolUse", agent, sessionId: "", cwd: "", turn: 0 }, { kind: "allow" });
+  } catch {
+    return { stdout: "", exitCode: 0 };
+  }
+}
+function failureOutput(agent, raw, err, cwdFallback = "") {
+  const row5 = getAdapter(agent);
+  try {
+    if (!isRec(raw)) return allowOutput(agent);
+    if (!isPreTool(row5, firstString(raw, HOOK_FAIL_EVENT_KEYS))) return allowOutput(agent);
+    const name = firstString(raw, HOOK_FAIL_TOOL_KEYS);
+    if (name === "" || name.includes(OWN_TOOL_PREFIX)) return allowOutput(agent);
+    const kind = kindOf(row5, name);
+    if (kind === null) return allowOutput(agent);
+    const cwd = firstString(raw, HOOK_FAIL_CWD_KEYS) || cwdFallback;
+    if (kind === "read" && !bigRead(agent, inputOf(raw), cwd)) return allowOutput(agent);
+    const redirect = kind === "read" ? HOOK_FAIL_REDIRECT.read : HOOK_FAIL_REDIRECT[kind];
+    const reason = prefixToolNames(redirect, row5.toolNamePrefix) + "\n" + HOOK_FAIL_LINE(errorLabel(err), row5.toolNamePrefix);
+    return row5.encode({ event: "PreToolUse", agent, sessionId: "", cwd, turn: 0 }, { kind: "deny", reason });
+  } catch {
+    return { stdout: "", exitCode: 0 };
+  }
+}
+
 // src/core/hooks/spool.ts
 var { mkdirSync: mkdirSync3, readdirSync: readdirSync3, readFileSync: readFileSync5, renameSync: renameSync2, statSync: statSync4, unlinkSync, utimesSync, writeFileSync } = process.getBuiltinModule("node:fs");
 var SEEN_TAG = ".seen";
@@ -9281,15 +9441,15 @@ async function hookDb(project) {
   return db;
 }
 function spoolDir(project) {
-  return join7(project.projectDir, HOOK_SPOOL_DIR);
+  return join8(project.projectDir, HOOK_SPOOL_DIR);
 }
 function spool(project, op) {
   const dir = spoolDir(project);
   mkdirSync3(dir, { recursive: true });
   const name = String(Date.now()).padStart(NAME_TIME_DIGITS, "0") + "-" + String(process.pid) + "-" + String(nameSeq++).padStart(NAME_SEQ_DIGITS, "0");
-  const tmp = join7(dir, name + TMP_SUFFIX);
+  const tmp = join8(dir, name + TMP_SUFFIX);
   writeFileSync(tmp, JSON.stringify(op));
-  renameSync2(tmp, join7(dir, name + (op.t === "seen" ? SEEN_TAG : "") + OP_SUFFIX));
+  renameSync2(tmp, join8(dir, name + (op.t === "seen" ? SEEN_TAG : "") + OP_SUFFIX));
 }
 function runOp(db, op, chunks, cur) {
   if (op.t === "row") {
@@ -9359,7 +9519,7 @@ function readSeen(project, db, key) {
     let op = null;
     for (const n of [name, base + CLAIM_SUFFIX, base]) {
       try {
-        op = JSON.parse(readFileSync5(join7(dir, n), "utf8"));
+        op = JSON.parse(readFileSync5(join8(dir, n), "utf8"));
         break;
       } catch {
       }
@@ -9399,7 +9559,7 @@ function writeDetached(project, op, what, chunks) {
         busyUntil = Date.now() + HOOK_BUSY_MS;
         spool(project, op);
       } catch (e) {
-        process.stderr.write("hooks: " + what + " write failed: " + message(e) + "\n");
+        reportDetached(project.agent, what, e, "hooks: " + what + " write failed: " + message(e) + "\n");
       }
     }
   })();
@@ -9407,20 +9567,20 @@ function writeDetached(project, op, what, chunks) {
 function claim(dir, name) {
   let base = name;
   if (name.endsWith(OP_SUFFIX + CLAIM_SUFFIX)) {
-    const path8 = join7(dir, name);
+    const path8 = join8(dir, name);
     try {
       if (Date.now() - statSync4(path8).mtimeMs < SPOOL_CLAIM_STALE_MS) return null;
       base = name.slice(0, -CLAIM_SUFFIX.length);
-      renameSync2(path8, join7(dir, base));
+      renameSync2(path8, join8(dir, base));
     } catch {
       return null;
     }
   } else if (!name.endsWith(OP_SUFFIX)) {
     return null;
   }
-  const claimed = join7(dir, base + CLAIM_SUFFIX);
+  const claimed = join8(dir, base + CLAIM_SUFFIX);
   try {
-    renameSync2(join7(dir, base), claimed);
+    renameSync2(join8(dir, base), claimed);
     const now = /* @__PURE__ */ new Date();
     utimesSync(claimed, now, now);
     return claimed;
@@ -9446,7 +9606,7 @@ function drain(project, db) {
     try {
       op = JSON.parse(readFileSync5(claimed, "utf8"));
     } catch (err) {
-      process.stderr.write("hooks: pending write unreadable: " + message(err) + "\n");
+      reportDetached(project.agent, "spool", err, "hooks: pending write unreadable: " + message(err) + "\n");
       renameSync2(claimed, base + BAD_SUFFIX);
       continue;
     }
@@ -9464,7 +9624,7 @@ function drain(project, db) {
         }
         return true;
       }
-      process.stderr.write("hooks: pending write failed: " + message(err) + "\n");
+      reportDetached(project.agent, "spool", err, "hooks: pending write failed: " + message(err) + "\n");
       renameSync2(claimed, base + BAD_SUFFIX);
       continue;
     }
@@ -9565,158 +9725,6 @@ function shouldHint(db, sessionId, onceKey, everyN) {
   return db.raw.isTransaction ? decide2(db) : withWrite(db, decide2);
 }
 
-// src/core/hooks/fallback.ts
-import { join as join8, resolve as resolve7 } from "node:path";
-var fs = process.getBuiltinModule("node:fs");
-function isRec(v) {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-function firstString(o, keys) {
-  for (const k of keys) if (typeof o[k] === "string") return o[k];
-  return "";
-}
-function inputOf(o) {
-  for (const k of HOOK_FAIL_INPUT_KEYS) {
-    let v = o[k];
-    if (typeof v === "string") {
-      try {
-        v = JSON.parse(v);
-      } catch {
-        v = void 0;
-      }
-    }
-    if (isRec(v)) return v;
-  }
-  return {};
-}
-function homeOf(env) {
-  return env.HOME ?? env.USERPROFILE ?? "";
-}
-function hookLogPath(env) {
-  const dir = env[DATA_DIR_ENV];
-  if (dir !== void 0 && dir !== "") return join8(dataRootOf(env, ""), HOOK_ERROR_LOG_FILE);
-  const home = homeOf(env);
-  return home === "" ? "" : join8(dataRootOf(env, home), HOOK_ERROR_LOG_FILE);
-}
-function errorLabel(err) {
-  const code = isRec(err) ? err.code : void 0;
-  if (typeof code === "string" && code !== "") return code;
-  return err instanceof Error ? err.name : "Error";
-}
-function logHookError(env, agent, stage, err) {
-  try {
-    const file2 = hookLogPath(env);
-    if (file2 === "") return;
-    fs.mkdirSync(join8(file2, ".."), { recursive: true });
-    const line = JSON.stringify({
-      ts: (/* @__PURE__ */ new Date()).toISOString(),
-      agent,
-      stage,
-      label: errorLabel(err),
-      message: err instanceof Error ? err.message : String(err),
-      stack: err instanceof Error ? err.stack ?? "" : ""
-    });
-    fs.appendFileSync(file2, line + "\n");
-  } catch {
-    process.stderr.write("hooks: " + stage + " failed: " + (err instanceof Error ? err.message : String(err)) + "\n");
-  }
-}
-function lastHookError(env) {
-  try {
-    const file2 = hookLogPath(env);
-    if (file2 === "" || !fs.existsSync(file2)) return null;
-    const fd = fs.openSync(file2, "r");
-    try {
-      const size = fs.fstatSync(fd).size;
-      const start = Math.max(0, size - HOOK_LOG_TAIL_BYTES);
-      const buf = Buffer.alloc(size - start);
-      fs.readSync(fd, buf, 0, buf.length, start);
-      const lines = buf.toString("utf8").split("\n");
-      for (let i = lines.length - 1; i >= 0; i--) {
-        try {
-          const j = JSON.parse(lines[i] ?? "");
-          if (typeof j.ts === "string" && typeof j.stage === "string" && typeof j.label === "string") return { ts: j.ts, stage: j.stage, label: j.label };
-        } catch {
-        }
-      }
-      return null;
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch {
-    return null;
-  }
-}
-var fired = false;
-function fault(env, stage) {
-  if (fired || env[HOOK_FAULT_ENV] !== stage) return;
-  fired = true;
-  throw new Error("injected fault at " + stage);
-}
-function nodeTooOld(version2) {
-  const a = (version2.startsWith("v") ? version2.slice(1) : version2).split(".");
-  const b = NODE_MIN.split(".");
-  for (let i = 0; i < b.length; i++) {
-    const x = Number(a[i] ?? 0) || 0;
-    const y = Number(b[i]);
-    if (x !== y) return x < y;
-  }
-  return false;
-}
-function has2(list4, name) {
-  return list4 !== void 0 && list4.some((n) => n.toLowerCase() === name);
-}
-function kindOf(row5, name) {
-  const n = name.toLowerCase();
-  if (has2(row5.nativeTools.shell, n) || has2(HOOK_FAIL_TOOLS.shell, n)) return "shell";
-  if (has2(row5.nativeTools.read, n) || has2(HOOK_FAIL_TOOLS.read, n)) return "read";
-  if (has2(row5.nativeTools.grep, n) || has2(HOOK_FAIL_TOOLS.grep, n)) return "grep";
-  if (has2(row5.nativeTools.webfetch, n) || has2(HOOK_FAIL_TOOLS.fetch, n)) return "fetch";
-  return null;
-}
-function isPreTool(row5, event) {
-  const e = event.toLowerCase();
-  return HOOK_FAIL_PRE_EVENTS.includes(e) || (row5.eventMap.PreToolUse ?? "").toLowerCase() === e;
-}
-function bigFile(abs) {
-  try {
-    const st = fs.statSync(abs);
-    return st.isFile() && st.size > OUTPUT_CAP;
-  } catch {
-    return false;
-  }
-}
-function bigRead(agent, input, cwd) {
-  if ((input.offset ?? null) !== null || (input.limit ?? null) !== null) return false;
-  const many = Array.isArray(input[READ_PATH_LIST_KEY]) ? input[READ_PATH_LIST_KEY].filter((x) => typeof x === "string") : [];
-  return [firstString(input, READ_PATH_KEYS), ...many].some((p) => p !== "" && bigFile(resolve7(cwd, p)) && !isMediaRead(agent, resolve7(cwd, p)) && !isOwnFile(agent, cwd, p));
-}
-function allowOutput(agent) {
-  try {
-    return getAdapter(agent).encode({ event: "PreToolUse", agent, sessionId: "", cwd: "", turn: 0 }, { kind: "allow" });
-  } catch {
-    return { stdout: "", exitCode: 0 };
-  }
-}
-function failureOutput(agent, raw, err, cwdFallback = "") {
-  const row5 = getAdapter(agent);
-  try {
-    if (!isRec(raw)) return allowOutput(agent);
-    if (!isPreTool(row5, firstString(raw, HOOK_FAIL_EVENT_KEYS))) return allowOutput(agent);
-    const name = firstString(raw, HOOK_FAIL_TOOL_KEYS);
-    if (name === "" || name.includes(OWN_TOOL_PREFIX)) return allowOutput(agent);
-    const kind = kindOf(row5, name);
-    if (kind === null) return allowOutput(agent);
-    const cwd = firstString(raw, HOOK_FAIL_CWD_KEYS) || cwdFallback;
-    if (kind === "read" && !bigRead(agent, inputOf(raw), cwd)) return allowOutput(agent);
-    const redirect = kind === "read" ? HOOK_FAIL_REDIRECT.read : HOOK_FAIL_REDIRECT[kind];
-    const reason = prefixToolNames(redirect, row5.toolNamePrefix) + "\n" + HOOK_FAIL_LINE(errorLabel(err), row5.toolNamePrefix);
-    return row5.encode({ event: "PreToolUse", agent, sessionId: "", cwd, turn: 0 }, { kind: "deny", reason });
-  } catch {
-    return { stdout: "", exitCode: 0 };
-  }
-}
-
 // src/core/hooks/io.ts
 var { read: read2, writeSync } = process.getBuiltinModule("node:fs");
 
@@ -9740,13 +9748,18 @@ async function handleHook(agent, raw, env) {
     return EMPTY5;
   }
   const row5 = getAdapter(agent);
+  const lineOf3 = (stage, err, line) => line ?? "hooks: " + stage + " failed: " + message2(err) + "\n";
   const report2 = (stage, err, line) => {
     logHookError(env, agent, stage, err);
-    process.stderr.write(line ?? "hooks: " + stage + " failed: " + message2(err) + "\n");
+    process.stderr.write(lineOf3(stage, err, line));
   };
   const fail7 = (stage, err, line) => {
-    report2(stage, err, line);
-    return failureOutput(agent, raw, err);
+    if (row5.installMode !== "in-process") {
+      report2(stage, err, line);
+      return failureOutput(agent, raw, err);
+    }
+    logHookError(env, agent, stage, err);
+    return { ...failureOutput(agent, raw, err), stderr: lineOf3(stage, err, line).trimEnd(), label: errorLabel(err) };
   };
   if (process.versions.bun === void 0 && nodeTooOld(process.version)) {
     const err = new CtxError("NODE_TOO_OLD", { v: process.version });
@@ -9926,7 +9939,7 @@ function echoDetached(ev, project, prompt) {
     const part = optionEchoDecision(prompt, offered.labels, offered.seq);
     if (part !== null) writeDecisions(db, ev, project, [part]);
   }).catch((err) => {
-    process.stderr.write("hooks: decision write failed: " + message2(err) + "\n");
+    reportDetached(ev.agent, "decision", err, "hooks: decision write failed: " + message2(err) + "\n");
   });
 }
 function writeDecisions(db, ev, project, parts) {
@@ -9961,7 +9974,7 @@ function askDetached(ev, project, tool, text) {
     if (last2 === void 0 || ev.sessionId === "") return;
     metaSet(db, optionsKey(ev.sessionId), JSON.stringify({ seq: last2.seq, labels }));
   }).catch((err) => {
-    process.stderr.write("hooks: decision write failed: " + message2(err) + "\n");
+    reportDetached(ev.agent, "decision", err, "hooks: decision write failed: " + message2(err) + "\n");
   });
 }
 function toolSetSources(ev, project, env) {
@@ -10150,9 +10163,12 @@ async function postReplace(ev, row5, project, env, tool, result, text, persisted
   if (RANGE_READ_TOOLS.includes(tool.canonicalName) && betOn !== "" && !hasBet(db, ev.sessionId, betOn)) noteBet(db, ev.sessionId, betOn, handle);
   const prompt = await lastPrompt(project, ev.sessionId);
   const rankQuery = prompt.trim() === "" ? void 0 : intent + " " + prompt;
-  const handleLine = caller.ctx ? REPLACE_HANDLE_LINE(intent, handle, result.bytes, row5.toolNamePrefix, askedWords(intent, prompt, text)) : SUBAGENT_HANDLE_LINE(handle, result.bytes, caller.read);
-  const budget = replaceBudget(handleLine, moreLine2(intent, label2));
-  const pointer = handleLine + (caller.shell && ev.agent === RUN_WRAPPER_AGENT && sourceId !== null ? searchTwin(handle, intent, project) : "") + (persistedFile !== void 0 && canRead ? PERSISTED_FILE_LINE(persistedFile) : "");
+  const wholeRead = RANGE_READ_TOOLS.includes(tool.canonicalName);
+  const asked = caller.ctx ? askedWords(intent, prompt, text) : "";
+  const handleLine = !caller.ctx ? SUBAGENT_HANDLE_LINE(handle, result.bytes, caller.read) : wholeRead ? REPLACE_READ_LINE(handle, result.bytes, row5.toolNamePrefix, asked) : REPLACE_HANDLE_LINE(intent, handle, result.bytes, row5.toolNamePrefix, asked);
+  const budgetLine = caller.ctx && wholeRead ? REPLACE_HANDLE_LINE(intent, handle, result.bytes, row5.toolNamePrefix, asked) : handleLine;
+  const budget = replaceBudget(budgetLine, moreLine2(intent, label2));
+  const pointer = handleLine + (caller.shell && ev.agent === RUN_WRAPPER_AGENT && sourceId !== null ? searchTwin(handle, wholeRead ? "" : intent, project) : "") + (persistedFile !== void 0 && canRead ? PERSISTED_FILE_LINE(persistedFile) : "");
   const digest = shapeDigest(text, rankQuery ?? intent, SHAPE_RETURN_BYTES);
   if (digest !== null) return { kind: "replace", output: replaceOutput(digest, pointer) };
   const selected = selectChunksInMemory(chunks, intent, budget, label2, rankQuery);
@@ -10352,7 +10368,7 @@ function ownJournal() {
     try {
       appendEvent(await opening, ownCallRow(project, ctx, name, reply4));
     } catch (err) {
-      process.stderr.write("context-mode: no journal row: " + (err instanceof Error ? err.message : String(err)) + "\n");
+      reportDetached(project.agent, "journal", err, "context-mode: no journal row: " + (err instanceof Error ? err.message : String(err)) + "\n");
     }
   };
 }
@@ -35903,7 +35919,20 @@ async function setupLegacy(app) {
   const env = process.env;
   const turns = /* @__PURE__ */ new Map();
   const payloads = /* @__PURE__ */ new Map();
-  const call = (raw) => handleHook(AGENT, { ...raw, directory: cwd }, env);
+  const logged = /* @__PURE__ */ new Set();
+  const call = async (raw) => {
+    const out = await handleHook(AGENT, { ...raw, directory: cwd }, env);
+    const api = app.client?.app;
+    if (out.label === void 0 || out.stderr === void 0 || api?.log === void 0) return out;
+    const key = String(raw.sessionID ?? "") + "\0" + out.label;
+    if (logged.has(key)) return out;
+    logged.add(key);
+    try {
+      void Promise.resolve(api.log({ body: { service: PLUGIN_ID, level: "warn", message: out.stderr.split("\n", 1)[0] ?? "" } })).catch(() => void 0);
+    } catch {
+    }
+    return out;
+  };
   const turnOf = (sessionId) => turns.get(sessionId) ?? 0;
   function payloadFor2(sessionId) {
     let p = payloads.get(sessionId);
@@ -36151,6 +36180,7 @@ async function server(input, _options) {
   const tool = {};
   const hooks = await setupLegacy({
     directory: input.directory,
+    client: input.client,
     tool(name, def) {
       const shape = def.args.shape;
       tool[name] = { ...def, args: shape ?? {} };
