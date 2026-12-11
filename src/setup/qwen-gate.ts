@@ -20,7 +20,8 @@ function settingsFiles(env: Record<string, string | undefined>, home: string, cw
   const sys = env[SYSTEM_ENV] || (platform === "darwin" ? DARWIN_SYSTEM : platform === "win32" ? WIN_SYSTEM : LINUX_SYSTEM);
   return [sys, path.join(qwenUserDir(env, home), SETTINGS), path.join(cwd, ".qwen", SETTINGS)];
 }
-const qwenUserDir = (env: Record<string, string | undefined>, home: string): string => env[HOME_ENV] || path.join(home, ".qwen");
+/** The qwen user dir (getGlobalQwenDirLite): QWEN_HOME, else ~/.qwen; its extensions/ holds one dir per extension. */
+export const qwenUserDir = (env: Record<string, string | undefined>, home: string): string => env[HOME_ENV] || path.join(home, ".qwen");
 
 const MANIFEST = "qwen-extension.json";
 /** #1467 D-1467-QWEN-LINK-GONE-1: `qwen extensions link <dir>` writes <qwen dir>/extensions/<name>/.qwen-extension-install.json

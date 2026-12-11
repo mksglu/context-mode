@@ -5,7 +5,7 @@ import { geminiSettingsGate } from "./gemini-gate.ts";
 import { zcodeConfigGate } from "./zcode-gate.ts";
 import { piInstalledIn, piSettingsGate, piUserSettings } from "./pi-gate.ts";
 import { vscodeSettingsGate } from "./vscode-gate.ts";
-import { qwenHooksOff, qwenLinkGone } from "./qwen-gate.ts";
+import { qwenHooksOff, qwenLinkGone, qwenUserDir } from "./qwen-gate.ts";
 import { CODEX_TRUST_PATH, CODEX_UNTRUSTED_FIX, codexTrustEntries, listPluginHooks, pluginTrustEntries, untrustedPluginHooksDetail } from "./codex-trust.ts";
 import type { PluginHook } from "./codex-trust.ts";
 import { listCopilotHooks } from "./copilot-hooks.ts";
@@ -567,16 +567,29 @@ function extensionListAnswered(out: string): boolean {
   });
 }
 
-const GEMINI_INSTALL_META = ".gemini-extension-install.json";
-/** #1428 D-1428-GEMINI-LINK-LIST-1: `gemini extensions link <pkgDir>` writes <gemini dir>/extensions/<name>/
- *  .gemini-extension-install.json { source: <pkgDir>, type: "link" }. With no list answer, that file and the package hook
- *  file show what gemini loads. */
-function linkedExtension(row: CheckRow, ctx: SetupContext): Check {
-  const file = path.join(geminiDirOf(ctx.env, ctx.home), "extensions", SERVER_KEY, GEMINI_INSTALL_META);
+/** #1428 D-1428-GEMINI-LINK-LIST-1, r129: `gemini|qwen extensions link <pkgDir>` writes <host dir>/extensions/<name>/
+ *  .<host>-extension-install.json { source: <pkgDir>, type: "link" }. manifest: D-1467-QWEN-LINK-GONE-1, qwen loads a link
+ *  only while its source holds qwen-extension.json. */
+interface ExtensionRecord { dir: string; file: string; manifest?: string }
+function extensionRecord(id: string, env: SetupContext["env"], home: string): ExtensionRecord | undefined {
+  const at = (root: string, meta: string, manifest?: string): ExtensionRecord => {
+    const dir = path.join(root, "extensions", SERVER_KEY);
+    return { dir, file: path.join(dir, meta), manifest };
+  };
+  if (id === "gemini") return at(geminiDirOf(env, home), ".gemini-extension-install.json");
+  return id === "qwen" ? at(qwenUserDir(env, home), ".qwen-extension-install.json", "qwen-extension.json") : undefined;
+}
+/** The record links the extension to this package dir (and the dir holds the host manifest where the host needs it). */
+function linksHere(rec: ExtensionRecord, pkgDir: string): boolean {
   let doc: unknown;
-  try { doc = JSON.parse(readOr(file) ?? ""); } catch { doc = undefined; }
-  const linked = isObj(doc) && doc.type === "link" && typeof doc.source === "string" && path.resolve(doc.source) === path.resolve(ctx.pkgDir);
-  if (!linked) return { name: "hook-registered", ok: false, detail: `${file} does not link ${ctx.pkgDir}; run: ${NATIVE_INSTALL.gemini[0]}` };
+  try { doc = JSON.parse(readOr(rec.file) ?? ""); } catch { return false; }
+  return isObj(doc) && doc.type === "link" && typeof doc.source === "string" && path.resolve(doc.source) === path.resolve(pkgDir)
+    && (rec.manifest === undefined || existsSync(path.join(pkgDir, rec.manifest)));
+}
+/** With no list answer, the link record and the package hook file show what the host loads. */
+function linkedExtension(row: CheckRow, ctx: SetupContext): Check {
+  const rec = extensionRecord(row.id, ctx.env, ctx.home);
+  if (!rec || !linksHere(rec, ctx.pkgDir)) return { name: "hook-registered", ok: false, detail: `${rec?.file ?? row.id} does not link ${ctx.pkgDir}; run: ${NATIVE_INSTALL[row.id]?.[0]}` };
   const n = row.nativePlugin;
   return n ? diskHookCheck(row, n, ctx.pkgDir) : { name: "hook-registered", ok: true };
 }
@@ -602,6 +615,15 @@ function listState(row: CheckRow, ctx: SetupContext): ListState {
       return { check: file
         ? { name: "list", ok: true, warn: true, detail: `${late}; context-mode checked the packages[] entry in ${file} on disk` }
         : { name: "list", ok: false, detail: `${late}, and ${piUserSettings(env, ctx.home)} does not list context-mode; run it in a terminal` }, status: undefined };
+    }
+    // r129 (as #1476): a loaded runner kept qwen's list (about 1 s) past the budget. The link record `qwen extensions link`
+    // wrote is what qwen loads: with it the list check is a WARN that names the timeout and the file, and hook-registered
+    // reads the package hook file (noList, D-1428-GEMINI-LINK-LIST-1); without it the check stays red.
+    const rec = row.id === "qwen" ? extensionRecord(row.id, env, ctx.home) : undefined;
+    if (rec) {
+      return linksHere(rec, ctx.pkgDir)
+        ? { check: { name: "list", ok: true, warn: true, detail: `${late}; context-mode checked the link in ${rec.file} on disk` }, status: undefined, noList: true }
+        : { check: { name: "list", ok: false, detail: `${late}, and ${rec.file} does not link ${ctx.pkgDir}; run it in a terminal` }, status: undefined };
     }
     return { check: { name: "list", ok: false, detail: `${late}; run it in a terminal` }, status: undefined };
   }
@@ -1028,10 +1050,10 @@ function diskHookCheck(row: CheckRow, n: NativePlugin, dir: string): Check {
   const name = "hook-registered";
   const file = path.join(dir, n.hooksVia);
   const text = readOr(file);
-  if (text === undefined) return { name, ok: false, detail: `${file} is missing; run: ${NATIVE_INSTALL.gemini[0]}` };
+  if (text === undefined) return { name, ok: false, detail: `${file} is missing; run: ${NATIVE_INSTALL[row.id]?.[0]}` };
   let doc: unknown;
-  try { doc = JSON.parse(text); } catch { return { name, ok: false, detail: `${file} is not valid JSON; run: ${NATIVE_INSTALL.gemini[0]}` }; }
-  return holdsOwn(doc, row.id) ? { name, ok: true } : { name, ok: false, detail: `${file} holds no ${AGENT_FLAG} ${row.id} hook; run: ${NATIVE_INSTALL.gemini[0]}` };
+  try { doc = JSON.parse(text); } catch { return { name, ok: false, detail: `${file} is not valid JSON; run: ${NATIVE_INSTALL[row.id]?.[0]}` }; }
+  return holdsOwn(doc, row.id) ? { name, ok: true } : { name, ok: false, detail: `${file} holds no ${AGENT_FLAG} ${row.id} hook; run: ${NATIVE_INSTALL[row.id]?.[0]}` };
 }
 
 /** #1378 D-1378-GEMINI-DISK-1: the row as the extension on disk runs it (server and hook bundles under plugins/claude-code). */
@@ -1045,7 +1067,7 @@ function diskRow(row: CheckRow, n: NativePlugin, dir: string): CheckRow {
 }
 
 /** The host's own install as its list command shows it (undefined: not listed in that form, setup owns the agent). */
-function nativeState(row: CheckRow, env: SetupContext["env"], home: string): NativeStatus {
+function nativeState(row: CheckRow, env: SetupContext["env"], home: string, pkgDir: string): NativeStatus {
   const none: NativeStatus = { state: undefined, workspaceOff: false };
   const n = row.nativePlugin;
   if (!n || !hostBin(n.bin, env).file) return none;
@@ -1058,6 +1080,10 @@ function nativeState(row: CheckRow, env: SetupContext["env"], home: string): Nat
   }
   // D-1427-CODEX-PLUGIN-SCOPE-1: a list killed at the budget said nothing; the setup-path fallback would hide the timeout.
   if ((r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
+    // r129: an extension host keeps each extension in <host dir>/extensions/<name>. With no such dir, or our own link there,
+    // there is no native install to hide: the setup path links or verifies it, and its list check names the timeout.
+    const rec = n.format === "extension" ? extensionRecord(row.id, env, home) : undefined;
+    if (rec && (!existsSync(rec.dir) || linksHere(rec, pkgDir))) return none;
     return { ...none, stopped: `${[n.bin, ...n.args].join(" ")} did not answer in ${VERIFY_TIMEOUT_MS / 1000} s (${r.signal ?? "timeout"}); run it in a terminal` };
   }
   if (n.format === "extension") {
@@ -1086,7 +1112,7 @@ function nativeRow(row: CheckRow, n: NativePlugin): CheckRow {
  *  disabled extension is a FAIL that names the host's enable command: setup cannot link over it (D-NI-EXT-DOCTOR-1). */
 async function nativeResult(row: CheckRow, ctx: SetupContext, apply?: { run: Run; dryRun: boolean }): Promise<AgentResult | undefined> {
   const n = row.nativePlugin;
-  const { state, workspaceOff, hookGate, stopped, disk } = nativeState(row, ctx.env, ctx.home);
+  const { state, workspaceOff, hookGate, stopped, disk } = nativeState(row, ctx.env, ctx.home, ctx.pkgDir);
   const bin = n ? hostBin(n.bin, ctx.env).file : undefined;
   if (stopped) return { id: row.id, status: "FAIL", v1: [], changes: [], checks: [], bin, reason: stopped };
   if (n?.format === "codex-json" && !bin && codexPluginHomeOf(ctx.pkgDir) !== null) return codexCacheResult(row, ctx, apply);
