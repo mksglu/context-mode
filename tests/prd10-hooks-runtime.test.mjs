@@ -13,7 +13,7 @@ import { ctxSearch } from "../src/core/tools/search.ts";
 import { ctxStats } from "../src/core/tools/stats.ts";
 import { chunkText } from "../src/core/index/chunk.ts";
 import { getAdapter, ADAPTERS, hasRecall, hasReplace } from "../src/adapters/table.ts";
-import { SEARCH_TWIN_LINE, PERSISTED_FILE_LINE, SEARCH_WRAPPER_FILE, COMPACT_POINTER_LINE, OUTPUT_CAP, REPLACE_TRIGGER_BYTES, REPLACE_RETURN_BYTES, REPLACE_CHUNK_BYTES, SYNC_INDEX_MAX_BYTES, PENDING_COMPACT_META_PREFIX, DECISION_OPTION_KEY, DECISION_SOURCE, RECALL_BUDGET_BYTES, RECALL_CLOSE_TAG, RECALL_OPEN_TAG, STATE_BUDGET, HOOK_TIMEOUT_MS,D5_LAST_HOOK_ERROR, MCP_HINT_EVERY, PARSE_ERROR_DENY_LINE, POLICY_UNREADABLE_LINE, REPLACE_HANDLE_LINE, REQUIRE_SECURITY_ENV, TOOL_ORDER, prefixToolNames } from "../src/core/contracts/constants.ts";
+import { SEARCH_TWIN_LINE, PERSISTED_FILE_LINE, SEARCH_WRAPPER_FILE, COMPACT_POINTER_LINE, OUTPUT_CAP, REPLACE_TRIGGER_BYTES, REPLACE_RETURN_BYTES, REPLACE_CHUNK_BYTES, SYNC_INDEX_MAX_BYTES, PENDING_COMPACT_META_PREFIX, DECISION_OPTION_KEY, DECISION_SOURCE, RECALL_BUDGET_BYTES, RECALL_CLOSE_TAG, RECALL_OPEN_TAG, STATE_BUDGET, HOOK_TIMEOUT_MS,D5_LAST_HOOK_ERROR, MCP_HINT_EVERY, PARSE_ERROR_DENY_LINE, POLICY_UNREADABLE_LINE, REPLACE_HANDLE_LINE, REPLACE_READ_LINE, REQUIRE_SECURITY_ENV, TOOL_ORDER, prefixToolNames } from "../src/core/contracts/constants.ts";
 import { answerDecisions, askOptionLabels, listOptionLabels, optionEchoDecision } from "../src/core/hooks/decision.ts";
 import { decode } from "../src/adapters/claude-code.ts";
 import { openDb, closeDb, withWrite, metaGet } from "../src/core/store/db.ts";
@@ -510,14 +510,20 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
       if (typeof out.updatedToolOutput !== "string") continue; // row has no replace channel for this tool
       const replaced = out.updatedToolOutput;
       const more = replaced.slice(replaced.lastIndexOf("\nCut, "));
+      // D-1480-STUB-READ-1 (#1480): a whole Read names the ordered read (queries:[""]) as its one call, not its path.
+      if (tool === "Read") {
+        assert.ok(more.includes(', stored whole. Call ' + CCP + 'ctx_search({queries:[""], source:') && more.includes("}) (in order)"), "Read: the ordered read is the one call: " + more);
+        continue;
+      }
       assert.ok(!more.includes('ctx_search({queries:[""]'), tool + ": the ranked query is never empty: " + more);
       assert.ok(more.includes(want), tool + ": the more line queries " + want + ": " + more);
     }
   });
 
   // #1445: "OMP: the replace pointer for `read` uses the tool name as the query". Pi, OMP (`path`, intent `i`) and
-  // OpenCode (`filePath`) read inputs name the file under READ_PATH_KEYS, so the pointer query is that path, not "read".
-  test("#1445: a pi, omp or opencode read replace queries the read path, never the tool name", async () => {
+  // OpenCode (`filePath`) read inputs name the file under READ_PATH_KEYS, so the pointer query was that path, not "read".
+  // D-1480-STUB-READ-1 (#1480): a whole read now names the ordered read, queries:[""], which gives the file back in order.
+  test("#1445: a pi, omp or opencode read replace names the ordered read, never the tool name", async () => {
     const text = Array.from({ length: 300 }, (_, k) => "line " + (k + 1) + " spill payload alpha beta gamma delta " + "x".repeat(30)).join("\n");
     const cases = [
       ["omp", { type: "tool_result", sessionId: "s-1445-omp", cwd: repo, toolName: "read", toolCallId: "c1", input: { path: "/tmp/omp-9.log", i: "Reading log file" }, content: [{ type: "text", text }], isError: false }, "/tmp/omp-9.log"],
@@ -537,9 +543,10 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
       assert.ok(line !== null, agent + ": the read output is replaced with a ctx_search pointer: " + out.stdout.slice(0, 300));
       assert.ok(Buffer.byteLength(out.stdout) < Buffer.byteLength(text), agent + ": savings stay: the replace is smaller than the output");
       const at = line.indexOf("queries:[") + 8;
-      got[agent] = JSON.parse(line.slice(at, line.indexOf("], source:", at) + 1))[0] === want;
+      const queries = JSON.parse(line.slice(at, line.indexOf("], source:", at) + 1));
+      got[agent] = queries.length === 1 && queries[0] === "" && line.includes(", stored whole. Call ") && !line.includes(want);
     }
-    assert.deepEqual(got, { omp: true, pi: true, opencode: true }, "each pointer queries the read path");
+    assert.deepEqual(got, { omp: true, pi: true, opencode: true }, "each pointer names the ordered read of the stored file");
   });
 
   // D-R41-READ-OFFSET-1 (#1314, joucarvalho): "Read with offset/limit over 4 KB comes back as a 96 B ctx_search pointer".
@@ -1289,6 +1296,9 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
         assert.equal(stub.includes("\\\\"), false, n + ": no doubled backslashes: " + stub);
         assert.ok(Buffer.byteLength(stub) <= today + 4, n + ": stub bytes stay: " + Buffer.byteLength(stub) + " > " + today + " + 4: " + stub);
       }
+      // Prompt words the file holds (D-HA-GEMINI-HINT-1) take the query; the ordered read stays named in brackets.
+      assert.equal(REPLACE_READ_LINE("s1", 4097, "", "edge"), 'Cut, 4097 B, stored whole. Call ctx_search({queries:["edge"], source:"s1"}) ([""] in order)');
+      assert.equal(REPLACE_READ_LINE("s1", 4097), 'Cut, 4097 B, stored whole. Call ctx_search({queries:[""], source:"s1"}) (in order)');
       // D-R41-READ-OFFSET-1: a bounded pi Read is the user's own window and passes whole.
       for (const input of [{ path, offset: 1, limit: 400 }, { path, offset: 120 }, { path, limit: 400 }]) {
         const raw = { type: "tool_result", sessionId: "s-1480-r", cwd, toolName: "read", toolCallId: "cr", input, content: file, isError: false };
@@ -1310,7 +1320,8 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
     assert.equal(src.length, 1);
     const last = replaced.slice(replaced.lastIndexOf("\n") + 1);
     assert.ok(last.includes(", source:" + JSON.stringify("s" + Number(src[0].id).toString(36)) + "})"), last);
-    assert.ok(last.startsWith("Cut, " + Buffer.byteLength(text) + " B. Call ") && last.includes("}) ([\"\"] in order)"), last);
+    // D-1480-STUB-READ-1 (#1480): a whole Read names the ordered read as its one call.
+    assert.ok(last.startsWith("Cut, " + Buffer.byteLength(text) + " B, stored whole. Call ") && last.includes('ctx_search({queries:[""], source:') && last.includes("}) (in order)"), last);
   });
 
   // D-CC-POINTER-7 (#1342, #1358): the twin names the project dir in its native form (resolve.ts realpathSync.native:

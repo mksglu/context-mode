@@ -65,6 +65,16 @@ export function REPLACE_HANDLE_LINE(intent: string, handle: string, bytes: numbe
   const source = JSON.stringify(handle);
   return "Cut, " + bytes + " B. Call " + prefix + "ctx_search({queries:[" + queries.map((q) => JSON.stringify(q)).join(",") + "], source:" + source + "}) ([\"\"] in order)";
 }
+// D-1480-STUB-READ-1 (#1480, ADR-0027 FR2 and line 83): the handle line of a whole Read (RANGE_READ_TOOLS; a ranged Read
+// passes whole). It says the file is stored whole and names the ordered read as the one call: queries:[""] gives the
+// file back in order (D-1372-ORDERED-READ-1). The path is not a query: it holds no word of the file, so it ranked
+// nothing, and JSON doubled every Windows backslash. Prompt words the file holds (D-HA-GEMINI-HINT-1) take the query,
+// with the ordered read as the note in brackets (D-1474-CALL-VERB-1). The selection keeps the budget of the path-query
+// line (dispatch), so the shown lines stay the same; the line is shorter than that line once the path is 9 B or more.
+export function REPLACE_READ_LINE(handle: string, bytes: number, prefix = "", asked = ""): string {
+  const call = prefix + "ctx_search({queries:[" + JSON.stringify(asked) + "], source:" + JSON.stringify(handle) + "})";
+  return "Cut, " + bytes + " B, stored whole. Call " + call + (asked === "" ? " (in order)" : " ([\"\"] in order)");
+}
 // D-CC-POINTER-1 (#1342, ADR-0016 line 16): the handle line of a subagent replace in case B or C. It names no ctx
 // tool (the subagent cannot call one). It states the size and the short id; it names Read with offset and limit
 // only when the subagent has Read and the call was a read.
