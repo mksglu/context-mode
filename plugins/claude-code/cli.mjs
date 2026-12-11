@@ -9374,6 +9374,7 @@ function pluginTrustEntries(hooks, doc) {
 }
 var CODEX_PLUGIN_ID = `${SERVER_KEY}@${SERVER_KEY}`;
 var CODEX_UNTRUSTED_FIX = "run: context-mode setup";
+var CODEX_MODIFIED_STEP = 'Codex asks to approve plugin hooks again after each plugin update: type /hooks in Codex or restart Codex and pick "Trust all and continue", or ';
 function untrustedPluginHooksDetail(hooks) {
   const bad = hooks.filter((h2) => !h2.trusted);
   if (!bad.length) return void 0;
@@ -9381,7 +9382,7 @@ function untrustedPluginHooksDetail(hooks) {
   for (const h2 of bad) counts.set(h2.status, (counts.get(h2.status) ?? 0) + 1);
   const words2 = [...counts].sort((a2, b3) => b3[1] - a2[1] || (a2[0] < b3[0] ? -1 : 1));
   const state = words2.length === 1 ? words2[0][0] : `${words2.map(([w]) => w).join(" or ")} (${words2.map(([w, n3]) => `${n3} ${w}`).join(", ")})`;
-  return `codex lists ${bad.length} of ${hooks.length} context-mode plugin hooks ${state}, so they do not run; ${CODEX_UNTRUSTED_FIX}`;
+  return `codex lists ${bad.length} of ${hooks.length} context-mode plugin hooks ${state}, so they do not run; ${counts.has("modified") ? CODEX_MODIFIED_STEP : ""}${CODEX_UNTRUSTED_FIX}`;
 }
 
 // src/setup/print.ts
@@ -10113,17 +10114,26 @@ function extensionListAnswered(out2) {
     return l === GEMINI_NO_EXTENSIONS || l.length > 0 && !l.startsWith(" ") && l.includes(" (") && l.endsWith(")");
   });
 }
-var GEMINI_INSTALL_META = ".gemini-extension-install.json";
-function linkedExtension(row, ctx) {
-  const file = path14.join(geminiDirOf(ctx.env, ctx.home), "extensions", SERVER_KEY, GEMINI_INSTALL_META);
+function extensionRecord(id, env, home) {
+  const at = (root, meta, manifest) => {
+    const dir = path14.join(root, "extensions", SERVER_KEY);
+    return { dir, file: path14.join(dir, meta), manifest };
+  };
+  if (id === "gemini") return at(geminiDirOf(env, home), ".gemini-extension-install.json");
+  return id === "qwen" ? at(qwenUserDir(env, home), ".qwen-extension-install.json", "qwen-extension.json") : void 0;
+}
+function linksHere(rec, pkgDir) {
   let doc;
   try {
-    doc = JSON.parse(readOr(file) ?? "");
+    doc = JSON.parse(readOr(rec.file) ?? "");
   } catch {
-    doc = void 0;
+    return false;
   }
-  const linked = isObj5(doc) && doc.type === "link" && typeof doc.source === "string" && path14.resolve(doc.source) === path14.resolve(ctx.pkgDir);
-  if (!linked) return { name: "hook-registered", ok: false, detail: `${file} does not link ${ctx.pkgDir}; run: ${NATIVE_INSTALL.gemini[0]}` };
+  return isObj5(doc) && doc.type === "link" && typeof doc.source === "string" && path14.resolve(doc.source) === path14.resolve(pkgDir) && (rec.manifest === void 0 || existsSync19(path14.join(pkgDir, rec.manifest)));
+}
+function linkedExtension(row, ctx) {
+  const rec = extensionRecord(row.id, ctx.env, ctx.home);
+  if (!rec || !linksHere(rec, ctx.pkgDir)) return { name: "hook-registered", ok: false, detail: `${rec?.file ?? row.id} does not link ${ctx.pkgDir}; run: ${NATIVE_INSTALL[row.id]?.[0]}` };
   const n3 = row.nativePlugin;
   return n3 ? diskHookCheck(row, n3, ctx.pkgDir) : { name: "hook-registered", ok: true };
 }
@@ -10142,6 +10152,10 @@ function listState(row, ctx) {
     if (row.id === "pi") {
       const file = piInstalledIn(env, ctx.home, ctx.pkgDir, process.cwd());
       return { check: file ? { name: "list", ok: true, warn: true, detail: `${late}; context-mode checked the packages[] entry in ${file} on disk` } : { name: "list", ok: false, detail: `${late}, and ${piUserSettings(env, ctx.home)} does not list context-mode; run it in a terminal` }, status: void 0 };
+    }
+    const rec = row.id === "qwen" ? extensionRecord(row.id, env, ctx.home) : void 0;
+    if (rec) {
+      return linksHere(rec, ctx.pkgDir) ? { check: { name: "list", ok: true, warn: true, detail: `${late}; context-mode checked the link in ${rec.file} on disk` }, status: void 0, noList: true } : { check: { name: "list", ok: false, detail: `${late}, and ${rec.file} does not link ${ctx.pkgDir}; run it in a terminal` }, status: void 0 };
     }
     return { check: { name: "list", ok: false, detail: `${late}; run it in a terminal` }, status: void 0 };
   }
@@ -10544,14 +10558,14 @@ function diskHookCheck(row, n3, dir) {
   const name = "hook-registered";
   const file = path14.join(dir, n3.hooksVia);
   const text2 = readOr(file);
-  if (text2 === void 0) return { name, ok: false, detail: `${file} is missing; run: ${NATIVE_INSTALL.gemini[0]}` };
+  if (text2 === void 0) return { name, ok: false, detail: `${file} is missing; run: ${NATIVE_INSTALL[row.id]?.[0]}` };
   let doc;
   try {
     doc = JSON.parse(text2);
   } catch {
-    return { name, ok: false, detail: `${file} is not valid JSON; run: ${NATIVE_INSTALL.gemini[0]}` };
+    return { name, ok: false, detail: `${file} is not valid JSON; run: ${NATIVE_INSTALL[row.id]?.[0]}` };
   }
-  return holdsOwn(doc, row.id) ? { name, ok: true } : { name, ok: false, detail: `${file} holds no ${AGENT_FLAG} ${row.id} hook; run: ${NATIVE_INSTALL.gemini[0]}` };
+  return holdsOwn(doc, row.id) ? { name, ok: true } : { name, ok: false, detail: `${file} holds no ${AGENT_FLAG} ${row.id} hook; run: ${NATIVE_INSTALL[row.id]?.[0]}` };
 }
 var EXT_BUNDLE_DIR = ["plugins", "claude-code"];
 function diskRow(row, n3, dir) {
@@ -10564,7 +10578,7 @@ function diskRow(row, n3, dir) {
     ...row.hookCommand ? { hookCommand: [row.hookRunCommand[0], bundle(HOOK_BUNDLE), AGENT_FLAG, row.id] } : {}
   };
 }
-function nativeState(row, env, home) {
+function nativeState(row, env, home, pkgDir) {
   const none = { state: void 0, workspaceOff: false };
   const n3 = row.nativePlugin;
   if (!n3 || !hostBin(n3.bin, env).file) return none;
@@ -10575,6 +10589,8 @@ function nativeState(row, env, home) {
     return { ...none, stopped: `${cmd} stopped before it finished (${why}); it names ${n3.plugin}, run ${cmd} in a terminal` };
   }
   if (r2.error?.code === "ETIMEDOUT") {
+    const rec = n3.format === "extension" ? extensionRecord(row.id, env, home) : void 0;
+    if (rec && (!existsSync19(rec.dir) || linksHere(rec, pkgDir))) return none;
     return { ...none, stopped: `${[n3.bin, ...n3.args].join(" ")} did not answer in ${VERIFY_TIMEOUT_MS / 1e3} s (${r2.signal ?? "timeout"}); run it in a terminal` };
   }
   if (n3.format === "extension") {
@@ -10605,7 +10621,7 @@ function nativeRow(row, n3) {
 }
 async function nativeResult(row, ctx, apply2) {
   const n3 = row.nativePlugin;
-  const { state, workspaceOff, hookGate, stopped, disk } = nativeState(row, ctx.env, ctx.home);
+  const { state, workspaceOff, hookGate, stopped, disk } = nativeState(row, ctx.env, ctx.home, ctx.pkgDir);
   const bin = n3 ? hostBin(n3.bin, ctx.env).file : void 0;
   if (stopped) return { id: row.id, status: "FAIL", v1: [], changes: [], checks: [], bin, reason: stopped };
   if (n3?.format === "codex-json" && !bin && codexPluginHomeOf(ctx.pkgDir) !== null) return codexCacheResult(row, ctx, apply2);
