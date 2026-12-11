@@ -56,6 +56,11 @@ export interface JournalRow {
   call_id?: string | null; // D-1440-CC-SUBAGENT-1: the host's call id of an own ctx_* call (Claude Code tool_use_id), so its hook can name the subagent
 }
 export type NewJournalRow = Omit<JournalRow, "seq" | "created_at" | "accessed_at">;
+/**
+ * #1457: the journal fields the state block reads (renderState, buildCandidates). A JournalRow is one; readStateRows
+ * gives rows with only these fields, and key, tool and body only where the block uses them (D-1457-LEAN-READ-2).
+ */
+export type StateRow = Pick<JournalRow, "seq" | "session_id" | "kind" | "tool" | "key" | "path" | "ok" | "body" | "turn">;
 
 export interface ProjectContext {
   projectKey: string;      // sha256(git common dir realpath) hex, first 16 chars

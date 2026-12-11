@@ -26,6 +26,7 @@ import { cleanupProject, sweepDeadProjects } from "../src/core/store/cleanup.ts"
 import { ctxStats } from "../src/core/tools/stats.ts";
 import { ctxSearch } from "../src/core/tools/search.ts";
 import { installExitGuard } from "../src/core/lifecycle/exit.ts";
+import { checkDb } from "../src/core/ops/doctor-db.ts";
 
 describe("ADR-0002: config dir resolution", { concurrency: CONC }, () => {
   // Unit tests for src/core/project/config-dir.ts (impl/02 §4, DEVIATIONS D-M1-6).
@@ -487,7 +488,7 @@ describe("ADR-0002: schema", { concurrency: CONC }, () => {
 
   test("SCHEMA_VERSION equals the constants.ts SCHEMA_VERSION", () => {
     assert.equal(SCHEMA_VERSION, C.SCHEMA_VERSION);
-    assert.equal(SCHEMA_VERSION, 9); // D-1440-CC-SUBAGENT-1: v9 events.call_id; D-1437-STATS-ROW-1: v8 events.subagent; D-1401-UNITS-SPAN-1: v7 per-source line unit rowid span; D-PATH-LABEL-1: v6 path labels use forward slashes; D-M5-arch-2: v2 adds the cost dedup index; D-SEARCH-3: v3 chunks title + porter; D-SEARCH-4: v4 trigram; r3-ledger: v5 line_units
+    assert.equal(SCHEMA_VERSION, 10); // D-1457-LEAN-READ-2: v10 state read index; D-1440-CC-SUBAGENT-1: v9 events.call_id; D-1437-STATS-ROW-1: v8 events.subagent; D-1401-UNITS-SPAN-1: v7 per-source line unit rowid span; D-PATH-LABEL-1: v6 path labels use forward slashes; D-M5-arch-2: v2 adds the cost dedup index; D-SEARCH-3: v3 chunks title + porter; D-SEARCH-4: v4 trigram; r3-ledger: v5 line_units
   });
 
   test("v2 (D-M5-arch-2): a fresh DB has the partial unique index events(session_id, turn) WHERE kind = 'cost'", () => {
@@ -685,6 +686,53 @@ describe("ADR-0002: schema", { concurrency: CONC }, () => {
   const UNDO_V7 = "DROP INDEX idx_sources_session; ALTER TABLE sources DROP COLUMN unit_lo; ALTER TABLE sources DROP COLUMN unit_hi;";
   const UNDO_V8 = "ALTER TABLE events DROP COLUMN subagent;";
   const UNDO_V9 = "DROP INDEX idx_events_call_id; ALTER TABLE events DROP COLUMN call_id;";
+  const UNDO_V10 = "DROP INDEX idx_events_session_seq_state;";
+
+  // D-1457-LEAN-READ-2 (#1457): a version-9 store gets the state read index; every row stays the same, D8 names the
+  // step before the open (stale v9) and passes after it, and the state read uses the index with no sort step.
+  test("v10 (D-1457-LEAN-READ-2): a version-9 DB keeps every events row and gets idx_events_session_seq_state; D8 follows", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-schema-"));
+    try {
+      const key = "a".repeat(16);
+      const project = {
+        projectKey: key, projectDir: join(root, "projects", key), dbPath: join(root, "projects", key, "context.db"),
+        worktree: root, containmentRoot: root, agent: "claude-code", source: "env:CLAUDE_PROJECT_DIR",
+      };
+      mkdirSync(project.projectDir, { recursive: true });
+      const db = new DatabaseSync(project.dbPath);
+      db.exec("PRAGMA journal_mode = WAL");
+      applyMigrations(db, 0);
+      db.exec(UNDO_V10);
+      db.exec("PRAGMA user_version = 9");
+      const ins = db.prepare("INSERT INTO events(session_id, worktree, agent, kind, tool, key, path, ok, body, turn, created_at, accessed_at) VALUES ('s','w','claude-code',?,?,?,?,?,?,?,1,1)");
+      ins.run("prompt", null, null, null, null, "fix it", 1);
+      ins.run("cmd", "Bash", "Bash: npm test", null, 0, "x".repeat(9000), 1);
+      ins.run("edit", "Edit", null, "src/a.ts", 1, "", 2);
+      ins.run("cmd", "Bash", "Bash: npm test", null, 1, "ok", 2);
+      const before = db.prepare("SELECT * FROM events ORDER BY seq").all();
+      db.close();
+      const stale = await checkDb(project);
+      assert.equal(stale.row.status, "FAIL");
+      assert.equal(stale.row.detail, "stale schema (v9, expected v10)");
+      const h = await openDb(project); // the writable open runs the v10 step
+      try {
+        assert.equal(h.raw.prepare("PRAGMA user_version").get().user_version, SCHEMA_VERSION);
+        const idx = h.raw.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_events_session_seq_state'").get();
+        assert.ok(idx?.sql.includes("(session_id, seq, kind, ok, path, turn)"), idx?.sql);
+        assert.deepEqual(h.raw.prepare("SELECT * FROM events ORDER BY seq").all(), before);
+        const plan = h.raw.prepare("EXPLAIN QUERY PLAN SELECT seq, session_id, kind, path, ok, turn FROM events WHERE session_id = ? ORDER BY seq ASC")
+          .all("s").map((r) => r.detail).join(" | ");
+        assert.ok(plan.includes("COVERING INDEX idx_events_session_seq_state") && !plan.includes("TEMP B-TREE"), plan);
+      } finally {
+        closeDb(h);
+      }
+      const now = await checkDb(project);
+      assert.equal(now.row.status, "PASS", now.row.detail);
+      assert.equal(now.schemaStale, false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   // D-1440-CC-SUBAGENT-1 (#1440): a version-8 store gets a NULL events.call_id on every row; no row is lost or changed.
   test("v9 (D-1440-CC-SUBAGENT-1): a version-8 DB keeps every events row and reads call_id NULL", () => {
@@ -692,7 +740,7 @@ describe("ADR-0002: schema", { concurrency: CONC }, () => {
     try {
       const db = freshDb(dir);
       applyMigrations(db, 0);
-      db.exec(UNDO_V9);
+      db.exec(UNDO_V10 + UNDO_V9);
       db.exec("PRAGMA user_version = 8");
       const ins = db.prepare("INSERT INTO events(session_id, worktree, agent, kind, tool, turn, sandbox_bytes, returned_bytes, created_at, accessed_at, subagent) VALUES ('s','w','claude-code','cmd','Bash',?,?,?,1,1,?)");
       for (let i = 0; i < 3; i++) ins.run(i, 1000 + i, 10 + i, i === 1 ? "general-purpose" : null);
@@ -714,7 +762,7 @@ describe("ADR-0002: schema", { concurrency: CONC }, () => {
     try {
       const db = freshDb(dir);
       applyMigrations(db, 0);
-      db.exec(UNDO_V9 + UNDO_V8);
+      db.exec(UNDO_V10 + UNDO_V9 + UNDO_V8);
       db.exec("PRAGMA user_version = 7");
       const ins = db.prepare("INSERT INTO events(session_id, worktree, agent, kind, tool, turn, sandbox_bytes, returned_bytes, created_at, accessed_at) VALUES ('s','w','claude-code','cmd','Bash',?,?,?,1,1)");
       for (let i = 0; i < 3; i++) ins.run(i, 1000 + i, 10 + i);
@@ -737,7 +785,7 @@ describe("ADR-0002: schema", { concurrency: CONC }, () => {
     try {
       const db = freshDb(dir);
       applyMigrations(db, 0);
-      db.exec(UNDO_V9 + UNDO_V8 + UNDO_V7);
+      db.exec(UNDO_V10 + UNDO_V9 + UNDO_V8 + UNDO_V7);
       db.exec("PRAGMA user_version = 6");
       const src = db.prepare("INSERT INTO sources(session_id, worktree, agent, kind, label, bytes_total, chunk_count, created_ts, created_at, accessed_ts) VALUES (?,'w','claude-code','content',?,1,1,1,'t',1)");
       src.run("a", "a1");
@@ -773,7 +821,7 @@ describe("ADR-0002: schema", { concurrency: CONC }, () => {
     try {
       const db = freshDb(dir);
       applyMigrations(db, 0);
-      db.exec(UNDO_V9 + UNDO_V8 + UNDO_V7);
+      db.exec(UNDO_V10 + UNDO_V9 + UNDO_V8 + UNDO_V7);
       db.exec("PRAGMA user_version = 5");
       const src = db.prepare("INSERT INTO sources(session_id, worktree, agent, kind, label, bytes_total, chunk_count, created_ts, created_at, accessed_ts) VALUES ('s','w','claude-code',?,?,1,1,1,'t',1)");
       src.run("path", "data\\sqlite-fts5-docs.html");
@@ -1029,8 +1077,8 @@ describe("ADR-0002: cost row dedup", { concurrency: CONC }, () => {
     };
   }
 
-  test("[M5] SCHEMA_VERSION is 9 after the Usage/cost dedup migration (2), the search title + porter migration (3, D-SEARCH-3), the trigram table (4, D-SEARCH-4), line units (5, r3-ledger), path labels (6, D-PATH-LABEL-1), unit spans (7, D-1401-UNITS-SPAN-1) events.subagent (8, D-1437-STATS-ROW-1) and events.call_id (9, D-1440-CC-SUBAGENT-1)", () => {
-    assert.equal(SCHEMA_VERSION, 9);
+  test("[M5] SCHEMA_VERSION is 10 after the Usage/cost dedup migration (2), the search title + porter migration (3, D-SEARCH-3), the trigram table (4, D-SEARCH-4), line units (5, r3-ledger), path labels (6, D-PATH-LABEL-1), unit spans (7, D-1401-UNITS-SPAN-1) events.subagent (8, D-1437-STATS-ROW-1), events.call_id (9, D-1440-CC-SUBAGENT-1) and the state read index (10, D-1457-LEAN-READ-2)", () => {
+    assert.equal(SCHEMA_VERSION, 10);
   });
 
   test("[M5] cost-dedup/usage-events-idempotent-per-turn: 3 step-finish events in one turn journal once", async (t) => {

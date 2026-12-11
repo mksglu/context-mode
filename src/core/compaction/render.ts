@@ -2,7 +2,7 @@
 // DECISIONS-r9 M8/M10-M13/M25. Pure: same rows -> same bytes; result <= STATE_BUDGET UTF-8 bytes.
 // No line is ever cut: a line over POINTER_MIN becomes a ctx_resume(seq) pointer line.
 import { POINTER_MIN, RATIO_SECTION_DECAY, STATE_BUDGET, STATE_CLOSE_TAG } from "../contracts/constants.ts";
-import type { CandidateSection, JournalRow } from "../contracts/types.ts";
+import type { CandidateSection, StateRow } from "../contracts/types.ts";
 import { buildCandidates, type SectionCandidate } from "./candidates.ts";
 import { scoreCandidates } from "./score.ts";
 import { pickUnits, unitLine } from "./recall.ts";
@@ -33,10 +33,10 @@ function moreLine(queries: readonly string[], prefix: string): string {
 
 /**
  * The session is the one of the newest row (highest seq); rows of any other session are ignored
- * (GP6 "no foreign session rows"). Callers pass readSessionEvents rows, so this is one session (D-M4-S1-1).
+ * (GP6 "no foreign session rows"). Callers pass readStateRows or readSessionEvents rows, so this is one session (D-M4-S1-1).
  */
-export function renderState(rows: readonly JournalRow[], turn: number, extras?: StateExtras, prefix = ""): string {
-  let newest: JournalRow | undefined;
+export function renderState(rows: readonly StateRow[], turn: number, extras?: StateExtras, prefix = ""): string {
+  let newest: StateRow | undefined;
   for (const r of rows) if (newest === undefined || r.seq > newest.seq) newest = r;
   const sessionId = newest === undefined ? "" : newest.session_id;
   const upto = newest === undefined || sessionId === "" ? 0 : newest.seq;

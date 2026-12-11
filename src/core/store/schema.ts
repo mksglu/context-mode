@@ -165,6 +165,13 @@ ALTER TABLE events ADD COLUMN call_id TEXT;
 CREATE INDEX IF NOT EXISTS idx_events_call_id ON events(call_id) WHERE call_id IS NOT NULL;
 `;
 
+// Version 10 (D-1457-LEAN-READ-2, #1457): the state block read (readStateRows) walks one session's rows in seq order
+// from this index alone (kind, ok, path and turn are in it), so it reads no row body and needs no sort. Built once from
+// the existing rows; no row is touched.
+export const DDL_V10: string = `
+CREATE INDEX IF NOT EXISTS idx_events_session_seq_state ON events(session_id, seq, kind, ok, path, turn);
+`;
+
 // Ascending by version; step N brings the DB from N-1 to N.
 const MIGRATIONS: ReadonlyArray<{ version: number; sql: string }> = [
   { version: 1, sql: DDL },
@@ -176,6 +183,7 @@ const MIGRATIONS: ReadonlyArray<{ version: number; sql: string }> = [
   { version: 7, sql: DDL_V7 },
   { version: 8, sql: DDL_V8 },
   { version: 9, sql: DDL_V9 },
+  { version: 10, sql: DDL_V10 },
 ];
 
 export function applyMigrations(db: DatabaseSync, fromVersion: number): void {

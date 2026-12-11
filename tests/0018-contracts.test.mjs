@@ -60,7 +60,7 @@ describe("ADR-0018: contracts (concurrent)", { concurrency: CONC }, () => {
         DATA_ROOT: "~/.context-mode", LIVE_MODEL: "claude-sonnet-5", LIVE_EFFORT: "low", LIVE_BUDGET_USD: 0.25,
         LIVE_SKIP_LIMIT: 3, RRF_K: 60, SEARCH_P95_MS: 30, HOOK_TIMEOUT_MS: 5000,
         // store additions (impl/02 §0, DEVIATIONS D-M1-3)
-        PROJECT_KEY_HEX_LEN: 16, SCHEMA_VERSION: 9, // D-1440-CC-SUBAGENT-1: v9 = events.call_id; D-1437-STATS-ROW-1: v8 = events.subagent; D-1401-UNITS-SPAN-1: v7 = per-source line unit rowid span; D-PATH-LABEL-1: v6 = path labels with forward slashes; r3-ledger: v5 = line_units; D-M5-arch-2: v2 = cost dedup index; D-SEARCH-3: v3 = chunks title + porter; D-SEARCH-4: v4 = trigram table
+        PROJECT_KEY_HEX_LEN: 16, SCHEMA_VERSION: 10, // D-1457-LEAN-READ-2: v10 = state read index; D-1440-CC-SUBAGENT-1: v9 = events.call_id; D-1437-STATS-ROW-1: v8 = events.subagent; D-1401-UNITS-SPAN-1: v7 = per-source line unit rowid span; D-PATH-LABEL-1: v6 = path labels with forward slashes; r3-ledger: v5 = line_units; D-M5-arch-2: v2 = cost dedup index; D-SEARCH-3: v3 = chunks title + porter; D-SEARCH-4: v4 = trigram table
         RETENTION_IDLE_DAYS: 30, RETENTION_SIZE_CAP_BYTES: 524288000,
         PROJECT_DEAD_IDLE_DAYS: 14, MS_PER_DAY: 86400000,
       };
