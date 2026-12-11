@@ -1646,7 +1646,7 @@ exit 0`);
     Object.assign(s.env, { FAKE_COMPOSITE: "1", FAKE_LEGACY_BASELINE: "sha256:" + "0".repeat(64), FAKE_CONTENT: "sha256:" + "c".repeat(64) });
     const doc0 = await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["codex"] });
     const reg = doc0.agents[0].checks.find((c) => c.name === "hook-registered");
-    assert.equal(reg.detail, "codex lists 4 of 4 context-mode plugin hooks untrusted or modified (3 untrusted, 1 modified), so they do not run; run: context-mode setup");
+    assert.equal(reg.detail, "codex lists 4 of 4 context-mode plugin hooks untrusted or modified (3 untrusted, 1 modified), so they do not run; Codex asks to approve plugin hooks again after each plugin update: type /hooks in Codex or restart Codex and pick \"Trust all and continue\", or run: context-mode setup");
     const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["codex"], runId: "u1" });
     assert.equal(res.agents[0].status, "PASS", JSON.stringify(res.agents[0], null, 2));
     const text = readFileSync(toml, "utf8");
@@ -1656,7 +1656,7 @@ exit 0`);
     assert.equal(doc.agents[0].status, "PASS", JSON.stringify(doc.agents[0], null, 2));
     s.env.FAKE_CONTENT = "sha256:" + "d".repeat(64); // the next upgrade
     const docAfter = await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["codex"] });
-    assert.equal(docAfter.agents[0].checks.find((c) => c.name === "hook-registered").detail, "codex lists 4 of 4 context-mode plugin hooks modified, so they do not run; run: context-mode setup");
+    assert.equal(docAfter.agents[0].checks.find((c) => c.name === "hook-registered").detail, "codex lists 4 of 4 context-mode plugin hooks modified, so they do not run; Codex asks to approve plugin hooks again after each plugin update: type /hooks in Codex or restart Codex and pick \"Trust all and continue\", or run: context-mode setup"); // #1483
     const again = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["codex"], runId: "u2" });
     assert.equal(again.agents[0].status, "PASS", JSON.stringify(again.agents[0], null, 2));
   });

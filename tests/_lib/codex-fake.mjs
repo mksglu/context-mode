@@ -79,6 +79,8 @@ export function fakeCodexBin(root, nodePath) {
 }
 
 // config.toml text that trusts every context-mode plugin hook the way Codex wants it: the hook hash alone (both 0.156.1 and 0.166).
-export function trustedToml() {
-  return PLUGIN_EVENTS.map((ev) => `[hooks.state.${JSON.stringify(PLUGIN_KEY(ev))}]\ntrusted_hash = ${JSON.stringify(hashOf(PLUGIN_KEY(ev)))}\n`).join("\n");
+// With `content` it adds trusted_content_hash, the row `context-mode setup` writes for a 0.166 hash (D-NI-CODEX-TRUST-4).
+export function trustedToml(content) {
+  const extra = content === undefined ? "" : `trusted_content_hash = ${JSON.stringify(content)}\n`;
+  return PLUGIN_EVENTS.map((ev) => `[hooks.state.${JSON.stringify(PLUGIN_KEY(ev))}]\ntrusted_hash = ${JSON.stringify(hashOf(PLUGIN_KEY(ev)))}\n${extra}`).join("\n");
 }
