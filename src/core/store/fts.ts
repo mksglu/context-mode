@@ -417,7 +417,7 @@ export function ftsQuery(
 }
 
 // Every chunk of the sources labelled `source` in scope, no MATCH (ADR-0009 §8.2: empty `queries`
-// with source:"decision" returns every decision row in scope). Order = the M19 rule without a score:
+// with source:"decision" returns every decision row in scope). D-HANDLE-SCOPE-2: `sourceIds` keeps only these rows. Order = the M19 rule without a score:
 // current session first, current worktree, newest source first, ord asc. Bodies are read for the
 // page rows only, as in QUERY.
 const LIST = `
@@ -428,6 +428,7 @@ WITH p AS (
   WHERE c.source_id IN (
     SELECT id FROM sources
     WHERE label = :source
+      AND (:ids IS NULL OR id IN (SELECT value FROM json_each(:ids)))
       AND (:scope <> 'session' OR session_id = :session_id)
       AND (:scope <> 'worktree' OR worktree = :worktree))
   ORDER BY (s.session_id = :session_id) DESC, (s.worktree = :worktree) DESC, c.source_id DESC, c.ord ASC
@@ -445,9 +446,11 @@ export function ftsListSource(
   sessionId: string,
   limit: number,
   offset: number,
+  sourceIds?: readonly number[],
 ): Hit[] {
   const rows = db.raw.prepare(LIST).all({
     source,
+    ids: sourceIds === undefined ? null : JSON.stringify(sourceIds),
     scope,
     session_id: sessionId,
     worktree: ctx.worktree,
@@ -496,6 +499,7 @@ WITH s AS (
   SELECT id, label, created_ts FROM sources
   WHERE created_ts > :after${TL_SCOPE}
     AND (:source IS NULL OR label = :source)
+    AND (:ids IS NULL OR id IN (SELECT value FROM json_each(:ids)))
     AND label <> :reserved
 )
 SELECT id, label, created_ts FROM s
@@ -512,7 +516,7 @@ SELECT source_id, body FROM chunks WHERE ord = 0 AND source_id IN (SELECT value 
 const TL_MORE = `
 SELECT EXISTS(SELECT 1 FROM events WHERE created_at > :after${TL_SCOPE} AND (:source IS NULL OR kind = :source))
     OR EXISTS(SELECT 1 FROM sources WHERE created_ts > :after${TL_SCOPE} AND (:source IS NULL OR label = :source)
-                 AND label <> :reserved) AS more`;
+                 AND (:ids IS NULL OR id IN (SELECT value FROM json_each(:ids))) AND label <> :reserved) AS more`;
 
 interface EventTlRow { seq: number; kind: string; key: string | null; path: string | null; body: string | null; created_at: number; }
 interface SourceTlRow { id: number; label: string; created_ts: number; }
@@ -536,6 +540,7 @@ function timelineOrder(a: TimelineRow, b: TimelineRow): number {
 // source label, journal = its kind (so source:"decision" selects kind "decision", D3), memory = as
 // given. `after` = epoch-ms cursor (M18): rows with ts <= after are dropped; null starts at the
 // oldest row. The page holds `limit` rows, extended to the end of its last timestamp group (rule 6).
+// D-HANDLE-SCOPE-2: `sourceIds` keeps only these content rows (a handle names one source).
 export function ftsQueryTimeline(
   db: DbHandle,
   scope: SearchScope,
@@ -545,6 +550,7 @@ export function ftsQueryTimeline(
   after: number | null,
   source: string | undefined,
   memory: TimelineRow[],
+  sourceIds?: readonly number[],
 ): { rows: TimelineRow[]; more: boolean } {
   const filter = {
     scope,
@@ -552,6 +558,7 @@ export function ftsQueryTimeline(
     worktree: ctx.worktree,
     source: source ?? null,
   };
+  const only = { ids: sourceIds === undefined ? null : JSON.stringify(sourceIds) };
   const from = after ?? -1;
   const reserved = DECISION_SOURCE;
   const off = limit - 1;
@@ -569,7 +576,7 @@ export function ftsQueryTimeline(
     });
   }
 
-  const srcRows = db.raw.prepare(TL_SOURCES).all({ ...filter, after: from, off, reserved }) as unknown as SourceTlRow[];
+  const srcRows = db.raw.prepare(TL_SOURCES).all({ ...filter, ...only, after: from, off, reserved }) as unknown as SourceTlRow[];
   if (srcRows.length > 0) {
     const bodies = new Map<number, string>();
     const ids = JSON.stringify(srcRows.map((r) => Number(r.id)));
@@ -596,7 +603,7 @@ export function ftsQueryTimeline(
   const rows = merged.slice(0, end);
   if (rows.length === 0) return { rows, more: false };
   if (merged.length > end) return { rows, more: true };
-  const res = db.raw.prepare(TL_MORE).get({ ...filter, after: rows[rows.length - 1].ts, reserved }) as { more: number };
+  const res = db.raw.prepare(TL_MORE).get({ ...filter, ...only, after: rows[rows.length - 1].ts, reserved }) as { more: number };
   return { rows, more: Number(res.more) === 1 };
 }
 

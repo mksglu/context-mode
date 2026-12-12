@@ -113,7 +113,8 @@ interface Named { arg: string | undefined; note: string | null; pick: SourcePick
 interface LostBet { sessionId: string; key: string; source: string }
 
 // D-HANDLE-SCOPE-1 (#1489): a handle names one stored source, so the ranked path filters by its id; a label keeps
-// every source of that label (D-V1DIFF-REINDEX-1).
+// every source of that label (D-V1DIFF-REINDEX-1). D-HANDLE-SCOPE-2 (#1493): the JSON rows, timeline and
+// position listing paths take the same ids.
 function handleIds(pick: SourcePick | null): number[] | undefined {
   return pick !== null && pick.via === "handle" && pick.id !== null ? [pick.id] : undefined;
 }
@@ -173,7 +174,7 @@ function page(db: DbHandle, q: string, input: CtxSearchInput, scope: SearchScope
   if (any.length > 0) return hits;
   h9.n++;
   if (!h9.list) return [];
-  return ftsListSource(db, input.source, scope, ctx.project, ctx.sessionId, size, offset);
+  return ftsListSource(db, input.source, scope, ctx.project, ctx.sessionId, size, offset, ids);
 }
 
 // D-M2-JSON-3: a `source` that holds a JSON array of objects answers with whole rows, BM25-ranked over the row
@@ -184,13 +185,15 @@ const JSON_SOURCE_MAX_BYTES = 8 * 1024 * 1024;
 const JSON_SOURCE = `
 SELECT id, bytes_total FROM sources
 WHERE label = :source
+  AND (:id IS NULL OR id = :id)
   AND (:scope <> 'session' OR session_id = :session_id)
   AND (:scope <> 'worktree' OR worktree = :worktree)
 ORDER BY id DESC LIMIT 1`;
 
 function jsonRowsReply(db: DbHandle, input: CtxSearchInput, scope: SearchScope, ctx: ToolContext, nm: Named): ToolReply | null {
   if (input.source === undefined || input.source === DECISION_SOURCE || input.queries.length === 0) return null;
-  const src = db.raw.prepare(JSON_SOURCE).get({ source: input.source, scope, session_id: ctx.sessionId, worktree: ctx.project.worktree }) as { id: number; bytes_total: number } | undefined;
+  const id = handleIds(nm.pick)?.[0] ?? null;
+  const src = db.raw.prepare(JSON_SOURCE).get({ source: input.source, id, scope, session_id: ctx.sessionId, worktree: ctx.project.worktree }) as { id: number; bytes_total: number } | undefined;
   if (src === undefined || Number(src.bytes_total) > JSON_SOURCE_MAX_BYTES) return null;
   const bodies = (db.raw.prepare("SELECT body FROM chunks WHERE source_id = ? ORDER BY CAST(ord AS INTEGER)").all(Number(src.id)) as unknown as Array<{ body: string }>).map((r) => r.body);
   const parsed = jsonRows(bodies.join("")) ?? jsonRows(bodies.join("\n"));
@@ -305,7 +308,7 @@ function relevance(db: DbHandle, given: CtxSearchInput, scope: SearchScope, ctx:
     if (ordered !== null) return ordered;
   }
   for (const qi of listed) {
-    const content = ftsListSource(db, input.source as string, scope, ctx.project, ctx.sessionId, size + 1, offset);
+    const content = ftsListSource(db, input.source as string, scope, ctx.project, ctx.sessionId, size + 1, offset, ids);
     fetched[qi] = mem.length === 0 ? content : mergeMemory(content, memoryHits(mem, input.queries[qi], MEMORY_HITS));
   }
   const take: number[] = fetched.map((h) => replyHits(h, size));
@@ -429,7 +432,7 @@ function timelineLine(r: TimelineRow): string {
 // a group that does not fit ends the page there, so the `after` cursor never skips a row (M18).
 function timeline(db: DbHandle, input: CtxSearchInput, scope: SearchScope, ctx: ToolContext, nm: Named, ms: MemorySide): ToolReply {
   // D-M2-T9-1: memory files belong to the worktree, not to a session (ms.rows is empty for scope "session").
-  const page = ftsQueryTimeline(db, scope, ctx.project, ctx.sessionId, SEARCH_PAGE_SIZE, input.after ?? null, input.source, ms.rows);
+  const page = ftsQueryTimeline(db, scope, ctx.project, ctx.sessionId, SEARCH_PAGE_SIZE, input.after ?? null, input.source, ms.rows, handleIds(nm.pick));
   if (page.rows.length === 0) return zeroHits(db, scope, ctx, input.source, ms, nm, input.queries);
 
   const moreLine = (ts: number): string =>
