@@ -101,6 +101,7 @@ describe("ADR-0011: detect v1", { concurrency: CONC }, () => {
     assert.deepEqual(detectV1("vscode", home, { project, tmp: tmp(t) }).map((f) => f.path), ["", "servers.context-mode"]);
 
     w(".config/opencode/opencode.jsonc", "{ \"plugin\": [\"a\", \"context-mode\", \"b\"] }");
+    w(".cache/opencode/packages/context-mode@latest/node_modules/context-mode/package.json", { name: "context-mode", version: "1.0.169" }); // #1494: OpenCode loads v1 from its cache
     assert.deepEqual(detectV1("opencode", home, { tmp: tmp(t) }).map((f) => f.path), ["plugin.1"]);
 
     w(".zcode/cli/config.json", { hooks: { enabled: true, events: { PreToolUse: [{ type: "command", command: "context-mode hook zcode pretooluse" }] } } });
@@ -133,6 +134,32 @@ describe("ADR-0011: detect v1", { concurrency: CONC }, () => {
     assert.deepEqual(detectV1("codex", home, { tmp: tmp(t) }).map((f) => f.path),
       ["hooks.SessionStart.0.hooks.0", "hooks.Stop.0.hooks.0", "hooks.Stop.0.hooks.1", "hooks.UserPromptSubmit.0.hooks.0"]);
   });
+
+  // #1494 (real opencode-ai 1.19.6, temp HOME): `opencode plugin context-mode --global` (the README 1.19 install) writes the
+  // bare name under the 1.x "plugin" key. OpenCode loads it as context-mode@latest from
+  // <cache>/opencode/packages/context-mode@latest and keeps that cached package: with 2.2.16 there the entry loads v2,
+  // with 1.0.169 there (a live run, no refresh) it loads v1. Only the v1 case is a v1 leftover; ctx_upgrade removes the
+  // finding's entry, so a false finding would remove the native install.
+  const OC_LATEST = [".cache", "opencode", "packages", "context-mode@latest"];
+  function ocBare(t, cached) {
+    const home = tmp(t);
+    const put = (parts, body) => { const f = path.join(home, ...parts); mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f, JSON.stringify(body)); };
+    put([".config", "opencode", "opencode.json"], { $schema: "https://opencode.ai/config.json", plugin: ["context-mode"] });
+    if (cached) {
+      put([...OC_LATEST, "package.json"], { dependencies: { "context-mode": cached } });
+      put([...OC_LATEST, "node_modules", "context-mode", "package.json"], { name: "context-mode", version: cached });
+    }
+    return home;
+  }
+  for (const [name, cached, want] of [
+    ["no cached package yet (OpenCode fetches latest, 2.x)", undefined, []],
+    ["context-mode 2.2.16 in the OpenCode package cache", "2.2.16", []],
+    ["context-mode 1.0.169 in the OpenCode package cache", "1.0.169", ["plugin.0"]],
+  ]) {
+    test(`[#1494] detect-v1/opencode bare plugin entry, ${name}: ${want.length ? "v1 finding" : "the 1.19 native entry, no finding"}`, (t) => {
+      assert.deepEqual(detectV1("opencode", ocBare(t, cached), { tmp: tmp(t) }).map((f) => f.path), want);
+    });
+  }
 
   test("[M5] detect-v1/pi-npm-entry-found-via-PI_CODING_AGENT_DIR and after the git entry (#1035, #901, #1309)", (t) => {
     const home = tmp(t);

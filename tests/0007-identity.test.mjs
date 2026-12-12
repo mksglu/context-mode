@@ -763,6 +763,9 @@ describe("ADR-0007: OpenCode config dir", { concurrency: CONC }, () => {
     const bare = { home, pkgDir: "/abs/pkg", env: { PATH: "" } };
     assert.ok(!detectAgents(buildRegistry(bare), bare).includes("opencode"), "no dir, no detection");
     writeFileSync(path.join(xdg, "opencode", "opencode.json"), JSON.stringify({ plugin: ["context-mode"] }));
+    const v1Cache = path.join(home, ".cache", "opencode", "packages", "context-mode@latest", "node_modules", "context-mode"); // #1494: OpenCode loads v1
+    mkdirSync(v1Cache, { recursive: true });
+    writeFileSync(path.join(v1Cache, "package.json"), JSON.stringify({ name: "context-mode", version: "1.0.169" }));
     const found = detectV1("opencode", home, { opencodeDir: path.join(xdg, "opencode"), tmp });
     assert.ok(found.some((f) => f.file === path.join(xdg, "opencode", "opencode.json")), JSON.stringify(found));
   });

@@ -2383,6 +2383,23 @@ describe("ADR-0010 ctx_doctor tool: all checks and order", { concurrency: CONC }
     assert.equal(d5b.status, "FAIL");
   });
 
+  // #1494 (real opencode-ai 1.19.6): the native entry plus the package dir setup wrote loaded the plugin twice (2 prompt
+  // rows, 2 cmd rows per tool call) while D5b said PASS. A native entry ("context-mode", "context-mode@<tag>") and our
+  // package dir in one list is the double fire; one entry alone is not.
+  for (const [name, list, want] of [
+    ["bare native entry plus our package dir (setup after opencode plugin context-mode --global)", (own) => ["context-mode", own], "FAIL"],
+    ["context-mode@next plus our package dir (D-HF-OPENCODE-GATE-1)", (own) => ["context-mode@next", own], "FAIL"],
+    ["the bare native entry alone", () => ["context-mode"], "PASS"],
+    ["our package dir alone", (own) => [own], "PASS"],
+  ]) {
+    test(`[#1494] doctor/D5b opencode: ${name} is ${want}`, async (t) => {
+      const home = tmp(t);
+      put(path.join(home, ".config", "opencode", "opencode.json"), { $schema: "https://opencode.ai/config.json", plugin: list(path.join(home, "no-bundle")) });
+      const d5b = (await doctor(home, "opencode")).rows.find((r) => r.id === "D5b");
+      assert.equal(d5b.status, want, JSON.stringify(d5b));
+    });
+  }
+
   test("[M5] doctor/codex-effective-hooks-state-no-features-hooks-key-means-true (#1153 #1152)", async (t) => {
     const home = tmp(t);
     const row = getAdapter("codex");

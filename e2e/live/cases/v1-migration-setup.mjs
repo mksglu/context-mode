@@ -144,6 +144,10 @@ const PLANT = {
   },
   opencode(home) {
     put(path.join(home, ".config", "opencode", "opencode.json"), json({ $schema: "https://opencode.ai/config.json", plugin: [BIN] }));
+    // #1494: OpenCode loaded the bare entry as context-mode@latest, then v1, and keeps that package in its cache.
+    const cache = path.join(home, ".cache", "opencode", "packages", `${BIN}@latest`);
+    put(path.join(cache, "package.json"), json({ dependencies: { [BIN]: V1_VERSION } }));
+    put(path.join(cache, "node_modules", BIN, "package.json"), json({ name: BIN, version: V1_VERSION }));
   },  // ADR-0026 History: v1 OMP was MCP-only and wrote no hook or data dir of its own; its v1 footprint is the
   // shared fake global bin and ~/.context-mode/ content that plantV1Install adds for every agent.
   omp() {},
