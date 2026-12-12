@@ -496,6 +496,8 @@ var PI_NODE_MODULES_DIR = "node_modules";
 var PI_PACKAGE_JSON_FILE = "package.json";
 var PI_CURRENT_MAJOR = 2;
 var V1_OPENCODE_PLUGIN_SPEC = "context-mode";
+var OPENCODE_CACHE_PACKAGES_DIR = "packages";
+var OPENCODE_CACHE_HOME_SEGS = Object.freeze([".cache"]);
 var V1_TMP_PREFIX = "context-mode-";
 var V1_TOML_SECTION_ROOT = "mcp_servers";
 var V1_HOOKS_DIR_NAME = "hooks";
@@ -513,6 +515,7 @@ var OPENCODE_CONFIG_DIR_ENV = "OPENCODE_CONFIG_DIR";
 var APPDATA_ENV = "APPDATA";
 var VSCODE_USER_DIR_SEGMENTS = Object.freeze(["Code", "User"]);
 var XDG_CONFIG_HOME_ENV = "XDG_CONFIG_HOME";
+var XDG_CACHE_HOME_ENV = "XDG_CACHE_HOME";
 var PI_CONFIG_DIR_ENV = "PI_CONFIG_DIR";
 var CONFIG_TOML_FILE = "config.toml";
 var CONFIG_JSON_FILE = "config.json";
@@ -5109,6 +5112,11 @@ function opencodeDirOf(env, home) {
   if (xdg !== void 0 && xdg !== "") return join2(xdg, AGENT_HOME_DIR.opencode[AGENT_HOME_DIR.opencode.length - 1]);
   return join2(home, ...AGENT_HOME_DIR.opencode);
 }
+function opencodeCacheDirOf(env, home) {
+  const name = AGENT_HOME_DIR.opencode[AGENT_HOME_DIR.opencode.length - 1];
+  const xdg = env[XDG_CACHE_HOME_ENV];
+  return xdg !== void 0 && xdg !== "" ? join2(xdg, name) : join2(home, ...OPENCODE_CACHE_HOME_SEGS, name);
+}
 function piAgentDirOf(env, home) {
   const dir = env[PI_AGENT_DIR_ENV];
   return dir !== void 0 && dir !== "" ? dir : join2(home, ...AGENT_HOME_DIR.pi, PI_AGENT_DIR);
@@ -8086,13 +8094,19 @@ function scanPi(piAgentDir, agentHome, out2) {
   });
   dataDir(join8(agentHome, V1_DATA_DIR_NAME), V1_REASON.dataDir, out2);
 }
-function scanOpencode(agentHome, out2) {
+function opencodeBareLoadsV1(cacheDir) {
+  const doc = readJson(join8(cacheDir, OPENCODE_CACHE_PACKAGES_DIR, OPENCODE_NPM_LATEST, PI_NODE_MODULES_DIR, SERVER_KEY, PI_PACKAGE_JSON_FILE));
+  const major = Number.parseInt(isObj(doc) && typeof doc.version === "string" ? doc.version : "", 10);
+  return major < PI_CURRENT_MAJOR;
+}
+function scanOpencode(agentHome, cacheDir, out2) {
   for (const name of OPENCODE_CONFIG_FILES) {
     const file = join8(agentHome, name);
     const doc = readJson(file);
     if (!isObj(doc) || !Array.isArray(doc[OPENCODE_PLUGIN_KEY])) continue;
+    let bareV1;
     doc[OPENCODE_PLUGIN_KEY].forEach((spec, i2) => {
-      if (spec === V1_OPENCODE_PLUGIN_SPEC) out2.push(finding(file, keyPath(OPENCODE_PLUGIN_KEY, i2), V1_REASON.opencodePlugin));
+      if (spec === V1_OPENCODE_PLUGIN_SPEC && (bareV1 ??= opencodeBareLoadsV1(cacheDir))) out2.push(finding(file, keyPath(OPENCODE_PLUGIN_KEY, i2), V1_REASON.opencodePlugin));
       if (spec === OPENCODE_GIT_SPEC) out2.push(finding(file, keyPath(OPENCODE_PLUGIN_KEY, i2), V1_REASON.opencodeGit));
     });
     return;
@@ -8166,7 +8180,7 @@ function detectV1(agent, home, scope = {}) {
       break;
     // D-WIN-PIDIR-1: empty is unset
     case "opencode":
-      scanOpencode(agentHome, out2);
+      scanOpencode(agentHome, scope.opencodeCacheDir ?? opencodeCacheDirOf({}, home), out2);
       break;
     case "zcode":
       scanZcode(agentHome, out2);
@@ -8411,10 +8425,10 @@ var CODEX_PLUGIN_KEY = `${SERVER_KEY}@${SERVER_KEY}`;
 function opencodeEntrySpec(entry2) {
   return isObject(entry2) ? entry2[OPENCODE_PACKAGE_FIELD] : Array.isArray(entry2) ? entry2[0] : entry2;
 }
-function isNativeOpencodeEntry(entry2, key) {
+function isNativeOpencodeEntry(entry2, key, bareV1) {
   const spec = opencodeEntrySpec(entry2);
   if (typeof spec !== "string") return false;
-  return spec.startsWith(OPENCODE_NPM_SPEC_PREFIX) || key === OPENCODE_PLUGINS_KEY && spec === SERVER_KEY;
+  return spec.startsWith(OPENCODE_NPM_SPEC_PREFIX) || spec === SERVER_KEY && (key === OPENCODE_PLUGINS_KEY || !bareV1);
 }
 function stringLiterals(src) {
   const out2 = [];
@@ -8809,6 +8823,8 @@ function hookInstallFor(ctx, row, command) {
       key: ["plugin"],
       worktree: ctx.cwd ?? process.cwd(),
       // D-R54-OC-PLUGINS-DIR-1: <project>/.opencode/plugins
+      cache: opencodeCacheDirOf(ctx.env, ctx.home),
+      // D-1494-OC119-BARE-NATIVE-1: what the bare 1.19 entry loads
       entry: ctx.pkgDir
     };
   }
@@ -9892,8 +9908,8 @@ function planCodexTrust(row, edits, hooksFile, file, command, env) {
     prior.changes.push(...changes);
   } else edits.push({ file, before: text2, after: res.text, changes, format: "toml" });
 }
-function isNativeSpec(e) {
-  return isNativeOpencodeEntry(e, OPENCODE_PLUGIN_KEY);
+function isNativeSpec(e, bareV1) {
+  return isNativeOpencodeEntry(e, OPENCODE_PLUGIN_KEY, bareV1);
 }
 function isStaleOwnPlugin(e, entry2) {
   if (typeof e !== "string" || e === entry2 || !path14.isAbsolute(e)) return false;
@@ -9904,15 +9920,15 @@ function isStaleOwnPlugin(e, entry2) {
   if (n3 >= 3 && seg[n3 - 1] === "plugin.js" && seg[n3 - 2] === "opencode" && seg[n3 - 3] === "context-mode") return true;
   return n3 >= 2 && seg[n3 - 1] === "context-mode" && seg[n3 - 2] === "node_modules";
 }
-function wantedPluginList(list2, entry2, nativeElsewhere = false) {
-  const native = nativeElsewhere || list2.some(isNativeSpec);
+function wantedPluginList(list2, entry2, nativeElsewhere, bareV1) {
+  const native = nativeElsewhere || list2.some((e) => isNativeSpec(e, bareV1));
   const kept = list2.filter((e) => !(native && e === entry2) && !isStaleOwnPlugin(e, entry2));
   return native || kept.includes(entry2) ? kept : [...kept, entry2];
 }
-function nativePluginsKey(doc, file) {
+function nativePluginsKey(doc, file, bareV1) {
   const native = (d) => isObj5(d) && [OPENCODE_PLUGINS_KEY, OPENCODE_PLUGIN_KEY].some((k) => {
     const v = d[k];
-    return Array.isArray(v) && v.some((e) => isNativeOpencodeEntry(e, k));
+    return Array.isArray(v) && v.some((e) => isNativeOpencodeEntry(e, k, bareV1));
   });
   if (native(doc)) return true;
   if (opencodeDirPlugin([path14.dirname(file)]) !== void 0) return true;
@@ -9947,7 +9963,7 @@ function pluginListIssue(h2) {
   const cur = isObj5(doc) ? doc[h2.key[0]] : void 0;
   const list2 = Array.isArray(cur) ? cur : [];
   const listed = list2.includes(h2.entry);
-  if (listed && nativePluginsKey(doc, h2.file)) return `${h2.file}: context-mode loads twice (native entry and ${h2.entry}), every hook fires twice; run: context-mode setup`;
+  if (listed && nativePluginsKey(doc, h2.file, opencodeBareLoadsV1(h2.cache))) return `${h2.file}: context-mode loads twice (native entry and ${h2.entry}), every hook fires twice; run: context-mode setup`;
   const proj = listed ? projectPluginFile(h2) : void 0;
   if (proj !== void 0) return `${proj}: context-mode loads twice in this project (this file and ${h2.entry} in ${h2.file}), every hook fires twice; remove ${proj}, the ${h2.file} entry loads the hooks in every project`;
   const stale = list2.find((e) => isStaleOwnPlugin(e, h2.entry));
@@ -9976,7 +9992,8 @@ function planHookInstall(row, edits, env) {
     planJsonKeys(row, edits, h2.file, fileFormat(row, h2.file), (doc) => {
       const cur = doc[h2.key[0]];
       const list2 = Array.isArray(cur) ? cur : [];
-      const want = wantedPluginList(list2, h2.entry, nativePluginsKey(doc, h2.file));
+      const bareV1 = opencodeBareLoadsV1(h2.cache);
+      const want = wantedPluginList(list2, h2.entry, nativePluginsKey(doc, h2.file, bareV1), bareV1);
       if (cur === void 0 && want.length === 0) return [];
       return [[h2.key, want.length === list2.length && want.every((e, i2) => e === list2[i2]) ? list2 : want]];
     });
@@ -11171,7 +11188,7 @@ async function setupRow(row, ctx, run, dryRun, list2 = () => listState(row, ctx)
     return { ...res, status: "FAIL", reason: e.message };
   }
   const configEdited = (file) => plan.edits.some((e) => e.file === file && e.changes.some((c3) => !isTrust(row, c3)));
-  res.v1 = detectV1(row.id, ctx.home, { claudeDir: claudeDirOf(ctx.env, ctx.home), codexDir: codexDirOf(ctx.env, ctx.home), geminiDir: geminiDirOf(ctx.env, ctx.home), copilotDir: copilotDirOf(ctx.env, ctx.home), kiroDir: kiroDirOf(ctx.env, ctx.home), opencodeDir: opencodeDirOf(ctx.env, ctx.home) }).filter((f2) => !(row.config && f2.file === row.config.file && !configEdited(f2.file)));
+  res.v1 = detectV1(row.id, ctx.home, { claudeDir: claudeDirOf(ctx.env, ctx.home), codexDir: codexDirOf(ctx.env, ctx.home), geminiDir: geminiDirOf(ctx.env, ctx.home), copilotDir: copilotDirOf(ctx.env, ctx.home), kiroDir: kiroDirOf(ctx.env, ctx.home), opencodeDir: opencodeDirOf(ctx.env, ctx.home), opencodeCacheDir: opencodeCacheDirOf(ctx.env, ctx.home) }).filter((f2) => !(row.config && f2.file === row.config.file && !configEdited(f2.file)));
   res.changes = [...plan.edits.flatMap((e) => e.changes), ...[...plan.cli, ...plan.refresh].map((args) => ({ command: [row.cli.bin, ...args] }))];
   if (dryRun) return res;
   try {
