@@ -5,7 +5,7 @@ import { describe, test, before, after } from "node:test";
 import { CONC } from "./_lib/concurrency.mjs";
 import assert from "node:assert/strict";
 import { spawnSync, execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, realpathSync, readdirSync, existsSync, chmodSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, realpathSync, readdirSync, existsSync, chmodSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeFileSync } from "node:fs";
@@ -634,6 +634,66 @@ describe("ADR-0007 call shape on every host", () => {
     writeFileSync(join(s.tmpRoot, "loose.md"), "# loose\n");
     const client = await ccClient(t, s.env);
     for (const p of [join(s.otherPad, "log.md"), join(s.tmpRoot, "loose.md")]) {
+      const { r } = await ccCall(client, "ctx_index", { path: p }, [repo]);
+      assert.equal(r.isError, true, p + ": " + r.content[0].text);
+      assert.ok(oneLine(r.content[0].text), r.content[0].text);
+    }
+    await client.close();
+  });
+
+  // #1491: Claude Code 2.1.337 and later (2.1.346 in the report) can put the scratchpad at
+  // <CLAUDE_CODE_TMPDIR or /tmp>/claude-<uid>/s/<12 digits>/scratchpad instead. The 12 digits come from the session id;
+  // Claude Code 2.1.337 cli: b8t(sid) = String(sha256(sid.toLowerCase()).readBigUInt64BE() % 10n**12n).padStart(12, "0").
+  // The ids below are that host function's output for these session ids (known-good literals, not recomputed here).
+  // As in the report, the session's <slug>/<sid>/ folder exists (started/, tasks/) with no scratchpad in it.
+  const SHORT_ID = { "sess-1491-a": "682865243779", "sess-1491-b": "818571057489", "sess-1491-c": "008529332270" };
+  const ccShortScratch = (t, sid, file, text) => {
+    const tmpRoot = realpathSync.native(mkdtempSync(join(tmpdir(), "cm-1491-")));
+    t.after(() => rmSync(tmpRoot, { recursive: true, force: true }));
+    const userDir = join(tmpRoot, `claude-${process.getuid()}`);
+    const slug = [...repo].map((c) => ("0" <= c && c <= "9") || ("A" <= c && c <= "Z") || ("a" <= c && c <= "z") ? c : "-").join("");
+    for (const d of ["started", "tasks"]) mkdirSync(join(userDir, slug, sid, d), { recursive: true, mode: 0o700 });
+    const pad = (id) => {
+      const d = join(userDir, "s", id, "scratchpad");
+      mkdirSync(d, { recursive: true, mode: 0o700 });
+      writeFileSync(join(d, file), text);
+      return d;
+    };
+    return { tmpRoot, userDir, pad: pad(SHORT_ID[sid]), env: { CLAUDE_CODE_TMPDIR: tmpRoot, CLAUDE_CODE_SESSION_ID: sid } };
+  };
+
+  test("#1491 claude-code: ctx_execute(file=) reads a file in the session scratchpad at s/<12 digits>/scratchpad in one round", posixOnly, async (t) => {
+    const s = ccShortScratch(t, "sess-1491-a", "agent_issue.md", Array.from({ length: 257 }, (_, i) => "line " + i).join("\n") + "\n");
+    const client = await ccClient(t, s.env);
+    const code = "console.log('r1491 lines ' + require('fs').readFileSync(process.env.CTX_FILE, 'utf8').split('\\n').length)";
+    const { r, round } = await ccCall(client, "ctx_execute", { language: "javascript", code, file: join(s.pad, "agent_issue.md") }, [repo]);
+    assert.notEqual(r.isError, true, r.content[0].text);
+    assert.ok(r.content[0].text.includes("r1491 lines 258"), r.content[0].text);
+    assert.equal(round, 1, "the session scratchpad must not need a roots round trip");
+    await client.close();
+  });
+
+  test("#1491 claude-code: ctx_index indexes a file in the s/<12 digits>/scratchpad of a session whose id starts with zeros", posixOnly, async (t) => {
+    const s = ccShortScratch(t, "sess-1491-c", "log.md", "# Log\n\nr1491 short scratchpad\n");
+    assert.ok(s.pad.includes(join("s", "008529332270", "scratchpad")), s.pad);
+    const client = await ccClient(t, s.env);
+    const { r, round } = await ccCall(client, "ctx_index", { path: join(s.pad, "log.md") }, [repo]);
+    assert.notEqual(r.isError, true, r.content[0].text);
+    assert.ok(r.content[0].text.startsWith("Indexed "), r.content[0].text);
+    assert.equal(round, 1, "the session scratchpad must not need a roots round trip");
+    await client.close();
+  });
+
+  test("#1491 claude-code: another session's s/<12 digits>/scratchpad and a linked one stay outside", posixOnly, async (t) => {
+    const s = ccShortScratch(t, "sess-1491-b", "log.md", "# Log\n");
+    const other = join(s.userDir, "s", SHORT_ID["sess-1491-a"], "scratchpad");
+    mkdirSync(other, { recursive: true, mode: 0o700 });
+    writeFileSync(join(other, "log.md"), "# other session\n");
+    const linked = outsideDir(t, "log.md", "# linked\n");
+    rmSync(s.pad, { recursive: true, force: true });
+    symlinkSync(linked, s.pad);
+    const client = await ccClient(t, s.env);
+    for (const p of [join(other, "log.md"), join(s.pad, "log.md")]) {
       const { r } = await ccCall(client, "ctx_index", { path: p }, [repo]);
       assert.equal(r.isError, true, p + ": " + r.content[0].text);
       assert.ok(oneLine(r.content[0].text), r.content[0].text);
