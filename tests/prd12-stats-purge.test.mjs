@@ -568,6 +568,37 @@ describe("PRD-v2 sections 8 and 12: stats and purge (concurrent)", { concurrency
       assert.notEqual(out.text, PURGE_SUMMARY(0, "source"), "the backslash form reached the row: " + out.text);
       assert.deepEqual((await ctxSearch.handler({ queries: ["purgezedtoken"] }, ctx)).text.includes("nested/notes.md"), false);
     }));
+    // #1493 (@y-chell, follow-up of #1489): ctx_index appends a new source when a label is indexed again (D-V1DIFF-REINDEX-1).
+    // A handle names that one source (D-LABEL-HANDLE-1), so ctx_purge by handle deletes that one source and keeps the rest.
+    async function snapshotPair(ctx) {
+      const a = await ctxIndex.handler({ source: "snapshot", content: "SNAPSHOT phase=OLD" }, ctx);
+      const b = await ctxIndex.handler({ source: "snapshot", content: "SNAPSHOT phase=NEW" }, ctx);
+      assert.ok(a.text.includes("from s1. Label: snapshot"), a.text);
+      assert.ok(b.text.includes("from s2. Label: snapshot"), b.text);
+    }
+
+    test("#1493 purge/source by handle deletes that one source and keeps the other source with the same label", () => withRoot(async (root) => {
+      const ctx = ctxFor(root);
+      await snapshotPair(ctx);
+      const out = await ctxPurge.handler({ source: "s1" }, ctx);
+      assert.deepEqual([out.isError, out.text], [false, PURGE_SUMMARY(2, "source")], "one source row and its one chunk");
+      const kept = await ctxSearch.handler({ queries: ["SNAPSHOT"], source: "snapshot" }, ctx);
+      assert.ok(kept.text.includes("SNAPSHOT phase=NEW"), "s2 is still stored: " + kept.text);
+      assert.equal(kept.text.includes("phase=OLD"), false, "s1 is gone: " + kept.text);
+      const s2 = await ctxSearch.handler({ queries: ["SNAPSHOT"], source: "s2" }, ctx);
+      assert.ok(s2.text.includes("SNAPSHOT phase=NEW"), "the handle s2 still names its source: " + s2.text);
+    }));
+
+    test("#1493 purge/source by label still deletes every source with that label", () => withRoot(async (root) => {
+      const ctx = ctxFor(root);
+      await snapshotPair(ctx);
+      await ctxIndex.handler({ content: "gamma delta", source: "kept" }, ctx);
+      const out = await ctxPurge.handler({ source: "snapshot" }, ctx);
+      assert.deepEqual([out.isError, out.text], [false, PURGE_SUMMARY(4, "source")], "two source rows and their two chunks");
+      const gone = await ctxSearch.handler({ queries: ["SNAPSHOT"] }, ctx);
+      assert.equal(gone.text.includes("phase="), false, gone.text);
+      assert.ok((await ctxSearch.handler({ queries: ["gamma"] }, ctx)).text.includes("gamma delta"));
+    }));
 
     test("[M4] purge/source-unknown: an unknown source deletes zero rows", () => withRoot(async (root) => {
       const ctx = ctxFor(root);

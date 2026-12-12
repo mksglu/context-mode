@@ -2481,6 +2481,77 @@ describe("PRD-v2 section 8: stage 1 (concurrent)", { concurrency: CONC }, () => 
         }
       });
 
+      // #1493 (@y-chell, follow-up of #1489): every ctx_search path takes a handle as that one source, as the ranked path does
+      // (D-HANDLE-SCOPE-1). Two sources share the label "rows": s1 holds 30 rows of v=oldval, s2 holds 30 rows of v=newval.
+      async function rowsPair(root) {
+        const c = ctxFor(root);
+        const rows = (v) => JSON.stringify(Array.from({ length: 30 }, (_, i) => ({ id: i, v })));
+        const a = await ctxIndex.handler({ source: "rows", content: rows("oldval") }, c);
+        const b = await ctxIndex.handler({ source: "rows", content: rows("newval") }, c);
+        assert.ok(a.text.includes("from s1. Label: rows"), a.text);
+        assert.ok(b.text.includes("from s2. Label: rows"), b.text);
+        return c;
+      }
+
+      test("#1493 a handle source gives the JSON rows of that one source", async () => {
+        const root = mkdtempSync(join(tmpdir(), "cm-1493a-"));
+        try {
+          const c = await rowsPair(root);
+          for (const [handle, own, other] of [["s1", "oldval", "newval"], ["s2", "newval", "oldval"]]) {
+            const out = await ctxSearch.handler({ queries: ["v"], source: handle }, c);
+            assert.equal(out.isError, false, out.text);
+            assert.ok(out.text.includes(own), handle + " gives its own rows: " + out.text);
+            assert.equal(out.text.includes(other), false, handle + " gives no row of the other source: " + out.text);
+          }
+        } finally {
+          rmSync(root, { recursive: true, force: true });
+        }
+      });
+
+      test("#1493 a handle source lists only that one source in a timeline", async () => {
+        const root = mkdtempSync(join(tmpdir(), "cm-1493b-"));
+        try {
+          const c = await snapshotPair(root);
+          for (const [handle, own, other] of [["s1", "phase=OLD", "phase=NEW"], ["s2", "phase=NEW", "phase=OLD"]]) {
+            const out = await ctxSearch.handler({ queries: [], source: handle, sort: "timeline" }, c);
+            assert.equal(out.isError, false, out.text);
+            assert.ok(out.text.includes(own), handle + " lists its own text: " + out.text);
+            assert.equal(out.text.includes(other), false, handle + " lists no text of the other source: " + out.text);
+          }
+        } finally {
+          rmSync(root, { recursive: true, force: true });
+        }
+      });
+
+      test("#1493 a handle source lists only that one source when one query has no hit", async () => {
+        const root = mkdtempSync(join(tmpdir(), "cm-1493c-"));
+        try {
+          const c = await snapshotPair(root);
+          for (const queries of [["SNAPSHOT", "zzzabsentword"], ["zzzabsentword"]]) {
+            const out = await ctxSearch.handler({ queries, source: "s1" }, c);
+            assert.equal(out.isError, false, out.text);
+            assert.equal(out.text.includes("phase=NEW"), false, JSON.stringify(queries) + ": s1 lists no text of s2: " + out.text);
+          }
+        } finally {
+          rmSync(root, { recursive: true, force: true });
+        }
+      });
+
+      test("#1493 a label source still gives every source with that label on the JSON rows and timeline paths", async () => {
+        const root = mkdtempSync(join(tmpdir(), "cm-1493d-"));
+        try {
+          const c = await rowsPair(root);
+          const json = await ctxSearch.handler({ queries: ["v"], source: "rows" }, c);
+          assert.equal(json.isError, false, json.text);
+          assert.ok(json.text.includes("newval"), "the label gives the rows of its newest source: " + json.text);
+          const snap = await snapshotPair(join(root, "snap"));
+          const tl = await ctxSearch.handler({ queries: [], source: "snapshot", sort: "timeline" }, snap);
+          assert.ok(tl.text.includes("phase=OLD") && tl.text.includes("phase=NEW"), "the label lists every source: " + tl.text);
+        } finally {
+          rmSync(root, { recursive: true, force: true });
+        }
+      });
+
 
       // D-M2-JSON-3: a source holding a JSON array of objects answers with whole rows ranked by BM25 over the row
       // text (keys and values), not with 48-byte line snippets.
