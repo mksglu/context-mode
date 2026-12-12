@@ -648,6 +648,9 @@ export const D5_CODEX_UNTRUSTED_DETAIL = "Codex hooks not trusted"; // DECISIONS
 export function D5_NO_FIXTURE_DETAIL(agent: string): string { return `no recorded fixture for ${agent}`; } // D-M5-arch-4
 export const D5B_DETAIL = "both Claude Code hooks and VS Code chat.useClaudeHooks are active for this repo";
 export const D5B_FIX = "disable chat.useClaudeHooks or the Claude Code hooks block";
+// D-1494-OC119-BARE-NATIVE-1: OpenCode loads every plugin list entry; the native entry and our package dir load the hooks twice.
+export function D5B_OPENCODE_DETAIL(file: string, entry: string): string { return `OpenCode loads context-mode twice: the native plugin entry and ${entry} in ${file}, so every hook fires twice`; }
+export const D5B_OPENCODE_FIX = "run: context-mode setup (it keeps the native entry and drops the package dir entry)";
 export const VSCODE_CLAUDE_HOOKS_SETTING = "chat.useClaudeHooks"; // D5b
 export const VSCODE_SETTINGS_FILE = "settings.json"; // <repo>/.vscode/settings.json (D5b)
 export const D6_UNKNOWN_DETAIL = "no clientInfo or protocolVersion on the request"; // UNKNOWN, never FAIL
@@ -976,6 +979,10 @@ export const REPLACE_TRIGGER_RETIRED_INFO = (where: string): string =>
   `${REPLACE_TRIGGER_ENV} in ${where} is no longer read: context-mode stores every tool output over ${REPLACE_TRIGGER_BYTES} B whole and ctx_search reads it back. You can remove that line from ${where}.`;
 export const PI_CURRENT_MAJOR = 2; // an installed context-mode at this major or later is the current Pi package
 export const V1_OPENCODE_PLUGIN_SPEC = "context-mode"; // bare npm spec in .plugin[]
+// D-1494-OC119-BARE-NATIVE-1: OpenCode 1.19 loads the bare entry as context-mode@latest from its package cache,
+// <cache>/packages/context-mode@latest/node_modules/context-mode, and keeps what that cache holds.
+export const OPENCODE_CACHE_PACKAGES_DIR = "packages";
+export const OPENCODE_CACHE_HOME_SEGS = Object.freeze([".cache"] as const); // xdg-basedir: $XDG_CACHE_HOME, else <home>/.cache
 export const V1_TMP_PREFIX = "context-mode-"; // <os tmp>/context-mode-*
 export const V1_TOML_SECTION_ROOT = "mcp_servers"; // codex config.toml: v1 wrote [mcp_servers.context-mode] and its .tools.* tables (D-DOC-RT-1)
 export const V1_HOOKS_DIR_NAME = "hooks";
@@ -993,6 +1000,7 @@ export const OPENCODE_CONFIG_DIR_ENV = "OPENCODE_CONFIG_DIR"; // D-WIN-OPENCODE-
 export const APPDATA_ENV = "APPDATA"; // D-WIN-VSCODE-MCP-1: Windows roaming app data; VS Code keeps its user dir under it
 export const VSCODE_USER_DIR_SEGMENTS = Object.freeze(["Code", "User"] as const); // D-WIN-VSCODE-MCP-1: <app data>/Code/User/{mcp.json,settings.json}
 export const XDG_CONFIG_HOME_ENV = "XDG_CONFIG_HOME"; // D-WIN-OPENCODE-DIR-1: OpenCode takes its global dir from xdg-basedir: $XDG_CONFIG_HOME/opencode, else ~/.config/opencode
+export const XDG_CACHE_HOME_ENV = "XDG_CACHE_HOME"; // D-1494-OC119-BARE-NATIVE-1: OpenCode keeps its package cache in $XDG_CACHE_HOME/opencode, else ~/.cache/opencode
 export const XDG_DATA_HOME_ENV = "XDG_DATA_HOME"; // #1415 D-OMP-STORE-PATH-1: OMP keeps its plugin store in $XDG_DATA_HOME/omp/plugins once $XDG_DATA_HOME/omp exists (linux, darwin)
 export const PI_CONFIG_DIR_ENV = "PI_CONFIG_DIR"; // #1415 D-OMP-STORE-PATH-1: OMP config root <home>/<it>, default <home>/.omp; a path only, never the agent id
 export const OMP_APP_DIR = "omp"; // #1415 D-OMP-STORE-PATH-1: OMP APP_NAME, the dir under $XDG_DATA_HOME

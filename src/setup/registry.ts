@@ -7,7 +7,7 @@ import path from "node:path";
 import { ADAPTERS, getAdapter } from "../adapters/table.ts";
 import { AGENT_HOME_DIR, PLUGIN_MARKETPLACE_NAME, HOST_NODE_COMMAND, HOST_PLUGINS_DIR_NAME, INSTALLED_PLUGINS_FILE, MCP_ENV_FIELD, OPENCODE_BASE_CONFIG_FILE, OWN_MCP_ENTRY, SERVER_KEY, SETUP_BACKUP_DIR_NAME, TOOL_ORDER } from "../core/contracts/constants.ts";
 import type { AgentId, AdapterRow, HostConfigFormat } from "../core/contracts/types.ts";
-import { claudeDirOf, claudeProfileEnv, copilotDirOf, geminiDirOf, kiroDirOf, opencodeDirOf, ownMcpFileOf } from "../core/project/config-dir.ts";
+import { claudeDirOf, claudeProfileEnv, copilotDirOf, geminiDirOf, kiroDirOf, opencodeCacheDirOf, opencodeDirOf, ownMcpFileOf } from "../core/project/config-dir.ts";
 import { ownMcpValue } from "../core/ops/host-config.ts";
 import { ompImportFiles } from "../core/ops/omp-import.ts";
 import { HOOK_SHAPES, type JsonObject } from "./hook-shapes.ts";
@@ -48,7 +48,7 @@ export interface HookFile { file: string; mode: "rewrite" | "drop"; }
  *  ships the hooks (claude-code, gemini, qwen, pi through its CLI install). */
 export type HookInstall =
   | { kind: "file"; file: string; shape: JsonObject; command: string; trust?: string }
-  | { kind: "plugin-list"; file: string; key: readonly string[]; entry: string; worktree: string }
+  | { kind: "plugin-list"; file: string; key: readonly string[]; entry: string; worktree: string; cache: string } // cache: OpenCode's cache dir (D-1494-OC119-BARE-NATIVE-1)
   | { kind: "package"; via: string };
 
 /** ADR-0020: the one skill channel. dir = setup writes <dir>/<name>/SKILL.md rendered with the agent's tool name
@@ -302,6 +302,7 @@ function hookInstallFor(ctx: SetupContext, row: AdapterRow, command: string): Ho
   if (row.id === "opencode") {
     return { kind: "plugin-list", file: path.join(opencodeDirOf(ctx.env, ctx.home), OPENCODE_BASE_CONFIG_FILE), key: ["plugin"],
       worktree: ctx.cwd ?? process.cwd(), // D-R54-OC-PLUGINS-DIR-1: <project>/.opencode/plugins
+      cache: opencodeCacheDirOf(ctx.env, ctx.home), // D-1494-OC119-BARE-NATIVE-1: what the bare 1.19 entry loads
       entry: ctx.pkgDir }; // D-OC2-ENTRY-1: the package dir loads on OpenCode 1.19.5 and 2.2.x (2.x rejects a file path: "configured plugin path must be a directory"); the host turns an absolute or drive-letter path into a file URL itself (D-WIN-OCENTRY-1)
   }
   return { kind: "package", via: ch.path };

@@ -9,10 +9,11 @@ import type { V1Finding } from "../contracts/types.ts";
 import { hostConfigValueAt, isNodeCommand, parseHostConfig, tomlTableSpans } from "./host-config.ts";
 import { hostText } from "./host-text.ts";
 import { reachedThroughLink } from "../project/contain.ts";
+import { opencodeCacheDirOf } from "../project/config-dir.ts";
 import {
   AGENT_HOME_DIR, CLAUDE_USER_CONFIG_FILE, CONFIG_JSON_FILE, CONFIG_TOML_FILE, DATA_ROOT, GITHUB_DIR_NAME,
   HOOKS_JSON_FILE, HOOKS_KEY, KIRO_AGENT_FILE, KIRO_AGENT_FILE_EXT, KIRO_AGENT_NAME_KEY, KIRO_AGENTS_DIR,
-  KIRO_STEERING_FILE, MCP_SERVERS_KEY, OPENCODE_CONFIG_FILES, OPENCODE_GIT_SPEC, OPENCODE_PLUGIN_KEY, PI_GIT_PACKAGE,
+  KIRO_STEERING_FILE, MCP_SERVERS_KEY, OPENCODE_CACHE_PACKAGES_DIR, OPENCODE_CONFIG_FILES, OPENCODE_GIT_SPEC, OPENCODE_NPM_LATEST, OPENCODE_PLUGIN_KEY, PI_GIT_PACKAGE,
   OWN_HOOK_FILE, PI_AGENT_DIR, PI_CURRENT_MAJOR, PI_NODE_MODULES_DIR, PI_NPM_DIR, PI_PACKAGE_JSON_FILE, PI_PACKAGE_SOURCE_KEY, PI_PACKAGES_KEY, SERVER_KEY, SETTINGS_FILE, STATUS_LINE_KEY,
   V1_BIN_COMMAND, V1_CACHE_HEAL_EXTS, V1_CACHE_HEAL_NAME, V1_CODEX_HOOK_COMMAND, V1_CODEX_HOOKS_DIR,
   V1_DATA_DIR_NAME, V1_DATA_ROOT_ENTRIES, V1_HOOK_COMMAND, V1_HOOKS_DIR_NAME, V1_OPENCODE_PLUGIN_SPEC,
@@ -289,13 +290,23 @@ function scanPi(piAgentDir: string, agentHome: string, out: V1Finding[]): void {
   dataDir(join(agentHome, V1_DATA_DIR_NAME), V1_REASON.dataDir, out);
 }
 
-function scanOpencode(agentHome: string, out: V1Finding[]): void {
+/** D-1494-OC119-BARE-NATIVE-1 (#1494): OpenCode 1.19 loads the bare "context-mode" entry as context-mode@latest from
+ *  <cache>/packages/context-mode@latest and keeps that cached package (live run: 1.0.169 there stayed 1.0.169). The bare
+ *  entry loads v1 only while that cache holds context-mode 1.x; with no cache OpenCode fetches the current release. */
+export function opencodeBareLoadsV1(cacheDir: string): boolean {
+  const doc = readJson(join(cacheDir, OPENCODE_CACHE_PACKAGES_DIR, OPENCODE_NPM_LATEST, PI_NODE_MODULES_DIR, SERVER_KEY, PI_PACKAGE_JSON_FILE));
+  const major = Number.parseInt(isObj(doc) && typeof doc.version === "string" ? doc.version : "", 10);
+  return major < PI_CURRENT_MAJOR;
+}
+
+function scanOpencode(agentHome: string, cacheDir: string, out: V1Finding[]): void {
   for (const name of OPENCODE_CONFIG_FILES) {
     const file = join(agentHome, name);
     const doc = readJson(file);
     if (!isObj(doc) || !Array.isArray(doc[OPENCODE_PLUGIN_KEY])) continue;
+    let bareV1: boolean | undefined; // read the cache once, and only when the list holds the bare entry
     (doc[OPENCODE_PLUGIN_KEY] as unknown[]).forEach((spec, i) => {
-      if (spec === V1_OPENCODE_PLUGIN_SPEC) out.push(finding(file, keyPath(OPENCODE_PLUGIN_KEY, i), V1_REASON.opencodePlugin));
+      if (spec === V1_OPENCODE_PLUGIN_SPEC && (bareV1 ??= opencodeBareLoadsV1(cacheDir))) out.push(finding(file, keyPath(OPENCODE_PLUGIN_KEY, i), V1_REASON.opencodePlugin));
       if (spec === OPENCODE_GIT_SPEC) out.push(finding(file, keyPath(OPENCODE_PLUGIN_KEY, i), V1_REASON.opencodeGit)); // #1309
     });
     return; // ADR-0011: the first config found with .plugin[]
@@ -352,6 +363,7 @@ export interface V1Scope {
   codexDir?: string; // env CODEX_HOME (D-N6-CODEX-HOME-2); none → <home>/.codex
   geminiDir?: string; // env GEMINI_CLI_HOME + /.gemini (D-R38-GEMINI-HOME-1); none → <home>/.gemini
   opencodeDir?: string; // env OPENCODE_CONFIG_DIR / XDG_CONFIG_HOME (D-WIN-OPENCODE-DIR-1); none → <home>/.config/opencode
+  opencodeCacheDir?: string; // env XDG_CACHE_HOME (D-1494-OC119-BARE-NATIVE-1); none → <home>/.cache/opencode
   tmp?: string; // none → os.tmpdir()
 }
 
@@ -380,7 +392,7 @@ export function detectV1(agent: AgentId, home: string, scope: V1Scope = {}): V1F
     case "vscode": scanVscode(agentHome, project, out); break;
     case "kiro": scanKiro(agentHome, project, out); break;
     case "pi": scanPi(scope.piAgentDir !== undefined && scope.piAgentDir !== "" ? scope.piAgentDir : join(agentHome, PI_AGENT_DIR), agentHome, out); break; // D-WIN-PIDIR-1: empty is unset
-    case "opencode": scanOpencode(agentHome, out); break;
+    case "opencode": scanOpencode(agentHome, scope.opencodeCacheDir ?? opencodeCacheDirOf({}, home), out); break;
     case "zcode": scanZcode(agentHome, out); break;
   }
   scanAll(home, scope.tmp ?? tmpdir(), out);

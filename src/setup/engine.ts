@@ -15,13 +15,13 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, 
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { claudeDirOf, codexDirOf, codexPluginHomeOf, copilotDirOf, dataRootOf, geminiDirOf, kiroDirOf, opencodeDirOf } from "../core/project/config-dir.ts";
+import { claudeDirOf, codexDirOf, codexPluginHomeOf, copilotDirOf, dataRootOf, geminiDirOf, kiroDirOf, opencodeCacheDirOf, opencodeDirOf } from "../core/project/config-dir.ts";
 import { AGENT_HOME_DIR, D2_NODE_DETAIL, D2_NODE_FIX, D2_SQLITE_DETAIL, D2_SQLITE_FIX, DB_FILE_NAME, MCP_ENV_FIELD, MCP_ENV_VARS_FIELD, MCP_TOOLS_FIELD, SETUP_MANIFEST_FILE, NATIVE_INSTALL, OPENCODE_CONFIG_FILES, OPENCODE_PLUGIN_KEY, OPENCODE_PLUGINS_KEY, OPENCODE_PLUGIN_PATH, PROJECTS_DIR_NAME, SERVER_KEY, HOST_SEP_TOKEN, TOOL_ORDER, UPGRADE_KEEP_ASIDE_REASONS, UPGRADE_REPORT_ONLY_REASONS } from "../core/contracts/constants.ts";
 import { CtxError, formatError } from "../core/contracts/errors.ts";
 import { nodeTooOld } from "../core/hooks/fallback.ts";
 import { ADAPTERS, getAdapter } from "../adapters/table.ts";
 import type { AgentId, HostConfigFormat, V1Finding } from "../core/contracts/types.ts";
-import { detectV1 } from "../core/ops/detect-v1.ts";
+import { detectV1, opencodeBareLoadsV1 } from "../core/ops/detect-v1.ts";
 import { channelOf, compareVersions } from "../core/ops/doctor-env.ts";
 import { isNativeOpencodeEntry, OPENCODE_PACKAGE_DIR_HINT, opencodeDirPlugin, opencodeDirPlugins, opencodePluginDirs, opencodeProjectDir } from "../core/ops/doctor-config.ts";
 import { atomicWriteFile, renameWithRetry, unlinkWithRetry } from "../core/ops/atomic-file.ts";
@@ -289,10 +289,11 @@ function planCodexTrust(row: CheckRow, edits: FileEdit[], hooksFile: string, fil
 }
 
 /** D-HF-OPENCODE-GATE-1: OpenCode 1.19.5 loads every entry of the plugin list and skips a missing file without an
- *  error. The native install writes "context-mode@<tag>" (opencode plugin ...): with it our path entry would load the
- *  plugin twice (every hook fires twice), so the path entry is dropped; a stale path entry of ours (the file is gone,
- *  .../context-mode/opencode/plugin.js) never loads, so it is dropped too. Entries of the user are kept. */
-function isNativeSpec(e: unknown): boolean { return isNativeOpencodeEntry(e, OPENCODE_PLUGIN_KEY); }
+ *  error. The native install writes "context-mode@<tag>" or, on 1.19.6, the bare name (D-1494-OC119-BARE-NATIVE-1):
+ *  with it our path entry would load the plugin twice (every hook fires twice), so the path entry is dropped; a stale
+ *  path entry of ours (the file is gone, .../context-mode/opencode/plugin.js) never loads, so it is dropped too.
+ *  Entries of the user are kept. */
+function isNativeSpec(e: unknown, bareV1: boolean): boolean { return isNativeOpencodeEntry(e, OPENCODE_PLUGIN_KEY, bareV1); }
 function isStaleOwnPlugin(e: unknown, entry: string): boolean {
   if (typeof e !== "string" || e === entry || !path.isAbsolute(e)) return false;
   // D-OC2-ENTRY-1: the file form <pkg>/opencode/plugin.js of an earlier setup loads twice next to the dir entry and
@@ -304,18 +305,18 @@ function isStaleOwnPlugin(e: unknown, entry: string): boolean {
   if (n >= 3 && seg[n - 1] === "plugin.js" && seg[n - 2] === "opencode" && seg[n - 3] === "context-mode") return true;
   return n >= 2 && seg[n - 1] === "context-mode" && seg[n - 2] === "node_modules"; // a package dir entry of ours that is gone
 }
-function wantedPluginList(list: unknown[], entry: string, nativeElsewhere = false): unknown[] {
-  const native = nativeElsewhere || list.some(isNativeSpec);
+function wantedPluginList(list: unknown[], entry: string, nativeElsewhere: boolean, bareV1: boolean): unknown[] {
+  const native = nativeElsewhere || list.some((e) => isNativeSpec(e, bareV1));
   const kept = list.filter((e) => !(native && e === entry) && !isStaleOwnPlugin(e, entry));
   return native || kept.includes(entry) ? kept : [...kept, entry];
 }
 /** D-OC2-NATIVE-CMD-1: `opencode plugin add context-mode` on OpenCode 2 writes the spec to a "plugins" key (1.19 writes "plugin").
  *  D-R54-OC2-BARE-NATIVE-1 (#1344): 2.2.6 writes the bare name there, and OpenCode merges every config file of its
  *  config dir (D-R49-DOCTOR-1339-2), so a native entry in opencode.jsonc counts for the opencode.json list too. */
-function nativePluginsKey(doc: unknown, file: string): boolean {
+function nativePluginsKey(doc: unknown, file: string, bareV1: boolean): boolean {
   const native = (d: unknown) => isObj(d) && [OPENCODE_PLUGINS_KEY, OPENCODE_PLUGIN_KEY].some((k) => {
     const v = d[k];
-    return Array.isArray(v) && v.some((e) => isNativeOpencodeEntry(e, k));
+    return Array.isArray(v) && v.some((e) => isNativeOpencodeEntry(e, k, bareV1));
   });
   if (native(doc)) return true;
   // D-R54-OC-PLUGINS-DIR-1 (#1349): a plugin file of ours in <config dir>/plugins loads the hooks with no list entry.
@@ -351,7 +352,7 @@ function pluginListIssue(h: Extract<HookInstall, { kind: "plugin-list" }>): stri
   const cur = isObj(doc) ? doc[h.key[0]] : undefined;
   const list = Array.isArray(cur) ? cur : [];
   const listed = list.includes(h.entry);
-  if (listed && nativePluginsKey(doc, h.file)) return `${h.file}: context-mode loads twice (native entry and ${h.entry}), every hook fires twice; run: context-mode setup`;
+  if (listed && nativePluginsKey(doc, h.file, opencodeBareLoadsV1(h.cache))) return `${h.file}: context-mode loads twice (native entry and ${h.entry}), every hook fires twice; run: context-mode setup`;
   // D-R54-OC-PLUGINS-DIR-1 (review round 2): the global entry loads the hooks in every project, a project plugins file
   // only in its own project, so the fix is to remove the project file (setup never edits a project file).
   const proj = listed ? projectPluginFile(h) : undefined;
@@ -382,7 +383,8 @@ function planHookInstall(row: CheckRow, edits: FileEdit[], env: SetupContext["en
     planJsonKeys(row, edits, h.file, fileFormat(row, h.file), (doc) => {
       const cur = doc[h.key[0]];
       const list = Array.isArray(cur) ? cur : [];
-      const want = wantedPluginList(list, h.entry, nativePluginsKey(doc, h.file));
+      const bareV1 = opencodeBareLoadsV1(h.cache);
+      const want = wantedPluginList(list, h.entry, nativePluginsKey(doc, h.file, bareV1), bareV1);
       if (cur === undefined && want.length === 0) return [];
       return [[h.key, want.length === list.length && want.every((e, i) => e === list[i]) ? list : want]];
     });
@@ -1636,7 +1638,7 @@ async function setupRow(row: CheckRow, ctx: SetupContext, run: Run, dryRun: bool
   } catch (e) { return { ...res, status: "FAIL", reason: (e as Error).message }; }
   // The config entry is current when the plan changes nothing in that file but codex trust entries.
   const configEdited = (file: string): boolean => plan.edits.some((e) => e.file === file && e.changes.some((c) => !isTrust(row, c)));
-  res.v1 = detectV1(row.id, ctx.home, { claudeDir: claudeDirOf(ctx.env, ctx.home), codexDir: codexDirOf(ctx.env, ctx.home), geminiDir: geminiDirOf(ctx.env, ctx.home), copilotDir: copilotDirOf(ctx.env, ctx.home), kiroDir: kiroDirOf(ctx.env, ctx.home), opencodeDir: opencodeDirOf(ctx.env, ctx.home) }).filter((f) => !(row.config && f.file === row.config.file && !configEdited(f.file)));
+  res.v1 = detectV1(row.id, ctx.home, { claudeDir: claudeDirOf(ctx.env, ctx.home), codexDir: codexDirOf(ctx.env, ctx.home), geminiDir: geminiDirOf(ctx.env, ctx.home), copilotDir: copilotDirOf(ctx.env, ctx.home), kiroDir: kiroDirOf(ctx.env, ctx.home), opencodeDir: opencodeDirOf(ctx.env, ctx.home), opencodeCacheDir: opencodeCacheDirOf(ctx.env, ctx.home) }).filter((f) => !(row.config && f.file === row.config.file && !configEdited(f.file)));
   res.changes = [...plan.edits.flatMap((e) => e.changes), ...[...plan.cli, ...plan.refresh].map((args) => ({ command: [row.cli!.bin, ...args] }))];
   if (dryRun) return res;
   try {

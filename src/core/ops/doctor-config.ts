@@ -7,7 +7,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import {
   AGENT_ARG, D3_NO_SETUP_FIX, NATIVE_INSTALL, V1_REASON, D3_ROOT_DETAIL, D3_ROOT_FIX, MCP_ARGS_FIELD, MCP_COMMAND_FIELD, PLUGIN_CACHE_DIR_NAME, SERVER_ENTRY_FILE, SERVER_KEY, CODEX_FEATURES_HOOKS_KEY, CONFIG_TOML_FILE, D3_DETAIL, D3_PARTS, D4_REASON_JOIN,
-  D5B_DETAIL, D5B_FIX, DOCTOR_FIX_UPGRADE, DOCTOR_LABEL, DOCTOR_PASS_DETAIL, HOOK_COMMAND_FIELD, HOOK_COMMAND_SEP,
+  D5B_DETAIL, D5B_FIX, D5B_OPENCODE_DETAIL, D5B_OPENCODE_FIX, DOCTOR_FIX_UPGRADE, DOCTOR_LABEL, DOCTOR_PASS_DETAIL, HOOK_COMMAND_FIELD, HOOK_COMMAND_SEP,
   HOOK_ENTRY_FILE, HOOK_SCRIPT_SEPS, HOOK_GROUP_HOOKS_FIELD, HOOKS_JSON_FILE, HOOK_HOST_FILE, HOOK_MATCHER_FIELD, HOST_CONFIG_DIR_NAME, HOST_NODE_COMMAND, EXE_SUFFIX,
   HOOKS_KEY, MCP_ANY_MATCH, POST_TOOL_USE, KIRO_ACTION_FIELD, KIRO_TOOL_MATCHERS, KIRO_TRIGGER_FIELD, MATCHER_ALT, MATCHER_ANY, MATCHER_CLOSE, MATCHER_OPEN,
   OPENCODE_BASE_CONFIG_FILE, OPENCODE_CONFIG_FILES, OPENCODE_GIT_SPEC, OPENCODE_NPM_SPEC_PREFIX, OPENCODE_MCP_COMMAND_FIELD, OPENCODE_PACKAGE_FIELD, OPENCODE_PLUGIN_KEY, OPENCODE_PLUGIN_PATH, OPENCODE_PLUGINS_KEY, OWN_MCP_ENTRY, OWN_TOOL_PREFIX, REGEX_ESCAPE,
@@ -17,9 +17,9 @@ import {
 } from "../contracts/constants.ts";
 import type { AdapterRow, AgentId, DoctorRow } from "../contracts/types.ts";
 import { hasReplace } from "../../adapters/table.ts";
-import { claudeDirOf, codexDirOf, copilotDirOf, homeDirOf, kiroDirOf, ompPluginsDirOf, opencodeDirOf, ownMcpFileOf, piAgentDirOf } from "../project/config-dir.ts";
+import { claudeDirOf, codexDirOf, copilotDirOf, homeDirOf, kiroDirOf, ompPluginsDirOf, opencodeCacheDirOf, opencodeDirOf, ownMcpFileOf, piAgentDirOf } from "../project/config-dir.ts";
 import { hostText } from "./host-text.ts";
-import { detectV1, type V1Scope } from "./detect-v1.ts";
+import { detectV1, opencodeBareLoadsV1, type V1Scope } from "./detect-v1.ts";
 import { hostConfigValueAt, isNodeCommand, mergeOwnEntries, opencodePluginFile, parseHostConfig, readHostConfig } from "./host-config.ts";
 import { marketplaceChoice, resolvePluginRoot } from "./plugin-root.ts";
 import { ownBundleDir } from "./bundle-dir.ts";
@@ -183,24 +183,26 @@ function nativeMcpWrong(dir: string, row: AdapterRow): boolean {
 
 // D-OC2-D3-PLUGINS-1 (#1307): OpenCode loads context-mode from a list entry: "plugin" (1.x) or "plugins" (2.x), as the
 // npm spec ("context-mode@2.0.1", "context-mode@latest"), the release git spec, the package dir setup writes, or an
-// object with "package", or a tuple [spec, options]. On 2.x `opencode plugin add context-mode` writes the bare name; under 1.x "plugin" the bare
-// name is the v1 entry that D4 reports.
+// object with "package", or a tuple [spec, options]. `opencode plugin add context-mode` (2.x, "plugins") and
+// `opencode plugin context-mode --global` (1.19, "plugin") write the bare name; under 1.x "plugin" it is the v1 entry
+// that D4 reports only while OpenCode's cache holds context-mode 1.x (D-1494-OC119-BARE-NATIVE-1).
 function opencodeEntrySpec(entry: unknown): unknown {
   // D-R49-DOCTOR-1339-2: the tuple form [spec, options] (the 1.x "plugin" schema; 2.x still reads it) names the spec first.
   return isObject(entry) ? entry[OPENCODE_PACKAGE_FIELD] : Array.isArray(entry) ? entry[0] : entry;
 }
-/** D-R54-OC2-BARE-NATIVE-1 (#1344): the entry the host's own install writes, which OpenCode loads from npm: the npm spec
- *  "context-mode@<tag>" under either key, or the bare name under the 2.x "plugins" key (`opencode plugin add context-mode`).
- *  Setup and doctor share this one rule. */
-export function isNativeOpencodeEntry(entry: unknown, key: string): boolean {
+/** D-R54-OC2-BARE-NATIVE-1 (#1344), D-1494-OC119-BARE-NATIVE-1 (#1494): the entry the host's own install writes, which
+ *  OpenCode loads from npm: the npm spec "context-mode@<tag>" under either key, or the bare name (2.x "plugins",
+ *  1.19 "plugin"). `bareV1` (opencodeBareLoadsV1): OpenCode's cache holds context-mode 1.x, so the bare name under
+ *  "plugin" loads v1 and stays the entry D4 reports. Setup and doctor share this one rule. */
+export function isNativeOpencodeEntry(entry: unknown, key: string, bareV1: boolean): boolean {
   const spec = opencodeEntrySpec(entry);
   if (typeof spec !== "string") return false;
-  return spec.startsWith(OPENCODE_NPM_SPEC_PREFIX) || (key === OPENCODE_PLUGINS_KEY && spec === SERVER_KEY);
+  return spec.startsWith(OPENCODE_NPM_SPEC_PREFIX) || (spec === SERVER_KEY && (key === OPENCODE_PLUGINS_KEY || !bareV1));
 }
-function isOwnOpencodeEntry(entry: unknown, key: string, own: readonly string[]): boolean {
+function isOwnOpencodeEntry(entry: unknown, key: string, own: readonly string[], bareV1: boolean): boolean {
   const spec = opencodeEntrySpec(entry);
   if (typeof spec !== "string") return false;
-  return spec === OPENCODE_GIT_SPEC || own.includes(spec) || isNativeOpencodeEntry(entry, key);
+  return spec === OPENCODE_GIT_SPEC || own.includes(spec) || isNativeOpencodeEntry(entry, key, bareV1);
 }
 
 /** D-R54-OC-PLUGINS-DIR-1 (#1349): the string literals of a JS/TS source, read with a quote-aware scan (comments are
@@ -317,18 +319,18 @@ function opencodeFileValue(file: string): unknown {
   return parseHostConfig("opencode", file, hostText(readFileSync(file, "utf8")), "jsonc");
 }
 
-function opencodeValueListed(value: unknown): boolean {
+function opencodeValueListed(value: unknown, bareV1: boolean): boolean {
   const bundle = opencodePluginFile();
   const own = [bundle, join(bundle, ...OPENCODE_PLUGIN_PATH)]; // D-R44-OC-D3-1: the package dir, or the plugin file inside it
-  if ([OPENCODE_PLUGIN_KEY, OPENCODE_PLUGINS_KEY].some((key) => list(isObject(value) ? value[key] : undefined).some((e) => isOwnOpencodeEntry(e, key, own)))) return true;
+  if ([OPENCODE_PLUGIN_KEY, OPENCODE_PLUGINS_KEY].some((key) => list(isObject(value) ? value[key] : undefined).some((e) => isOwnOpencodeEntry(e, key, own, bareV1)))) return true;
   const mcp = isObject(value) && isObject(value.mcp) ? value.mcp : {};
   return opencodeMcpOwn(mcp[SERVER_KEY]) || (isObject(mcp.servers) && opencodeMcpOwn(mcp.servers[SERVER_KEY]));
 }
 
 /** True when any OpenCode config file (config dir, then project) lists context-mode under "plugin" or "plugins", or runs its server as a local MCP entry. */
-function opencodeListed(file: string, worktree: string): boolean {
+function opencodeListed(file: string, worktree: string, bareV1: boolean): boolean {
   const dirs = [dirname(file), worktree];
-  if (dirs.some((dir) => OPENCODE_CONFIG_FILES.some((name) => opencodeValueListed(opencodeFileValue(join(dir, name)))))) return true;
+  if (dirs.some((dir) => OPENCODE_CONFIG_FILES.some((name) => opencodeValueListed(opencodeFileValue(join(dir, name)), bareV1)))) return true;
   // D-R54-OC-PLUGINS-DIR-1 (#1349): OpenCode also loads a plugin file from the plugins dir, no config entry needed.
   return opencodeDirPlugin(opencodePluginDirs(dirname(file), worktree)) !== undefined;
 }
@@ -342,7 +344,7 @@ function mcpWrong(row: AdapterRow, home: string, env: NodeJS.ProcessEnv, worktre
       resolvePluginRoot(row, env, worktree);
       return false;
     }
-    if (row.id === "opencode") return !opencodeListed(file, worktree);
+    if (row.id === "opencode") return !opencodeListed(file, worktree, opencodeBareLoadsV1(opencodeCacheDirOf(env, home)));
     const cur = readHostConfig(row.id, file);
     // D-DOC-RT-1: accept the entry setup writes (absolute node, OpenCode plugin file), not only the ctx_upgrade form.
     return mergeOwnEntries(row.id, cur.text, cur.format, row, { nodePath: true, listEntries: [opencodePluginFile()] }).edits.length > 0;
@@ -505,8 +507,10 @@ function parsedOrNull(agent: AgentId, file: string, jsonc: boolean): unknown {
   }
 }
 
-/** D5b — double-fire: repo .claude/settings.json hooks block and .vscode/settings.json chat.useClaudeHooks both on. */
-export function checkDoubleFire(agent: AgentId, worktree: string): DoctorRow {
+/** D5b — double-fire: repo .claude/settings.json hooks block and .vscode/settings.json chat.useClaudeHooks both on;
+ *  for OpenCode, a native plugin entry and our package dir in the lists OpenCode merges (D-1494-OC119-BARE-NATIVE-1). */
+export function checkDoubleFire(agent: AgentId, worktree: string, host?: { env: NodeJS.ProcessEnv; bundleDir: string }): DoctorRow {
+  if (agent === "opencode") return host === undefined ? pass("D5b") : opencodeDoubleFire(worktree, host.env, host.bundleDir);
   if (agent !== "claude-code" && agent !== "vscode") return pass("D5b");
   const claude = parsedOrNull(agent, join(worktree, HOST_CONFIG_DIR_NAME, SETTINGS_FILE), false);
   const hooks = isObject(claude) ? claude[HOOKS_KEY] : undefined;
@@ -514,6 +518,36 @@ export function checkDoubleFire(agent: AgentId, worktree: string): DoctorRow {
   const vscode = parsedOrNull(agent, join(worktree, VSCODE_DIR_NAME, VSCODE_SETTINGS_FILE), true);
   const useClaudeHooks = isObject(vscode) && vscode[VSCODE_CLAUDE_HOOKS_SETTING] === true;
   return hooksOn && useClaudeHooks ? fail("D5b", D5B_DETAIL, D5B_FIX) : pass("D5b");
+}
+
+/** D-1494-OC119-BARE-NATIVE-1 (#1494, real opencode-ai 1.19.6): OpenCode loads every entry of the plugin lists it merges
+ *  (config dir and project files, D-R49-DOCTOR-1339-2). A native entry plus our package dir loaded the plugin twice:
+ *  2 prompt rows and 2 cmd rows per tool call. One of the two alone loads it once. */
+function opencodeDoubleFire(worktree: string, env: NodeJS.ProcessEnv, bundleDir: string): DoctorRow {
+  const home = homeDirOf(env);
+  if (home === null) return pass("D5b");
+  const own = [bundleDir, opencodePluginFile()].flatMap((d) => [d, join(d, ...OPENCODE_PLUGIN_PATH)]);
+  let cached: boolean | undefined;
+  const bareV1 = (spec: string, key: string): boolean => spec === SERVER_KEY && key === OPENCODE_PLUGIN_KEY
+    && (cached ??= opencodeBareLoadsV1(opencodeCacheDirOf(env, home))); // read OpenCode's cache once, and only for a bare entry
+  let native = false;
+  let ownAt: { file: string; entry: string } | undefined;
+  for (const dir of [opencodeDirOf(env, home), worktree]) {
+    for (const name of OPENCODE_CONFIG_FILES) {
+      const file = join(dir, name);
+      let value: unknown;
+      try { value = opencodeFileValue(file); } catch { continue; } // a file we cannot parse turns nothing on (D-M5-O2-5)
+      for (const key of [OPENCODE_PLUGIN_KEY, OPENCODE_PLUGINS_KEY]) {
+        for (const e of list(isObject(value) ? value[key] : undefined)) {
+          const spec = opencodeEntrySpec(e);
+          if (typeof spec !== "string") continue;
+          if (own.includes(spec)) ownAt ??= { file, entry: spec };
+          else if (isNativeOpencodeEntry(e, key, bareV1(spec, key))) native = true;
+        }
+      }
+    }
+  }
+  return native && ownAt !== undefined ? fail("D5b", D5B_OPENCODE_DETAIL(ownAt.file, ownAt.entry), D5B_OPENCODE_FIX) : pass("D5b");
 }
 
 /** D-DOCTOR-ISSUE-1: the host files that hold this agent's context-mode entries, for the issue report file. */

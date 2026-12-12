@@ -3,7 +3,7 @@
 // D-CI-PERF-3: node:fs through getBuiltinModule; a static ESM import of node:fs also loads fs/promises, readline and streams.
 const { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync } = process.getBuiltinModule("node:fs") as typeof import("node:fs");
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
-import { AGENT_HOME_DIR, UPGRADE_HOST_COMMAND, OPENCODE1_UPDATE_COMMAND, APPDATA_ENV, CONFIG_TOML_FILE, SETUP_BACKUP_DIR_NAME, SETUP_MANIFEST_FILE, CLAUDE_CONFIG_DIR_ENV, CODEX_HOME_ENV, COPILOT_HOME_ENV, GEMINI_CLI_HOME_ENV, DATA_DIR_ENV, DATA_ROOT, HOST_PLUGINS_DIR_NAME, PLUGIN_CACHE_DIR_NAME, KIRO_HOME_ENV, OMP_APP_DIR, OMP_PLUGINS_DIR, OPENCODE_CONFIG_DIR_ENV, PI_AGENT_DIR, PI_AGENT_DIR_ENV, PI_CONFIG_DIR_ENV, VSCODE_USER_DIR_SEGMENTS, XDG_CONFIG_HOME_ENV, XDG_DATA_HOME_ENV } from "../contracts/constants.ts";
+import { AGENT_HOME_DIR, UPGRADE_HOST_COMMAND, OPENCODE1_UPDATE_COMMAND, APPDATA_ENV, CONFIG_TOML_FILE, SETUP_BACKUP_DIR_NAME, SETUP_MANIFEST_FILE, CLAUDE_CONFIG_DIR_ENV, CODEX_HOME_ENV, COPILOT_HOME_ENV, GEMINI_CLI_HOME_ENV, DATA_DIR_ENV, DATA_ROOT, HOST_PLUGINS_DIR_NAME, PLUGIN_CACHE_DIR_NAME, KIRO_HOME_ENV, OMP_APP_DIR, OMP_PLUGINS_DIR, OPENCODE_CONFIG_DIR_ENV, PI_AGENT_DIR, PI_AGENT_DIR_ENV, PI_CONFIG_DIR_ENV, VSCODE_USER_DIR_SEGMENTS, XDG_CACHE_HOME_ENV, XDG_CONFIG_HOME_ENV, XDG_DATA_HOME_ENV, OPENCODE_CACHE_HOME_SEGS } from "../contracts/constants.ts";
 import { CtxError } from "../contracts/errors.ts";
 
 /** The one home rule. An empty value counts as unset; null when nothing is set (D-M3-F-8).
@@ -161,6 +161,14 @@ export function opencodeDirOf(env: NodeJS.ProcessEnv, home: string): string {
   const xdg = env[XDG_CONFIG_HOME_ENV];
   if (xdg !== undefined && xdg !== "") return join(xdg, AGENT_HOME_DIR.opencode[AGENT_HOME_DIR.opencode.length - 1]);
   return join(home, ...AGENT_HOME_DIR.opencode);
+}
+
+/** D-1494-OC119-BARE-NATIVE-1: OpenCode's cache dir (xdg-basedir, as for opencodeDirOf): $XDG_CACHE_HOME/opencode when set
+ *  and not empty, else <home>/.cache/opencode. OpenCode 1.19 installs a bare npm plugin entry into <it>/packages. */
+export function opencodeCacheDirOf(env: NodeJS.ProcessEnv, home: string): string {
+  const name = AGENT_HOME_DIR.opencode[AGENT_HOME_DIR.opencode.length - 1];
+  const xdg = env[XDG_CACHE_HOME_ENV];
+  return xdg !== undefined && xdg !== "" ? join(xdg, name) : join(home, ...OPENCODE_CACHE_HOME_SEGS, name);
 }
 
 /** D-WIN-PIDIR-1: the dir Pi reads settings.json from: $PI_CODING_AGENT_DIR when set and not empty (#1035), else
