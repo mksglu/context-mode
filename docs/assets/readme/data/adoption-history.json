@@ -1,5 +1,5 @@
 {
-  "read_at": "2026-12-11",
+  "read_at": "2026-12-12",
   "series": {
     "github_clones": "[day, clones, unique cloners] per UTC day. GitHub REST /repos/mksglu/context-mode/traffic/clones (keeps 14 days). Counts git clones and fetches of the repo: Claude Code, Codex, Gemini CLI and Qwen Code plugin installs and updates, CI machines and people.",
     "github_views": "[day, views, unique visitors] per UTC day. GitHub REST /repos/mksglu/context-mode/traffic/views (keeps 14 days).",
@@ -61,7 +61,8 @@
     ["2026-12-05",20657,4244],
     ["2026-12-06",17211,4034],
     ["2026-12-07",33959,6785],
-    ["2026-12-08",39666,7574]
+    ["2026-12-08",39666,7574],
+    ["2026-12-09",32880,7051]
   ],
   "github_views": [
     ["2026-10-20",1608,1086],
@@ -113,7 +114,8 @@
     ["2026-12-05",2021,1249],
     ["2026-12-06",1550,996],
     ["2026-12-07",2402,1661],
-    ["2026-12-08",2613,1728]
+    ["2026-12-08",2613,1728],
+    ["2026-12-09",3678,2602]
   ],
   "github_clones_14d": [
     ["2026-11-03",646294,63364],
@@ -154,7 +156,8 @@
     ["2026-12-08",373107,40578],
     ["2026-12-09",383911,40988],
     ["2026-12-10",383231,40891],
-    ["2026-12-11",383231,40891]
+    ["2026-12-11",383231,40891],
+    ["2026-12-12",377760,41400]
   ],
   "github_views_14d": [
     ["2026-11-03",34391,17382],
@@ -195,7 +198,8 @@
     ["2026-12-08",25437,13230],
     ["2026-12-09",26219,13911],
     ["2026-12-10",26871,14182],
-    ["2026-12-11",26871,14182]
+    ["2026-12-11",26871,14182],
+    ["2026-12-12",28766,15461]
   ],
   "github_referrers": [
     ["2026-11-03",[["github.com",6959,5029],["Google",6856,4628],["t.co",788,634],["Bing",652,439],["youtube.com",414,321],["search.brave.com",374,230],["teams.public.onecdn.static.microsoft",182,126],["linkedin.com",153,119],["reddit.com",141,101],["DuckDuckGo",125,88]]],
@@ -236,7 +240,8 @@
     ["2026-12-08",[["Google",6341,4462],["github.com",2423,1612],["Bing",400,259],["t.co",303,249],["search.brave.com",282,186],["youtube.com",238,138],["teams.public.onecdn.static.microsoft",199,144],["insidersai.com.br",150,130],["contextmode.ai",138,83],["reddit.com",116,88]]],
     ["2026-12-09",[["Google",6387,4461],["github.com",2435,1601],["Bing",417,273],["t.co",364,319],["search.brave.com",296,190],["youtube.com",235,139],["teams.public.onecdn.static.microsoft",189,136],["insidersai.com.br",150,129],["contextmode.ai",134,81],["DuckDuckGo",115,77]]],
     ["2026-12-10",[["Google",6390,4455],["github.com",2403,1599],["t.co",484,439],["Bing",440,287],["search.brave.com",272,173],["youtube.com",226,136],["teams.public.onecdn.static.microsoft",177,126],["insidersai.com.br",144,124],["chatgpt.com",136,115],["DuckDuckGo",122,80]]],
-    ["2026-12-11",[["Google",6390,4455],["github.com",2403,1599],["t.co",484,439],["Bing",440,287],["search.brave.com",272,173],["youtube.com",226,136],["teams.public.onecdn.static.microsoft",177,126],["insidersai.com.br",144,124],["chatgpt.com",136,115],["DuckDuckGo",122,80]]]
+    ["2026-12-11",[["Google",6390,4455],["github.com",2403,1599],["t.co",484,439],["Bing",440,287],["search.brave.com",272,173],["youtube.com",226,136],["teams.public.onecdn.static.microsoft",177,126],["insidersai.com.br",144,124],["chatgpt.com",136,115],["DuckDuckGo",122,80]]],
+    ["2026-12-12",[["Google",6381,4459],["github.com",2772,1967],["t.co",648,596],["Bing",468,310],["search.brave.com",273,171],["youtube.com",217,129],["chatgpt.com",166,137],["teams.public.onecdn.static.microsoft",165,120],["insidersai.com.br",134,113],["DuckDuckGo",119,79]]]
   ],
   "stars": [
     ["2026-11-03",33327],
@@ -277,7 +282,8 @@
     ["2026-12-08",35047],
     ["2026-12-09",35166],
     ["2026-12-10",35458],
-    ["2026-12-11",35920]
+    ["2026-12-11",35920],
+    ["2026-12-12",36938]
   ],
   "npm_totals": [
     ["2026-11-03",709316,39992,100405],
@@ -318,7 +324,8 @@
     ["2026-12-08",1050557,53764,250583],
     ["2026-12-09",1062788,53851,252711],
     ["2026-12-10",1079898,56821,257891],
-    ["2026-12-11",1094052,63913,263411]
+    ["2026-12-11",1094052,63913,263411],
+    ["2026-12-12",1107430,68022,268468]
   ],
   "npm_versions_last_week": [
     ["2026-11-03",35411,4498,83,246],
@@ -359,7 +366,8 @@
     ["2026-12-08",15236,330,38198,276],
     ["2026-12-09",15294,339,38218,277],
     ["2026-12-10",14196,181,42444,280],
-    ["2026-12-11",17776,249,45888,280]
+    ["2026-12-11",17776,249,45888,280],
+    ["2026-12-12",18620,244,49158,281]
   ],
   "v1_marketplace": [
     ["2026-02-25",211,"0b70e68d458516b0f9944bc8a555988341553a9c"],
