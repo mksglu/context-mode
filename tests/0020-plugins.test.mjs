@@ -1475,7 +1475,8 @@ describe("ADR-0020 plugins", () => {
 
     after(() => {
       process.env.HOME = oldHome;
-      rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+      // The in-process journal keeps its store open for the host's lifetime; Windows holds the folder while it is open.
+      try { rmSync(root, { recursive: true, force: true, maxRetries: 3 }); } catch (err) { if (process.platform !== "win32" || err.code !== "EPERM") throw err; }
     });
 
     function shape(dbPath) {
