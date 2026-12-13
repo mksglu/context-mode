@@ -10,6 +10,7 @@ import { DECISION_SOURCE, ECHO_MAX_BYTES, INDEX_WRITE_CHUNK, LABEL_PREVIEW_BYTES
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import type { Chunk, DbHandle, Hit, ProjectContext, SearchScope, SourceRow, TimelineRow, UnitCandidate } from "../contracts/types.ts";
 import { withWrite } from "./db.ts";
+import { noteBet } from "./lost-bet.ts";
 import { FTS_TOKENIZE } from "./schema.ts";
 import { buildSnippet, snippetTerms } from "./snippet.ts";
 import { blankTokens } from "./words.ts";
@@ -95,7 +96,8 @@ const INSERT_TRI = "INSERT INTO chunks_tri(rowid, body, title) VALUES (?, ?, ?)"
 const TRI_DELETE = "INSERT INTO chunks_tri(chunks_tri, rowid, body, title) SELECT 'delete', rowid, body, title FROM chunks";
 
 // The source fields a write stores. The id is the DB's own AUTOINCREMENT id; bytes_total and chunk_count come from the chunks.
-export type SourceDraft = Pick<SourceRow, "sessionId" | "worktree" | "agent" | "kind" | "label" | "createdAt">;
+// D-1507-READ-BACK-1: `bet` is the file key of a full Read to the model; the row's write notes the bet under its handle.
+export type SourceDraft = Pick<SourceRow, "sessionId" | "worktree" | "agent" | "kind" | "label" | "createdAt"> & { bet?: string };
 
 
 // impl/02 §9.1, impl/05 step 4, D-M2-1: one sources INSERT + chunk INSERTs, each withWrite holding at
@@ -127,7 +129,9 @@ export function reserveSource(db: DbHandle, src: SourceDraft, chunks: Chunk[]): 
       created_ts: src.createdAt,
       created_at: new Date(src.createdAt).toISOString(),
     }) as { id: number };
-    return Number(row.id);
+    const id = Number(row.id);
+    if (src.bet !== undefined) noteBet(h, src.sessionId, src.bet, sourceHandle(id)); // D-1507-READ-BACK-1: same transaction
+    return id;
   });
 }
 

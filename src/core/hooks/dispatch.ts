@@ -564,7 +564,13 @@ async function postReplace(ev: CanonicalHookEvent, row: AdapterRow, project: Pro
   // whole up to OUTPUT_CAP (one primary-key lookup). Over OUTPUT_CAP it is still replaced (ADR-0008).
   const betOn = betKey(ev, tool);
   if (result.bytes <= OUTPUT_CAP && betOn !== "" && isLostBet(db, ev.sessionId, betOn)) return ALLOW;
-  const op: SpoolOp = { t: "src", id: null, src: sourceRowOf(project, ev.sessionId, label), text, max: REPLACE_CHUNK_BYTES, units: true };
+  // D-1402-PLUGIN-CALL-1, D-1471-SCRIPT-CALL-1: a call that returns to a plugin mod or a script, not to the model.
+  const toCaller = pluginMcpCall(tool) || isScriptCall(ev);
+  // D-0027-LOSTBET-1 case b, D-1507-READ-BACK-1 (#1507): a full Read to the model notes the bet on its file in the
+  // source row's own write transaction, under this source's handle, so a later ranged Read of the file (case b) and an
+  // in-order read-back of this source (case a) both find the file key. No extra commit.
+  const bet = !toCaller && RANGE_READ_TOOLS.includes(tool.canonicalName) && betOn !== "" ? { bet: betOn } : {};
+  const op: SpoolOp = { t: "src", id: null, src: { ...sourceRowOf(project, ev.sessionId, label), ...bet }, text, max: REPLACE_CHUNK_BYTES, units: true };
   let sourceId: number | null;
   if (result.bytes <= SYNC_INDEX_MAX_BYTES) {
     sourceId = writeOrSpool(project, db, op, chunks); // r3-ledger: chunks and line units
@@ -575,10 +581,11 @@ async function postReplace(ev: CanonicalHookEvent, row: AdapterRow, project: Pro
   // D-1402-PLUGIN-CALL-1 (#1402): a plugin mod's MCP call (host id prefix toolu_plugin_) returns to the mod, not to the
   // model, so the mod gets the output whole (it may JSON.parse it). The text is indexed above; model calls stay replaced.
   // D-1471-SCRIPT-CALL-1 (#1471): a Code Mode script call (repl_, toolu_cc_) of any tool returns to the script the same way.
-  if (pluginMcpCall(tool) || isScriptCall(ev)) return ALLOW;
+  if (toCaller) return ALLOW;
   const handle = sourceId === null ? label : sourceHandle(sourceId);
-  // D-0027-LOSTBET-1 case b: note the bet on a full Read of this file, so a later ranged Read of it marks a lost bet.
-  if (RANGE_READ_TOOLS.includes(tool.canonicalName) && betOn !== "" && !hasBet(db, ev.sessionId, betOn)) noteBet(db, ev.sessionId, betOn, handle);
+  // D-0027-LOSTBET-1 case b: a spooled source (no id yet) notes the bet now, so a ranged Read before the spool drains
+  // still marks a lost bet; the drained source row writes its handle over it (D-1507-READ-BACK-1).
+  if (sourceId === null && "bet" in bet && !hasBet(db, ev.sessionId, betOn)) noteBet(db, ev.sessionId, betOn, handle);
   // D-M7-SV-5: rank by the intent and the session's last user prompt (any word), so a bare cat still
   // returns the line the user asked for. The more line keeps the intent. No prompt -> intent alone.
   const prompt = await lastPrompt(project, ev.sessionId);

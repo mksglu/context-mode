@@ -8,7 +8,7 @@ import { formatError } from "../contracts/errors.ts";
 import type { CtxSearchInput, DbHandle, Hit, SearchScope, TimelineRow, ToolContext, ToolReply } from "../contracts/types.ts";
 import { capBytes } from "../sandbox/cap.ts";
 import { closeDb, openDb } from "../store/db.ts";
-import { betKeyOfLabel, isLostBet, markLostBet } from "../store/lost-bet.ts";
+import { betKeyOfSource, isLostBet, markLostBet } from "../store/lost-bet.ts";
 import { pageEnd, pageStart, sourceText } from "../store/ordered-read.ts";
 import { collisionLine, ftsListSource, ftsQuery, ftsQueryTimeline, groupDigits, isLongLabel, labelPage, pickSource, rankTexts, shownLabel, sourceCardRow, sourceHandle, type SourcePick } from "../store/fts.ts";
 import { memoryChunks, memoryFileNamed, memoryHits, readAutoMemory } from "../index/auto-memory.ts";
@@ -414,8 +414,9 @@ function orderedRead(db: DbHandle, input: CtxSearchInput, scope: SearchScope, ct
   const end = pageEnd(buf, start, OUTPUT_CAP, bytes(headOf(total)), bytes(moreOf(total)));
   const text = buf.subarray(start, end).toString("utf8");
   // D-0027-LOSTBET-1 case a (ADR-0027 FR5): the in-order page-in of a replaced output reached 50% or more of its bytes,
-  // so the bet on its tool key (the command, or server + tool) was lost in the session that made it. Marked once.
-  const key = end * 2 >= total ? betKeyOfLabel(pick.label) : null;
+  // so the bet on its tool key (the command, server + tool, or a whole Read's file: D-1507-READ-BACK-1) was lost in the
+  // session that made it. Marked once.
+  const key = end * 2 >= total ? betKeyOfSource(db, row.session_id, pick.label, sourceHandle(pick.id)) : null;
   if (key !== null && !isLostBet(db, row.session_id, key)) nm.lost = { sessionId: row.session_id, key, source: sourceHandle(pick.id) };
   return reply(headOf(end) + "\n" + text + (end < total ? "\n" + moreOf(end) : ""), false);
 }

@@ -50,9 +50,21 @@ export function clearLostBets(db: DbHandle, sessionId: string): void {
   else withWrite(db, run);
 }
 
+/** D-1507-READ-BACK-1 (#1507): the tool key of a stored source for a case a mark. The label's key (betKeyOfLabel), else
+ * the file key of the replaced full Read that made this source: the session's bet row whose value is the source's
+ * handle (reserveSource writes it with the row). One range read on the meta primary key. */
+export function betKeyOfSource(db: DbHandle, sessionId: string, label: string, handle: string): string | null {
+  const key = betKeyOfLabel(label);
+  if (key !== null || sessionId === "" || label.startsWith(SUBAGENT_SOURCE_PREFIX)) return key;
+  const lo = BET_META_PREFIX + sessionId + ":";
+  const row = db.raw.prepare("SELECT key FROM meta WHERE key >= ? AND key < ? AND value = ? LIMIT 1")
+    .get(lo, BET_META_PREFIX + sessionId + ";", handle) as { key: string } | undefined;
+  return row === undefined ? null : row.key.slice(lo.length);
+}
+
 /** The tool key a main-session source label carries: the label without its "#<call id>" tail (dispatch mainLabel).
  * A shell label keeps the command; an MCP label keeps server + tool. Any other label (a Read, whose label holds no
- * path, a subagent label) has no key here: a Read is marked by the hook (case b). */
+ * path, a subagent label) has no key here: betKeyOfSource finds a Read's key through its bet row. */
 export function betKeyOfLabel(label: string): string | null {
   if (label.startsWith(SUBAGENT_SOURCE_PREFIX)) return null;
   const hash = label.lastIndexOf("#");
