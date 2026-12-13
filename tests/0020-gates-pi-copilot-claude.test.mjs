@@ -97,6 +97,30 @@ createInterface({ input: process.stdin }).on("line", (l) => {
     });
   }
 
+  // #1495 (pi, darwin, 2.2.17): "~/.pi/agent/settings.json: the packages[] entry for context-mode has extensions [], which
+  // leaves out pi/index.js, so pi loads no hook". pi 1.10.0 (dist/core/package-manager.js getPackageIdentity,
+  // dedupePackages) keeps npm:context-mode and the local <pkgDir> entry `pi install <pkgDir>` writes as two packages, each
+  // with its own filter. An [] on the npm entry (most likely set to turn off an old v1 entry) leaves the local entry, which
+  // still loads pi/index.js. The gate FAILs only when no context-mode entry pi uses loads pi/index.js.
+  test("[#1495] setup and doctor: extensions [] on npm:context-mode beside the local entry that loads pi/index.js passes the hook gate; both filtered -> FAIL", SKIP_SH, async (t) => {
+    for (const npm of ["npm:context-mode", "npm:context-mode@1.0.169"]) {
+      const s = sandbox(t);
+      const text = JSON.stringify({ packages: [s.pkgDir, { source: npm, extensions: [] }] });
+      put(s.user, text);
+      const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["pi"], runId: "p1495" });
+      const a = res.agents[0];
+      assert.equal(a.status, "PASS", `${npm} ${JSON.stringify(a, null, 2)}`);
+      assert.equal(readFileSync(s.user, "utf8"), text, "setup rewrites no user filter");
+      const reg = (await doctor(s)).checks.find((c) => c.name === "hook-registered");
+      assert.equal(reg?.ok, true, `${npm} ${JSON.stringify(reg)}`);
+    }
+    const s = sandbox(t);
+    put(s.user, { packages: [{ source: s.pkgDir, extensions: ["!pi/index.js"] }, { source: "npm:context-mode", extensions: [] }] });
+    const a = await doctor(s);
+    assert.equal(a.status, "FAIL", JSON.stringify(a, null, 2));
+    assert.ok(regDetail(a).includes(s.user) && regDetail(a).includes("pi/index.js"), regDetail(a));
+  });
+
   test("[D-NI-PI-GATE-1] doctor: a filter on another package is not ours -> PASS", SKIP_SH, async (t) => {
     const s = sandbox(t);
     put(s.user, { packages: [s.pkgDir, { source: "npm:other-pkg", extensions: [] }] });

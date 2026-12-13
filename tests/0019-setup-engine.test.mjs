@@ -538,6 +538,70 @@ exit 0`;
     assert.equal(path.basename(r.stdout), "claude", "the launcher sees the name the user typed");
   });
 
+  // #1486 (claude-code 2.2.14, linux, Omarchy): "no real claude binary on PATH; found only shim script(s):
+  // ~/.local/state/omarchy/agent-accounts/bin/claude, /usr/bin/claude". The distro package installs the native Claude Code at
+  // /usr/lib/claude-code/claude and /usr/bin/claude as a launcher (omarchy-pkgs PKGBUILD): a shebang, two `export` lines and
+  // one `exec /usr/lib/claude-code/claude "$@"`. That launcher only sets env and runs the native file with the same args,
+  // so it is the real Claude Code; the account dispatcher before it stays a shim and never runs (ADR-0012, D-HF-CLAUDE-SHIM-1).
+  test("[#1486] hostBin: a distro launcher (shebang, export lines, one exec of a native claude with \"$@\") is the real claude; the dispatcher before it stays a shim", { skip: process.platform === "win32" && "symlinks need admin on Windows" }, (t) => {
+    const s = sandbox(t);
+    const lib = path.join(s.root, "usr", "lib", "claude-code");
+    mkdirSync(lib, { recursive: true });
+    symlinkSync(process.execPath, path.join(lib, "claude")); // native stand-in (ELF/Mach-O magic)
+    const usrBin = path.join(s.root, "usr", "bin");
+    mkdirSync(usrBin, { recursive: true });
+    const launcher = path.join(usrBin, "claude");
+    writeFileSync(launcher, `#!/bin/bash\n\nexport DISABLE_UPDATES=1\nexport DISABLE_INSTALLATION_CHECKS=1\nexec ${path.join(lib, "claude")} "$@"\n`);
+    chmodSync(launcher, 0o755);
+    const ran = path.join(s.root, "dispatcher-ran");
+    const accounts = path.join(s.root, "home", ".local", "state", "omarchy", "agent-accounts", "bin");
+    mkdirSync(accounts, { recursive: true });
+    writeFileSync(path.join(accounts, "claude"), `#!/bin/bash\ntouch "${ran}"\nexport CLAUDE_CONFIG_DIR="$HOME/.claude-$(cat "$HOME/.account")"\nexec ${launcher} "$@"\n`);
+    chmodSync(path.join(accounts, "claude"), 0o755);
+    assert.deepEqual(hostBin("claude", { PATH: [accounts, usrBin].join(path.delimiter) }), { file: launcher, shims: [path.join(accounts, "claude")] });
+    assert.deepEqual(hostBin("claude", { PATH: usrBin }), { file: launcher, shims: [] });
+    assert.equal(existsSync(ran), false, "the dispatcher never ran");
+  });
+
+  test("[#1486] hostBin: a launcher that runs anything besides export lines, or execs a script, stays a shim", { skip: process.platform === "win32" && "symlinks need admin on Windows" }, (t) => {
+    const s = sandbox(t);
+    const lib = path.join(s.root, "lib");
+    mkdirSync(lib, { recursive: true });
+    symlinkSync(process.execPath, path.join(lib, "claude"));
+    writeFileSync(path.join(lib, "wrapper.sh"), "#!/bin/sh\nexit 0\n");
+    const cases = [
+      `#!/bin/bash\ntouch /tmp/x\nexec ${path.join(lib, "claude")} "$@"\n`, // a command besides export
+      `#!/bin/bash\nexec ${path.join(lib, "wrapper.sh")} "$@"\n`, // target is a script
+      `#!/bin/bash\nexec ${path.join(lib, "claude")} --model x "$@"\n`, // changes the args
+      `#!/bin/bash\nexec ${path.join(lib, "claude")} "$@"\necho after\n`, // exec is not the last line
+      `#!/bin/bash\nexec claude "$@"\n`, // not an absolute path
+    ];
+    cases.forEach((text, i) => {
+      const d = path.join(s.root, `w${i}`);
+      mkdirSync(d);
+      writeFileSync(path.join(d, "claude"), text);
+      chmodSync(path.join(d, "claude"), 0o755);
+      assert.deepEqual(hostBin("claude", { PATH: d }), { file: undefined, shims: [path.join(d, "claude")] }, text);
+    });
+  });
+
+  // #1484 (claude-code 2.2.14, win32): "hook: hook exited null: ; hook-runs: hook did not finish". spawnSync gives status null
+  // when the hook ends on a signal (the 10 s verify timeout kills it with SIGTERM). "exited null" names no cause; doctor
+  // tells the truth: the signal, or the timeout with its length.
+  test("[#1484] doctor: a hook that ends on a signal names the signal in the hook and hook-runs checks, not \"exited null\"", { skip: process.platform === "win32" && "POSIX signals" }, async (t) => {
+    const s = sandbox(t);
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["kiro"], runId: "r" });
+    assert.equal(res.agents[0].status, "PASS", JSON.stringify(res.agents[0], null, 2));
+    writeFileSync(path.join(s.pkgDir, "hook.mjs"), 'process.kill(process.pid, "SIGKILL");\n');
+    const doc = await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["kiro"] });
+    const by = Object.fromEntries(doc.agents[0].checks.map((c) => [c.name, c]));
+    for (const name of ["hook", "hook-runs"]) {
+      assert.equal(by[name]?.ok, false, JSON.stringify(doc.agents[0], null, 2));
+      assert.ok(by[name].detail.includes("SIGKILL"), `${name} names the signal: ${by[name].detail}`);
+      assert.equal(by[name].detail.includes("exited null") || by[name].detail === "hook did not finish", false, `${name}: ${by[name].detail}`);
+    }
+  });
+
   test("[M7] setup/doctor: a report-only v1 finding (shared OS temp file) does not fail an agent that is set up", async (t) => {
     const { runDoctor } = await import("../src/setup/index.ts");
     const root = mkdtempSync(path.join(tmpdir(), "cm-doctor-tmp-"));
@@ -1357,6 +1421,63 @@ exit 0`);
       const doc = await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["gemini"] });
       assert.equal(doc.agents[0].status, "SKIPPED", JSON.stringify(doc.agents[0], null, 2));
       assert.ok(doc.agents[0].reason.startsWith("host broken: run npm install -g @google/gemini-cli@latest"), doc.agents[0].reason);
+    });
+  }
+
+  // #1496 (codex 2.2.17, win32, node 26.15.0): setup said "codex FAIL list: codex mcp get context-mode --json does not find
+  // context-mode: node:internal/modules/cjs/loader:1607 throw err; ^ (rolled back)" and doctor then said "not set up" (a
+  // loop). npm's codex.cmd shim runs node on @openai/codex/bin/codex.js, and that file is gone: Node stops with
+  // MODULE_NOT_FOUND before codex runs. #1492 (qwen 2.2.16, win32): the same CJS stop for @qwen-code/qwen-code/dist/index.js
+  // at `qwen extensions link`. #1488 (gemini 2.2.14, linux): a Bun global gemini whose ESM bundle imports a package that is
+  // not installed: Node says "Cannot find package 'get-ripgrep'" (ERR_MODULE_NOT_FOUND), not "Cannot find module". Each host
+  // cannot start, so setup and doctor say SKIPPED with the host's own native reinstall line (D-SETUP-HOST-BROKEN-1).
+  // Text as the reporters' setup reports printed it, paths with the user's home.
+  const CJS_NO_ENTRY = (eol, file, v) => ["node:internal/modules/cjs/loader:1607", "  throw err;", "  ^", "",
+    `Error: Cannot find module '${file}'`, "    at Module._resolveFilename (node:internal/modules/cjs/loader:1603:15)",
+    "    at wrapResolveFilename (node:internal/modules/cjs/loader:1145:27)", "    at Module._load (node:internal/modules/cjs/loader:1370:5)",
+    "    at node:internal/main/run_main_module:33:47 {", "  code: 'MODULE_NOT_FOUND',", "  requireStack: []", "}", "", `Node.js ${v}`].join(eol);
+  const ESM_NO_PACKAGE = (eol, from) => ["node:internal/modules/package_json_reader:343",
+    "  throw new ERR_MODULE_NOT_FOUND(packageName, fileURLToPath(base), null);", "        ^", "",
+    `Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'get-ripgrep' imported from ${from}`,
+    "    at Object.getPackageJSONURL (node:internal/modules/package_json_reader:343:9)", "    at packageResolve (node:internal/modules/esm/resolve:751:25)",
+    "    at ModuleJob.syncLink (node:internal/modules/esm/module_job:277:33) {", "  code: 'ERR_MODULE_NOT_FOUND'", "}", "", "Node.js v26.13.1"].join(eol);
+  /** A host launcher that Node stops before the host runs, in its own dir (dir: path parts under the sandbox root). */
+  const crashAt = (s, dir, name, log, text) => {
+    const d = path.join(s.root, ...dir);
+    mkdirSync(d, { recursive: true });
+    const crash = path.join(s.root, `${name}.crash`);
+    writeFileSync(crash, text + "\n");
+    writeFileSync(path.join(d, name), `#!/bin/sh\necho "$@" >> "${log}"\ncat "${crash}" >&2\nexit 1\n`);
+    chmodSync(path.join(d, name), 0o755);
+    return { ...s.env, PATH: [d, s.env.PATH].join(path.delimiter) };
+  };
+  const HOST_NO_START = [
+    ["#1496", "codex", ["npm", "bin"], "\r\n", CJS_NO_ENTRY("\r\n", "C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\bin\\codex.js", "v26.15.0"),
+      "npm install -g @openai/codex@latest", "Cannot find module 'C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\bin\\codex.js'", [".codex", "config.toml"]],
+    ["#1492", "qwen", ["npm", "bin"], "\r\n", CJS_NO_ENTRY("\r\n", "C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\@qwen-code\\qwen-code\\dist\\index.js", "v26.13.0"),
+      "npm install -g @qwen-code/qwen-code@latest", "Cannot find module 'C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\@qwen-code\\qwen-code\\dist\\index.js'", [".qwen"]],
+    ["#1488", "gemini", ["npm", "bin"], "\n", ESM_NO_PACKAGE("\n", "/usr/local/lib/node_modules/@google/gemini-cli-core/dist/src/tools/ripGrep.js"),
+      "npm install -g @google/gemini-cli@latest", "Cannot find package 'get-ripgrep'", [".gemini"]],
+    ["#1488", "gemini", ["home", ".bun", "bin"], "\n", ESM_NO_PACKAGE("\n", "/home/u/.bun/install/global/node_modules/@google/gemini-cli-core/dist/src/tools/ripGrep.js"),
+      "bun add -g @google/gemini-cli@latest", "Cannot find package 'get-ripgrep'", [".gemini"]],
+  ];
+  for (const [issue, id, dir, eol, text, fix, cause, written] of HOST_NO_START) {
+    test(`[${issue}] setup and doctor: a ${id} that Node stops before it runs (${dir.join("/")}) is SKIPPED with ${fix} and the host's own line, nothing written (D-SETUP-HOST-BROKEN-1)`, SKIP_SH_1413, async (t) => {
+      const s = sandbox(t);
+      const log = path.join(s.root, `${id}.log`);
+      const env = crashAt(s, dir, id, log, text);
+      const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env, agents: [id], runId: "r" });
+      const a = res.agents[0];
+      assert.equal(a.status, "SKIPPED", JSON.stringify(a, null, 2));
+      assert.equal(a.rolledBack, undefined, JSON.stringify(a, null, 2));
+      assert.ok(a.reason.startsWith(`host broken: run ${fix}`), a.reason);
+      assert.ok(a.reason.includes(cause), `the reason holds the host's own cause line: ${a.reason}`);
+      assert.equal(a.fix, undefined, `no setup fix line for a host that cannot start: ${a.fix}`);
+      assert.equal(res.exitCode, 0);
+      assert.equal(existsSync(path.join(s.home, ...written)), false, `nothing written for a host that cannot start: ${written.join("/")}`);
+      const doc = await runDoctor({ home: s.home, pkgDir: s.pkgDir, env, agents: [id] });
+      assert.equal(doc.agents[0].status, "SKIPPED", JSON.stringify(doc.agents[0], null, 2));
+      assert.ok(doc.agents[0].reason.startsWith(`host broken: run ${fix}`), doc.agents[0].reason);
     });
   }
 
