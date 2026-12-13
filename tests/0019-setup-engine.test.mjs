@@ -1165,6 +1165,99 @@ exit 0`);
     assert.ok(!readFileSync(log, "utf8").includes("extensions link"), readFileSync(log, "utf8"));
   });
 
+  // #1508 (Claude Code on win32, 2.2.18): "list: claude plugin list did not answer in 10 s (SIGTERM); hook-registered: ..."
+  // (rolled back), with copy ok. The real `claude plugin list` (2.1.346, temp HOME) answers in about 0.6 s and makes no
+  // network wait; on that host it ran past the budget twice. Setup then planned a fresh install, verify failed and the
+  // rollback ran `claude plugin uninstall`, so a good install the user had before the run was removed, and doctor said
+  // "not set up". Claude Code keeps its own record on disk (live 2.1.346): `claude plugin install` writes the user entry
+  // to <claude dir>/plugins/installed_plugins.json (installPath under plugins/cache) and enabledPlugins in settings.json;
+  // `claude plugin disable` sets it to false. As D-1476-PI-LIST-DISK-1 and D-R129-QWEN-LIST-DISK-1: a list killed at the
+  // budget reads that record; with a live entry the list check is a WARN that names the timeout and the file; without one
+  // it stays a FAIL. A timeout alone is never a PASS.
+  const CC_PLUGINS_1508 = (s) => path.join(s.home, ".claude", "plugins", "installed_plugins.json");
+  const CC_SETTINGS_1508 = (s) => path.join(s.home, ".claude", "settings.json");
+  const CC_CACHE_1508 = (s) => path.join(s.home, ".claude", "plugins", "cache", "context-mode", "context-mode", "2.0.0");
+  const ccRecord1508 = (s) => JSON.stringify({ version: 2, plugins: { "context-mode@context-mode": [{ scope: "user", installPath: CC_CACHE_1508(s), version: "2.0.0",
+    installedAt: "2026-01-01T00:00:00.000Z", lastUpdated: "2026-01-01T00:00:00.000Z", entryDeclarations: { strict: true, relativeSource: "./" } }] } }, null, 2);
+  const ccSettings1508 = (enabled) => JSON.stringify({ extraKnownMarketplaces: { "context-mode": { source: { source: "directory", path: "/x" } } },
+    enabledPlugins: enabled === undefined ? {} : { "context-mode@context-mode": enabled } }, null, 2);
+  /** Claude Code as 2.1.346 keeps it on disk; `plugin list` is killed at the budget before it prints. */
+  function fakeClaude1508(s, log) {
+    const ip = CC_PLUGINS_1508(s);
+    const st = CC_SETTINGS_1508(s);
+    fakeClaude(s.root, s.bin, `echo "$@" >> "${log}"
+case "$1 $2" in
+  "plugin list") sleep 12; if grep -q "context-mode@context-mode" "${ip}" 2>/dev/null; then printf '%s\\n' "Installed plugins:" "" "  ❯ context-mode@context-mode" "    Version: 2.0.0" "    Scope: user" "    Status: ✔ enabled"; fi ;;
+  "plugin marketplace") mkdir -p "${path.dirname(st)}"; [ -f "${st}" ] || printf '%s' '${ccSettings1508()}' > "${st}" ;;
+  "plugin install") mkdir -p "${CC_CACHE_1508(s)}" "${path.dirname(ip)}"; printf '%s' '${ccRecord1508(s)}' > "${ip}"; printf '%s' '${ccSettings1508(true)}' > "${st}" ;;
+  "plugin uninstall") printf '%s' '{"version":2,"plugins":{}}' > "${ip}"; printf '%s' '${ccSettings1508()}' > "${st}" ;;
+esac
+exit 0`);
+    return ip;
+  }
+  function ccInstalled1508(s, enabled = true) {
+    mkdirSync(CC_CACHE_1508(s), { recursive: true });
+    put(CC_SETTINGS_1508(s), ccSettings1508(enabled));
+    return put(CC_PLUGINS_1508(s), ccRecord1508(s));
+  }
+
+  test("[#1508] setup: a fresh HOME whose claude plugin list is killed at the budget installs the plugin and keeps it; the list check is a WARN that names the timeout and installed_plugins.json (D-1476-PI-LIST-DISK-1)", SKIP_SH_1413, async (t) => {
+    const s = sandbox(t);
+    const log = path.join(s.root, "claude.log");
+    const ip = fakeClaude1508(s, log);
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["claude-code"], runId: "r" });
+    const a = res.agents[0];
+    assert.equal(a.status, "PASS", JSON.stringify(a, null, 2));
+    assert.ok(!a.rolledBack, JSON.stringify(a, null, 2));
+    const ran = readFileSync(log, "utf8");
+    assert.ok(ran.includes("plugin install context-mode@context-mode"), ran);
+    assert.ok(!ran.includes("plugin uninstall"), ran);
+    const list = a.checks.find((c) => c.name === "list");
+    assert.ok(list && list.ok && list.warn, JSON.stringify(a.checks));
+    assert.ok(list.detail.includes("claude plugin list did not answer in 10 s") && list.detail.includes(ip), list.detail);
+    assert.ok(a.checks.find((c) => c.name === "hook-registered")?.ok, JSON.stringify(a.checks));
+    assert.equal(JSON.parse(readFileSync(ip, "utf8")).plugins["context-mode@context-mode"][0].installPath, CC_CACHE_1508(s));
+  });
+
+  test("[#1508] setup: a claude plugin list killed at the budget over a good install runs no install and no uninstall; the user's install stays as it was (ADR-0019 s3)", SKIP_SH_1413, async (t) => {
+    const s = sandbox(t);
+    const log = path.join(s.root, "claude.log");
+    fakeClaude1508(s, log);
+    const ip = ccInstalled1508(s);
+    const before = readFileSync(ip, "utf8");
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["claude-code"], runId: "r" });
+    const a = res.agents[0];
+    assert.equal(a.status, "PASS", JSON.stringify(a, null, 2));
+    assert.ok(!a.rolledBack, JSON.stringify(a, null, 2));
+    const ran = readFileSync(log, "utf8");
+    assert.ok(!ran.includes("plugin install") && !ran.includes("plugin uninstall"), ran);
+    assert.equal(readFileSync(ip, "utf8"), before);
+    assert.equal(JSON.parse(readFileSync(CC_SETTINGS_1508(s), "utf8")).enabledPlugins["context-mode@context-mode"], true);
+  });
+
+  test("[#1508] doctor: a claude plugin list killed at the budget is never a PASS by itself; Claude Code's own record on disk decides (D-DOC-D3-SCOPE-1, D-CC-HOOKS-RUN-1)", SKIP_SH_1413, async (t) => {
+    const s = sandbox(t);
+    fakeClaude1508(s, path.join(s.root, "claude.log"));
+    const opts = { home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["claude-code"] };
+    const none = (await runDoctor(opts)).agents[0];
+    assert.equal(none.status, "FAIL", JSON.stringify(none, null, 2));
+    assert.equal(none.reason, "not set up, run context-mode setup");
+    const ip = ccInstalled1508(s);
+    const good = (await runDoctor(opts)).agents[0];
+    assert.equal(good.status, "PASS", JSON.stringify(good, null, 2));
+    const list = good.checks.find((c) => c.name === "list");
+    assert.ok(list && list.ok && list.warn, JSON.stringify(good.checks));
+    assert.ok(list.detail.includes("claude plugin list did not answer in 10 s") && list.detail.includes(ip), list.detail);
+    ccInstalled1508(s, false);
+    const off = (await runDoctor(opts)).agents[0];
+    assert.equal(off.status, "FAIL", JSON.stringify(off, null, 2));
+    assert.ok(off.reason.includes("hook-enabled") && off.reason.includes("claude plugin enable context-mode@context-mode"), off.reason);
+    ccInstalled1508(s);
+    rmSync(CC_CACHE_1508(s), { recursive: true, force: true });
+    const gone = (await runDoctor(opts)).agents[0];
+    assert.equal(gone.status, "FAIL", JSON.stringify(gone, null, 2));
+  });
+
   // D-OC2-LIST-1 (#1308, Raidan-Ai, Windows, OpenCode 2): "list: opencode mcp list --standalone does not list
   // context-mode" (rolled back). OpenCode 2.2.5 --standalone prints the list before its private server has connected
   // the MCP servers, so it says "No MCP servers configured" for a correct entry. The list check on OpenCode 2 reads
