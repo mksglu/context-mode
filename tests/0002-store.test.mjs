@@ -1520,6 +1520,43 @@ describe("ADR-0002: close and WAL checkpoint (GP8, GP9)", () => {
   });
 });
 
+// Serial on purpose: its spy patches DatabaseSync.prototype for the whole process.
+describe("ADR-0002: fresh DB build under a temp name (D-M2-CI-3, #1501)", () => {
+  // #1501: on Pi under Bun 1.4.3, the first hook of every new project failed with "disk I/O error"
+  // (6922, SQLITE_IOERR_VNODE). createAtomically read PRAGMA user_version through a prepared statement on
+  // the temp handle; Bun 1.4.3's node:sqlite keeps that statement until GC, after close(), and the first
+  // read on the published context.db (readUserVersion in openWritable) then fails until GC runs. A fresh
+  // temp file is always version 0, so the build runs DDL only (exec), with no statement on the temp handle.
+  // Node does not show the bug, so the test checks the cause: the file each prepared statement runs on.
+
+  function fakeProject(root, projectKey) {
+    const projectDir = join(root, "projects", projectKey);
+    return { projectKey, projectDir, dbPath: join(projectDir, "context.db"), worktree: root, containmentRoot: root, agent: "pi", source: "env:CLAUDE_PROJECT_DIR" };
+  }
+
+  // Records the file of every DatabaseSync.prepare call while fn runs.
+  async function spyPrepareFiles(fn) {
+    const seen = [];
+    const prepare = DatabaseSync.prototype.prepare;
+    DatabaseSync.prototype.prepare = function (sql) { seen.push(this.location() ?? ""); return prepare.call(this, sql); };
+    try { await fn(); } finally { DatabaseSync.prototype.prepare = prepare; }
+    return seen;
+  }
+
+  test("openDb on a new project prepares no statement on the temp DB file (#1501)", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-fresh-"));
+    try {
+      const project = fakeProject(root, "f".repeat(16));
+      let db;
+      const files = await spyPrepareFiles(async () => { db = await openDb(project); });
+      try {
+        assert.deepEqual(files.filter((f) => f.endsWith(C.DB_TMP_SUFFIX)), []);
+        assert.equal(db.raw.prepare("PRAGMA user_version").get().user_version, SCHEMA_VERSION);
+      } finally { closeDb(db); }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
 describe("ADR-0002: owner pid files (GP9)", { concurrency: CONC }, () => {
   // Unit tests for src/core/store/owners.ts (impl/02 §7).
   // writeOwnerPid/removeOwnerPid/listLiveOwners(configDir, projectKey).
