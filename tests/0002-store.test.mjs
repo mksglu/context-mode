@@ -1657,11 +1657,13 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
   const SWEEP_STATE_IDX = "idx_events_session_seq_state";
 
   // Another project's store as 2.2.13 left it: version 9, no state read index, a source and events (one body in three
-  // is 9,000 B, an overflow chain) all last touched at ts.
-  async function seedSweepV9(configDir, projectKey, ts) {
+  // is 9,000 B, an overflow chain) all last touched at ts. version 8: as a build before events.call_id left it.
+  async function seedSweepV9(configDir, projectKey, ts, version = 9) {
     const project = fakeProjectUnderConfig(configDir, projectKey);
     const db = await openDb(project);
-    db.raw.exec("DROP INDEX " + SWEEP_STATE_IDX + "; PRAGMA user_version = 9");
+    db.raw.exec("DROP INDEX " + SWEEP_STATE_IDX + "; DROP INDEX IF EXISTS idx_events_worktree_seq");
+    if (version === 8) db.raw.exec("DROP INDEX idx_events_call_id; ALTER TABLE events DROP COLUMN call_id");
+    db.raw.exec("PRAGMA user_version = " + version);
     insertSource(db, { session_id: "s1", accessed_ts: ts });
     const ins = db.raw.prepare("INSERT INTO events(session_id, worktree, agent, kind, tool, key, path, ok, body, turn, created_at, accessed_at) VALUES ('s1', 'w', 'claude-code', ?, ?, ?, NULL, 1, ?, ?, ?, ?)");
     for (let t = 1; t <= 12; t++) {
@@ -1701,6 +1703,25 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
       assert.equal(after.version, 9, "the sweep left user_version at 9: only the store's own server runs the v10 step");
       assert.equal(after.index, false, "the sweep built no " + SWEEP_STATE_IDX);
       assert.deepEqual(after.events, before.events, "every event row stays the same");
+      assert.deepEqual(after.sources, before.sources, "every source row stays the same");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("#1457: sweepDeadProjects reads another project's version-8 store as it is: user_version stays 8, no call_id column or index, every row the same", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-sweep-v8-"));
+    const configDir = join(root, "cm-config");
+    try {
+      const project = await seedSweepV9(configDir, "e5".repeat(8), Date.now() - 1 * C.MS_PER_DAY, 8);
+      ageFiles(project.dbPath, Date.now() - (C.PROJECT_DEAD_IDLE_DAYS + 1) * C.MS_PER_DAY); // old files: the sweep reads the rows
+      const before = sweepShape(project.dbPath);
+      assert.equal(before.version, 8);
+      const deleted = sweepDeadProjects(configDir);
+      assert.deepEqual(deleted, [], "the rows are inside the window: the project stays");
+      const after = sweepShape(project.dbPath);
+      assert.equal(after.version, 8, "the sweep left user_version at 8: only the store's own server runs schema steps");
+      assert.deepEqual(after.events, before.events, "every event row stays the same, with no call_id column added");
       assert.deepEqual(after.sources, before.sources, "every source row stays the same");
     } finally {
       rmSync(root, { recursive: true, force: true });

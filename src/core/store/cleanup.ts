@@ -2,7 +2,9 @@
 // cleanupProject: row retention + size cap inside the open project's own DB.
 // sweepDeadProjects: whole-project delete; the live-PID check and the delete decision run in one
 // BEGIN IMMEDIATE (#880 race class). Never on a timer: the caller runs both once (D-M1-11).
-import { existsSync, readdirSync, rmSync } from "node:fs";
+// D-1457-SWEEP-READ-5: the sweep reads another project's store as it is (only its own server runs schema steps), and
+// keeps a store whose files changed inside the window without opening it.
+import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
@@ -15,6 +17,7 @@ import {
   PROJECTS_DIR_NAME,
   RETENTION_IDLE_DAYS,
   RETENTION_SIZE_CAP_BYTES,
+  SCHEMA_VERSION,
 } from "../contracts/constants.ts";
 import { CtxError } from "../contracts/errors.ts";
 import type { DbHandle } from "../contracts/types.ts";
@@ -72,6 +75,9 @@ function userVersion(raw: DatabaseSync): number {
 
 // §8.2 step 2: openDb-equivalent access, synchronous (D-M1-T7-1). Same checks as impl/02 §6.1
 // steps 4-7; the caller already passed openDb's Node gate for its own project.
+// D-1457-SWEEP-READ-5: no schema step runs on a store that exists (the sweep reads only version 1 columns), so the
+// sweep never builds an index or writes a schema change in a store it does not own. A file SQLite makes here
+// (user_version 0, no rows) gets the schema as before; a store newer than this build is skipped (SCHEMA_STALE).
 function openForSweep(dbPath: string, projectKey: string): DbHandle {
   if (!existsSync(dbPath) && (existsSync(dbPath + DB_WAL_SUFFIX) || existsSync(dbPath + DB_SHM_SUFFIX))) {
     throw new CtxError("DB_GONE");
@@ -80,9 +86,11 @@ function openForSweep(dbPath: string, projectKey: string): DbHandle {
   if (sqlite === undefined) throw new CtxError("NO_SQLITE");
   const raw = new sqlite.DatabaseSync(dbPath, { timeout: DB_TIMEOUT_MS });
   try {
-    // D-1457-AFTER-REPLY-1: the sweep runs in the server's first call; a step that indexes the rows waits for that
-    // project's own server, after a reply. The age check reads no such index.
-    applyMigrations(raw, userVersion(raw), { inCall: true });
+    // D-1457-AFTER-REPLY-1: the sweep runs in the server's first call; every schema step waits for that project's
+    // own server. The age check reads no index.
+    const found = userVersion(raw);
+    if (found === 0) applyMigrations(raw, 0);
+    else if (found > SCHEMA_VERSION) throw new CtxError("SCHEMA_STALE", { found, want: SCHEMA_VERSION });
   } catch (err) {
     raw.close();
     throw err;
@@ -100,12 +108,21 @@ function lastAccess(raw: DatabaseSync): number {
   return row.t;
 }
 
+// D-1457-SWEEP-READ-5: every write to a store moves the main file's or the WAL's mtime, so a store whose files
+// changed inside the window is in use. A missing file counts as never changed.
+function changedSince(dbPath: string, cutoff: number): boolean {
+  return [dbPath, dbPath + DB_WAL_SUFFIX].some((f) => (statSync(f, { throwIfNoEntry: false })?.mtimeMs ?? 0) >= cutoff);
+}
+
 // §8.2 steps 2-4 for one project. The live-PID check and the age check run inside one
 // BEGIN IMMEDIATE; a live owner, any age, means keep (V22). The directory goes after closeDb
-// (step 4 order: Windows cannot delete an open file).
+// (step 4 order: Windows cannot delete an open file). D-1457-SWEEP-READ-5: a store in use by file time is kept
+// before any open; only a store idle by file time gets the full check.
 function sweepOne(configDir: string, projectKey: string, cutoff: number): boolean {
   const dir = join(configDir, PROJECTS_DIR_NAME, projectKey);
-  const db = openForSweep(join(dir, DB_FILE_NAME), projectKey);
+  const dbPath = join(dir, DB_FILE_NAME);
+  if (changedSince(dbPath, cutoff)) return false;
+  const db = openForSweep(dbPath, projectKey);
   let dead: boolean;
   try {
     dead = withWrite(db, (h) => listLiveOwners(configDir, projectKey).length === 0 && lastAccess(h.raw) < cutoff);
