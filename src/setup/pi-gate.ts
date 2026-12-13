@@ -127,10 +127,10 @@ export function piSettingsGate(env: Env, home: string, pkgDir: string, cwd: stri
   const projectOwn = project && projectTrusted(agentDir, user?.doc, cwd) ? ownEntries(project, pkgDir) : [];
   // A trusted project entry replaces the user entry for the same package.
   const effective = projectOwn.length ? projectOwn : user ? ownEntries(user, pkgDir) : [];
-  for (const e of effective) {
-    if (e.patterns !== undefined && !loads(e.patterns, pkgDir)) {
-      return `${e.source.file}: the packages[] entry for context-mode has extensions ${JSON.stringify(e.patterns)}, which leaves out ${OWN_FILE}, so pi loads no hook; remove the "extensions" filter from that entry`;
-    }
-  }
-  return undefined;
+  // #1495: pi keeps npm:context-mode and the local <pkgDir> entry as two packages, each with its own filter
+  // (dist/core/package-manager.js getPackageIdentity), so one entry that loads pi/index.js is enough.
+  if (effective.some((e) => e.patterns === undefined || loads(e.patterns, pkgDir))) return undefined;
+  const e = effective[0];
+  if (!e) return undefined;
+  return `${e.source.file}: the packages[] entry for context-mode has extensions ${JSON.stringify(e.patterns)}, which leaves out ${OWN_FILE}, so pi loads no hook; remove the "extensions" filter from that entry`;
 }

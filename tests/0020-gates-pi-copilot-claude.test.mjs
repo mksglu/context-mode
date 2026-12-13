@@ -105,6 +105,8 @@ createInterface({ input: process.stdin }).on("line", (l) => {
   test("[#1495] setup and doctor: extensions [] on npm:context-mode beside the local entry that loads pi/index.js passes the hook gate; both filtered -> FAIL", SKIP_SH, async (t) => {
     for (const npm of ["npm:context-mode", "npm:context-mode@1.0.169"]) {
       const s = sandbox(t);
+      // The npm entry is the native `pi install npm:context-mode` at 2.x (pi's npm dir), so D-R38-PI-D4-1 reads it as current, not v1.
+      put(path.join(s.agent, "npm", "node_modules", "context-mode", "package.json"), { name: "context-mode", version: "2.2.17" });
       const text = JSON.stringify({ packages: [s.pkgDir, { source: npm, extensions: [] }] });
       put(s.user, text);
       const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["pi"], runId: "p1495" });
@@ -115,6 +117,7 @@ createInterface({ input: process.stdin }).on("line", (l) => {
       assert.equal(reg?.ok, true, `${npm} ${JSON.stringify(reg)}`);
     }
     const s = sandbox(t);
+    put(path.join(s.agent, "npm", "node_modules", "context-mode", "package.json"), { name: "context-mode", version: "2.2.17" });
     put(s.user, { packages: [{ source: s.pkgDir, extensions: ["!pi/index.js"] }, { source: "npm:context-mode", extensions: [] }] });
     const a = await doctor(s);
     assert.equal(a.status, "FAIL", JSON.stringify(a, null, 2));
