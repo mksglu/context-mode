@@ -156,7 +156,7 @@ async function finish(input: ExecuteInput, ctx: ToolContext, r: RunResult, exitC
   // output with an intent keeps the whole OUTPUT_CAP budget.
   const label = sourceLabel(input.code);
   const budget = (fits ? OUTPUT_CAP : EXEC_PREVIEW_BYTES) - Buffer.byteLength(head, "utf8") - 2 - moreReserve(intent, label);
-  const db = await openDb(ctx.project);
+  const db = await openDb(ctx.project, { inCall: true }); // D-1457-INPROC-DEFER-4
   let picked: { text: string; more: string | null };
   try {
     const { sourceId } = indexText(db, ctx.project, ctx.sessionId, label, combined, "text");

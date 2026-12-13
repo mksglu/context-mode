@@ -1578,6 +1578,24 @@ describe("ADR-0020 plugins", () => {
         assert.equal(after.version, 9, "the in-process reads left user_version at 9");
         assert.equal(after.index, false);
       });
+
+      // D8 names ctx_upgrade as the fix for a stale schema; a host with no MCP server has only the in-process call.
+      test("#1457 " + kind + ": ctx_upgrade in process (the fix D8 names) builds the index once and keeps every row", async (t) => {
+        const saved = {};
+        for (const k of ["XDG_CONFIG_HOME", "OPENCODE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "PI_CONFIG_DIR"]) { saved[k] = process.env[k]; delete process.env[k]; }
+        t.after(() => { for (const [k, v] of Object.entries(saved)) if (v !== undefined) process.env[k] = v; });
+        const { repo, project } = await seed(kind, kind + "-upgrade");
+        const before = shape(project.dbPath);
+        assert.equal(before.version, 9);
+        const call = await host(kind, repo, "s-1457-inproc");
+        await call("ctx_upgrade", {});
+        const done = shape(project.dbPath);
+        assert.equal(done.version, 10, "ctx_upgrade ran the deferred step");
+        assert.equal(done.index, true);
+        assert.deepEqual(done.rows.slice(0, before.rows.length), before.rows, "every row stays the same");
+        const own = done.rows.slice(before.rows.length).filter((r) => r.tool === "ctx_upgrade");
+        assert.deepEqual(own.map((r) => [r.session_id, r.tool]), [["s-1457-inproc", "ctx_upgrade"]], "the call journals its own row");
+      });
     }
   });
 });

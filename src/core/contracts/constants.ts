@@ -692,6 +692,7 @@ export const D8_ORPHAN_HEALED_FIX = "run ctx_doctor again; D8 then reads PASS";
 export function D8_ORPHAN_MOVE_FAILED(detail: string, cause: string): string { return `${detail}; moving them aside failed: ${cause}`; }
 // D-ORPHAN-WAL-1: ctx_doctor keeps its report when its own journal row cannot be written; this one line says so.
 export const DOCTOR_TOOL_NAME = "ctx_doctor"; // the one tool whose reply survives a failed journal write
+export const UPGRADE_TOOL_NAME = "ctx_upgrade"; // with ctx_doctor, an in-process call whose row open runs every step (D-1457-INPROC-DEFER-4)
 export function JOURNAL_SKIPPED_LINE(cause: string): string { return `Journal row for this call skipped: ${cause}`; }
 export function D9_INDEX_DETAIL(sources: number, chunks: number): string { return `${sources} sources, ${chunks} chunks indexed`; }
 

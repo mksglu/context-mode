@@ -527,7 +527,7 @@ async function handler(input: CtxSearchInput, ctx: ToolContext): Promise<ToolRep
 // the bet as today (ADR-0027 section 12) and never changes the reply.
 async function recordLostBet(ctx: ToolContext, lost: LostBet): Promise<void> {
   try {
-    const w = await openDb(ctx.project);
+    const w = await openDb(ctx.project, { inCall: true }); // D-1457-INPROC-DEFER-4
     try {
       markLostBet(w, lost.sessionId, lost.key, "ordered-read", lost.source);
     } finally {

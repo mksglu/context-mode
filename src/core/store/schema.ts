@@ -173,8 +173,9 @@ CREATE INDEX IF NOT EXISTS idx_events_session_seq_state ON events(session_id, se
 `;
 
 // Ascending by version; step N brings the DB from N-1 to N. `indexesRows`: the step builds an index over the rows already
-// in events, so its cost grows with the table (D-1457-HOOK-DEFER-3: 28-32 s on a 113k-row store). An open inside the hook
-// budget stops before such a step; the next open outside it (the MCP server, ctx_doctor, ctx_upgrade) runs it.
+// in events, so its cost grows with the table (D-1457-HOOK-DEFER-3: 28-32 s on a 113k-row store). An open inside a hook or
+// a ctx_* tool call (in OpenCode and Pi that is the host's own thread, D-1457-INPROC-DEFER-4) stops before such a step;
+// the owner opens (the MCP server's journal, ctx_doctor, ctx_upgrade) run it.
 const MIGRATIONS: ReadonlyArray<{ version: number; sql: string; indexesRows?: true }> = [
   { version: 1, sql: DDL },
   { version: 2, sql: DDL_V2 },
@@ -188,10 +189,10 @@ const MIGRATIONS: ReadonlyArray<{ version: number; sql: string; indexesRows?: tr
   { version: 10, sql: DDL_V10, indexesRows: true },
 ];
 
-/** The version this open brings the DB to: SCHEMA_VERSION, or in a hook the version before the first pending step that
- *  indexes the existing rows. Every read works on that version: an index only makes a read faster. */
-function targetVersion(fromVersion: number, inHook: boolean): number {
-  if (!inHook) return SCHEMA_VERSION;
+/** The version this open brings the DB to: SCHEMA_VERSION, or inside a call the version before the first pending step
+ *  that indexes the existing rows. Every read works on that version: an index only makes a read faster. */
+function targetVersion(fromVersion: number, inCall: boolean): number {
+  if (!inCall) return SCHEMA_VERSION;
   let to = fromVersion;
   for (const step of MIGRATIONS) {
     if (step.version <= fromVersion) continue;
@@ -201,12 +202,17 @@ function targetVersion(fromVersion: number, inHook: boolean): number {
   return to;
 }
 
-export function applyMigrations(db: DatabaseSync, fromVersion: number, opts?: { inHook?: boolean }): void {
+/** D-1457-INPROC-DEFER-4: a read works on `version` when it is SCHEMA_VERSION or every step above it only builds an index. */
+export function readable(version: number): boolean {
+  return version <= SCHEMA_VERSION && MIGRATIONS.every((step) => step.version <= version || step.indexesRows === true);
+}
+
+export function applyMigrations(db: DatabaseSync, fromVersion: number, opts?: { inCall?: boolean }): void {
   if (fromVersion === SCHEMA_VERSION) return;
   if (fromVersion > SCHEMA_VERSION) {
     throw new CtxError("SCHEMA_STALE", { found: fromVersion, want: SCHEMA_VERSION });
   }
-  const to = targetVersion(fromVersion, opts?.inHook === true);
+  const to = targetVersion(fromVersion, opts?.inCall === true);
   if (to === fromVersion) return; // D-1457-HOOK-DEFER-3: no transaction, no write lock
   db.exec(PRAGMAS);
   db.exec("BEGIN IMMEDIATE");

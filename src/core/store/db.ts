@@ -21,7 +21,7 @@ import {
 } from "../contracts/constants.ts";
 import { CtxError } from "../contracts/errors.ts";
 import type { DbHandle, ProjectContext } from "../contracts/types.ts";
-import { applyMigrations } from "./schema.ts";
+import { applyMigrations, readable } from "./schema.ts";
 import { openReadOnlyHandle } from "./open-read.ts";
 
 export type { DbHandle } from "../contracts/types.ts";
@@ -133,13 +133,14 @@ function createAtomically(sqlite: SqliteModule, path: string): void {
 }
 
 // Read-write open + migrations (impl/02 §6.1 steps 5-7). Closes the handle on any error.
-// D-1457-HOOK-DEFER-3: a hook open skips a step that indexes the existing rows (applyMigrations, inHook).
-function openWritable(sqlite: SqliteModule, path: string, inHook: boolean): DatabaseSync {
+// D-1457-HOOK-DEFER-3, D-1457-INPROC-DEFER-4: an open inside a hook or a ctx_* tool call skips a step that indexes the
+// existing rows (applyMigrations, inCall).
+function openWritable(sqlite: SqliteModule, path: string, inCall: boolean): DatabaseSync {
   let raw: DatabaseSync | null = null;
   try {
     if (!existsSync(path)) createAtomically(sqlite, path);
     raw = new sqlite.DatabaseSync(path, { timeout: DB_TIMEOUT_MS });
-    applyMigrations(raw, readUserVersion(raw), { inHook });
+    applyMigrations(raw, readUserVersion(raw), { inCall });
     return raw;
   } catch (err) {
     if (raw) raw.close();
@@ -147,12 +148,13 @@ function openWritable(sqlite: SqliteModule, path: string, inHook: boolean): Data
   }
 }
 
-// Read-only open (D-M1-T5-1): never migrates; a schema other than SCHEMA_VERSION is SCHEMA_STALE.
+// Read-only open (D-M1-T5-1): never migrates; a schema no read works on is SCHEMA_STALE. D-1457-INPROC-DEFER-4: a store
+// whose only pending steps build an index (left so by a hook or a ctx_* call) reads as it is.
 function openReadOnly(sqlite: SqliteModule, path: string): DatabaseSync {
   const raw = openReadOnlyHandle(sqlite, path); // D-R44-OC-SQLITE-RO-1
   try {
     const found = readUserVersion(raw);
-    if (found !== SCHEMA_VERSION) throw new CtxError("SCHEMA_STALE", { found, want: SCHEMA_VERSION });
+    if (!readable(found)) throw new CtxError("SCHEMA_STALE", { found, want: SCHEMA_VERSION });
     return raw;
   } catch (err) {
     raw.close();
@@ -160,7 +162,8 @@ function openReadOnly(sqlite: SqliteModule, path: string): DatabaseSync {
   }
 }
 
-export async function openDb(project: ProjectContext, opts?: { readOnly?: boolean; inHook?: boolean }): Promise<DbHandle> {
+// inCall: the open runs inside a hook or a ctx_* tool call, so it stops before a step that indexes the existing rows.
+export async function openDb(project: ProjectContext, opts?: { readOnly?: boolean; inCall?: boolean }): Promise<DbHandle> {
   // Step 1: Node version gate.
   if (isBelow(process.version, NODE_MIN)) throw new CtxError("NODE_TOO_OLD", { v: process.version });
   const sqlite = await loadSqlite();
@@ -185,7 +188,7 @@ export async function openDb(project: ProjectContext, opts?: { readOnly?: boolea
       if (!existsSync(path)) openWritable(sqlite, path, false).close();
       raw = openReadOnly(sqlite, path);
     } else {
-      raw = openWritable(sqlite, path, opts?.inHook === true);
+      raw = openWritable(sqlite, path, opts?.inCall === true);
     }
     return { raw, projectKey: project.projectKey, path, ...(opts?.readOnly === true ? { readOnly: true } : {}) };
   } catch (err) {

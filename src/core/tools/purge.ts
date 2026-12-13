@@ -76,7 +76,7 @@ async function handler(input: CtxPurgeInput, ctx: ToolContext): Promise<ToolRepl
   if (scopes.length > 1) return reply(PURGE_MANY_SCOPES_LINE, true);
   const scope = scopes[0];
   try {
-    const db = await openDb(ctx.project);
+    const db = await openDb(ctx.project, { inCall: true }); // D-1457-INPROC-DEFER-4
     try {
       // Steps 2 and 6: one BEGIN IMMEDIATE; withWrite commits or rolls back.
       const rows = withWrite(db, (h) => purgeScope(h, scope, input));

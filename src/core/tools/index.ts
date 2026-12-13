@@ -127,7 +127,7 @@ async function handler(input: CtxIndexInput, ctx: ToolContext): Promise<ToolRepl
     const items = got.items.map((it) => ({ ...it, label: userLabel(it.label) }));
     const from = userLabel(got.from);
     // Steps 3-4: one sources row per text, written by ftsInsert in INDEX_WRITE_CHUNK batches.
-    const db = await openDb(ctx.project);
+    const db = await openDb(ctx.project, { inCall: true }); // D-1457-INPROC-DEFER-4
     let sources = 0;
     let chunks = 0;
     let bytes = 0;

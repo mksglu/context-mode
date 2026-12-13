@@ -243,7 +243,7 @@ export async function runBatch(input: unknown, ctx: ToolContext, boundMs: number
   const sandboxBytes = ran.reduce((n, r) => n + r.bytes, 0);
 
   try {
-    const db = await openDb(ctx.project);
+    const db = await openDb(ctx.project, { inCall: true }); // D-1457-INPROC-DEFER-4
     // D-BATCH-OWN-SOURCE-1: one label per call, so `source` in ctx_search names this call's output only.
     // Labels of older versions ("ctx_batch:<turn>") stay in the store and stay readable by `source`.
     const turnPrefix = LABEL_PREFIX + ctx.turn + LABEL_SEP;

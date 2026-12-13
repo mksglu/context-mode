@@ -949,11 +949,11 @@ describe("ADR-0002: a hook open never builds an index over the existing rows (#1
         applyMigrations(db, 0);
         db.exec("DROP INDEX " + STATE_IDX + "; DROP INDEX idx_events_call_id; ALTER TABLE events DROP COLUMN call_id; PRAGMA user_version = 8");
       }
-      applyMigrations(hookDb, 8, { inHook: true });
+      applyMigrations(hookDb, 8, { inCall: true });
       assert.equal(hookDb.prepare("PRAGMA user_version").get().user_version, 9);
       assert.ok(hookDb.prepare("SELECT 1 FROM pragma_table_info('events') WHERE name = 'call_id'").get() !== undefined);
       assert.equal(hookDb.prepare("SELECT name FROM sqlite_master WHERE name = ?").get(STATE_IDX), undefined);
-      applyMigrations(hookDb, 9, { inHook: true }); // nothing left for a hook: no transaction, no change
+      applyMigrations(hookDb, 9, { inCall: true }); // nothing left for a hook: no transaction, no change
       assert.equal(hookDb.prepare("PRAGMA user_version").get().user_version, 9);
       assert.equal(hookDb.isTransaction, false);
       applyMigrations(plain, 8);
