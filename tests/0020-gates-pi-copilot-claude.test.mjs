@@ -124,6 +124,50 @@ createInterface({ input: process.stdin }).on("line", (l) => {
     assert.ok(regDetail(a).includes(s.user) && regDetail(a).includes("pi/index.js"), regDetail(a));
   });
 
+  // #1506: a 1.x "npm:context-mode" in pi's npm dir (the spec the 1.0.169 README `pi install npm:context-mode` wrote) is
+  // a v1 finding (D-R38-PI-D4-1). Live (real pi 1.10.0, temp HOME): setup PASSed and changed nothing, doctor FAILed with
+  // "old context-mode entry, run: context-mode setup", round after round. Pi's own `pi update npm:context-mode` moves the
+  // npm dir to 2.x and keeps the entry (ADR-0019 D4: setup fixes what doctor reports, with the agent's own command).
+  function piV1(t, updateExit) {
+    const s = sandbox(t);
+    const log = path.join(s.root, "pi.log");
+    const npmPkg = path.join(s.agent, "npm", "node_modules", "context-mode", "package.json");
+    put(npmPkg, { name: "context-mode", version: "1.0.169" });
+    const update = updateExit === 0
+      ? `printf '%s' '{"name":"context-mode","version":"2.2.18"}' > "${npmPkg}"`
+      : `echo "npm error 404 Not Found" >&2; exit ${updateExit}`;
+    writeFileSync(path.join(s.root, "bin", "pi"), `#!/bin/sh\necho "$*" >> "${log}"\ncase "$1" in\n  list) echo "User packages:"; echo "  context-mode" ;;\n  install) exit 7 ;;\n  update) ${update} ;;\nesac\nexit 0\n`);
+    const text = JSON.stringify({ packages: ["npm:context-mode"] });
+    put(s.user, text);
+    const updates = () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter((l) => l.startsWith("update")) : []);
+    return { ...s, text, npmPkg, updates };
+  }
+
+  test("[#1506] setup runs pi's own `pi update npm:context-mode` on a 1.x npm entry, keeps the entry; doctor then PASSes", SKIP_SH, async (t) => {
+    const s = piV1(t, 0);
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["pi"], runId: "p1506" });
+    const a = res.agents[0];
+    assert.equal(a.status, "PASS", JSON.stringify(a, null, 2));
+    assert.deepEqual(s.updates(), ["update npm:context-mode"], "setup runs pi's own update for the one package");
+    assert.equal(JSON.parse(readFileSync(s.npmPkg, "utf8")).version, "2.2.18");
+    assert.equal(readFileSync(s.user, "utf8"), s.text, "the native npm entry stays");
+    const d = await doctor(s);
+    assert.equal(d.status, "PASS", JSON.stringify(d, null, 2));
+    assert.equal(s.updates().length, 1, "doctor runs no update");
+  });
+
+  test("[#1506] setup and doctor agree when `pi update npm:context-mode` exits 1: both FAIL and name that command", SKIP_SH, async (t) => {
+    const s = piV1(t, 1);
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["pi"], runId: "p1506f" });
+    const a = res.agents[0];
+    assert.equal(a.status, "FAIL", JSON.stringify(a, null, 2));
+    assert.ok(`${a.reason} ${a.fix ?? ""}`.includes("pi update npm:context-mode"), JSON.stringify(a, null, 2));
+    assert.equal(readFileSync(s.user, "utf8"), s.text, "setup keeps the user's entry");
+    const d = await doctor(s);
+    assert.equal(d.status, "FAIL", JSON.stringify(d, null, 2));
+    assert.equal(d.fix, "pi update npm:context-mode", JSON.stringify(d, null, 2));
+  });
+
   test("[D-NI-PI-GATE-1] doctor: a filter on another package is not ours -> PASS", SKIP_SH, async (t) => {
     const s = sandbox(t);
     put(s.user, { packages: [s.pkgDir, { source: "npm:other-pkg", extensions: [] }] });
