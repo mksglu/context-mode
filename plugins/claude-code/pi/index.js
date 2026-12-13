@@ -11650,7 +11650,7 @@ var DECISION_ANSWERS_KEY = "answers";
 var DECISION_OPTION_KEY = "option";
 var DECISION_LABEL_JOIN = " | ";
 var RELEASE_REPO_URL = "https://github.com/mksglu/context-mode.git";
-var BUNDLE_SHA = true ? "feb0fccd78fa7c833e6f7d1234d328ef8c0ea7c5" : void 0;
+var BUNDLE_SHA = true ? "9bfb7cee7bf5ebc8d83eab44e86b128666be2d0a" : void 0;
 var DOCTOR_CHECK_ORDER = Object.freeze(["D1", "D2", "D3", "D4", "D5", "D5b", "D6", "D7", "D8", "D9", "D10", "D11"]);
 var DOCTOR_LABEL = Object.freeze({
   D1: "version",
@@ -64321,7 +64321,7 @@ function installExitGuard(opts) {
 }
 
 // src/core/store/cleanup.ts
-import { existsSync as existsSync24, readdirSync as readdirSync12, rmSync as rmSync8 } from "node:fs";
+import { existsSync as existsSync24, readdirSync as readdirSync12, rmSync as rmSync8, statSync as statSync11 } from "node:fs";
 import { join as join28 } from "node:path";
 function deleteSource(raw, id) {
   raw.prepare("DELETE FROM sources WHERE id = ?").run(id);
@@ -64364,7 +64364,9 @@ function openForSweep(dbPath, projectKey) {
   if (sqlite === void 0) throw new CtxError("NO_SQLITE");
   const raw = new sqlite.DatabaseSync(dbPath, { timeout: DB_TIMEOUT_MS });
   try {
-    applyMigrations(raw, userVersion(raw), { inCall: true });
+    const found = userVersion(raw);
+    if (found === 0) applyMigrations(raw, 0);
+    else if (found > SCHEMA_VERSION) throw new CtxError("SCHEMA_STALE", { found, want: SCHEMA_VERSION });
   } catch (err) {
     raw.close();
     throw err;
@@ -64377,9 +64379,14 @@ function lastAccess(raw) {
   ).get();
   return row5.t;
 }
+function changedSince(dbPath, cutoff) {
+  return [dbPath, dbPath + DB_WAL_SUFFIX].some((f) => (statSync11(f, { throwIfNoEntry: false })?.mtimeMs ?? 0) >= cutoff);
+}
 function sweepOne(configDir, projectKey, cutoff) {
   const dir = join28(configDir, PROJECTS_DIR_NAME, projectKey);
-  const db = openForSweep(join28(dir, DB_FILE_NAME), projectKey);
+  const dbPath = join28(dir, DB_FILE_NAME);
+  if (changedSince(dbPath, cutoff)) return false;
+  const db = openForSweep(dbPath, projectKey);
   let dead;
   try {
     dead = withWrite(db, (h) => listLiveOwners(configDir, projectKey).length === 0 && lastAccess(h.raw) < cutoff);
