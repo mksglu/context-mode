@@ -960,6 +960,8 @@ export const V1_STATUSLINE_COMMAND = "context-mode statusline"; // report only, 
 export const V1_PI_PACKAGE = "npm:context-mode";
 // D-R38-PI-D4-1: Pi's managed npm dir <agentDir>/npm/node_modules/<name> (package-manager.js getManagedNpmInstallPath).
 export const PI_NPM_DIR = "npm";
+// #1506 D-1506-PI-NPM-UPDATE-1: pi's own update for that one npm package. Setup runs it on a 1.x npm dir; doctor names it.
+export const PI_NPM_UPDATE_ARGS: readonly string[] = Object.freeze(["update", V1_PI_PACKAGE]);
 export const PI_NODE_MODULES_DIR = "node_modules";
 export const PI_PACKAGE_JSON_FILE = "package.json";
 export const PI_LIST_COMMAND = "pi list"; // D-R38-PI-CMD-1: Pi's own command that lists installed packages
