@@ -3,7 +3,8 @@
 import { describe, test } from "node:test";
 import { CONC } from "./_lib/concurrency.mjs";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path, { join } from "node:path";
 import { dataRootOf, resolveConfigDir } from "../src/core/project/config-dir.ts";
@@ -840,6 +841,130 @@ describe("ADR-0002: schema", { concurrency: CONC }, () => {
       db.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("ADR-0002: a hook open never builds an index over the existing rows (#1457)", { concurrency: CONC }, () => {
+  // #1457 follow-up, reported by @Lcstyle: the v10 step (CREATE INDEX idx_events_session_seq_state) ran inside the first
+  // hook that opened a version-9 store: 28.1 s and 31.8 s on a 112,933-row store, far over the host's 5 s hook limit. A
+  // killed hook rolls the step back, so the next hook builds again, and the killed hook's own row is lost. The hook path
+  // must keep a version-9 store at 9 (an older build keeps working on it) and read it as it is; an open outside the hook
+  // budget (the MCP server, doctor, ctx_upgrade) runs the step. Spawns the real hook entry with the Claude Code payload.
+  const ENTRY = join(import.meta.dirname, "..", "src", "entries", "hook.ts");
+  const STATE_IDX = "idx_events_session_seq_state";
+
+  function hook(home, repo, payload) {
+    const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, CLAUDE_PROJECT_DIR: repo };
+    const input = JSON.stringify({ cwd: repo, transcript_path: join(home, "t.jsonl"), permission_mode: "default", ...payload });
+    const r = spawnSync(process.execPath, [ENTRY, "--agent", "claude-code"], { input, cwd: repo, env, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  }
+
+  function projectOf(dbPath, repo) {
+    const projectDir = path.dirname(dbPath);
+    return { projectKey: path.basename(projectDir), projectDir, dbPath, worktree: repo, containmentRoot: repo, agent: "claude-code", source: "env:CLAUDE_PROJECT_DIR" };
+  }
+
+  function shape(dbPath) {
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      return {
+        version: db.prepare("PRAGMA user_version").get().user_version,
+        index: db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?").get(STATE_IDX) !== undefined,
+        rows: db.prepare("SELECT * FROM events ORDER BY seq").all(),
+      };
+    } finally {
+      db.close();
+    }
+  }
+
+  // A version-9 store as 2.2.13 left it: every table, no state read index, one session with prompt, cmd (one body in
+  // three is 9,000 B, an overflow page chain), failing cmd, edit and decision rows, plus rows of another session.
+  function seedV9(root, sid) {
+    const home = join(root, "home");
+    const repo = join(root, "repo");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(repo, { recursive: true });
+    execFileSync("git", ["init", "-q", repo]);
+    hook(home, repo, { session_id: "boot", hook_event_name: "SessionStart", source: "startup" });
+    const base = join(home, ".context-mode", "projects");
+    const dbPath = join(base, readdirSync(base)[0], "context.db");
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec("DROP INDEX " + STATE_IDX + "; PRAGMA user_version = 9");
+      const ins = db.prepare("INSERT INTO events(session_id, worktree, agent, kind, tool, key, path, ok, body, turn, created_at, accessed_at) VALUES (?, ?, 'claude-code', ?, ?, ?, ?, ?, ?, ?, 1, 1)");
+      for (let t = 1; t <= 24; t++) {
+        for (const s of [sid, "s-other"]) {
+          ins.run(s, repo, "prompt", null, null, null, 1, "step " + t + " of the export", t);
+          ins.run(s, repo, "cmd", "Bash", "Bash: npm test -- " + (t % 4), null, t % 5 === 0 ? 0 : 1, (t % 3 === 0 ? "x" : "y").repeat(t % 3 === 0 ? 9000 : 40), t);
+          ins.run(s, repo, "edit", "Edit", null, join(repo, "src", "f" + (t % 6) + ".ts"), 1, "", t);
+          if (t % 7 === 0) ins.run(s, repo, "decision", null, "q" + (t % 2), null, 1, "Q: which db? → A: sqlite " + t, t);
+        }
+      }
+    } finally {
+      db.close();
+    }
+    return { home, repo, dbPath };
+  }
+
+  test("#1457: UserPromptSubmit on a version-9 store journals its prompt, leaves user_version 9 and builds no index; D8 says stale until the server open runs the step", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "cm-1457-defer-")));
+    try {
+      const sid = "s-1457-defer";
+      const { home, repo, dbPath } = seedV9(root, sid);
+      const before = shape(dbPath);
+      assert.equal(before.version, 9);
+      assert.equal(before.index, false);
+      hook(home, repo, { session_id: sid, hook_event_name: "UserPromptSubmit", prompt: "next step please" });
+      const after = shape(dbPath);
+      assert.equal(after.version, 9, "the hook left user_version at 9: an older build keeps working on this store");
+      assert.equal(after.index, false, "the hook built no " + STATE_IDX + ": the build waits for an open outside the hook budget");
+      assert.deepEqual(after.rows.slice(0, before.rows.length), before.rows, "every row stays the same");
+      assert.deepEqual(after.rows.slice(before.rows.length).map((r) => [r.session_id, r.kind, r.body]), [[sid, "prompt", "next step please"]]);
+      const project = projectOf(dbPath, repo);
+      const pending = await checkDb(project);
+      assert.equal(pending.row.status, "FAIL");
+      assert.equal(pending.row.detail, "stale schema (v9, expected v10)");
+      assert.equal(pending.schemaStale, true);
+      const h = await openDb(project); // the open of the MCP server, doctor and ctx_upgrade: no hook budget
+      closeDb(h);
+      const done = shape(dbPath);
+      assert.equal(done.version, SCHEMA_VERSION);
+      assert.equal(done.index, true);
+      assert.deepEqual(done.rows, after.rows);
+      const now = await checkDb(project);
+      assert.equal(now.row.status, "PASS", now.row.detail);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("#1457: SessionStart(compact) on a version-9 store sends the same state block as on the store with the index, and builds no index", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "cm-1457-compact-")));
+    try {
+      const sid = "s-1457-compact";
+      const { home, repo, dbPath } = seedV9(root, sid);
+      // The same store already at v10: a second HOME with the same repo resolves to the same project key.
+      const home10 = join(root, "home10");
+      const db10 = join(home10, path.relative(home, dbPath));
+      mkdirSync(path.dirname(db10), { recursive: true });
+      const src = new DatabaseSync(dbPath);
+      try { src.exec("VACUUM INTO '" + db10.replaceAll("'", "''") + "'"); } finally { src.close(); }
+      const v10 = new DatabaseSync(db10);
+      try { applyMigrations(v10, 9); } finally { v10.close(); }
+      assert.equal(shape(db10).index, true);
+      const ev = { session_id: sid, hook_event_name: "SessionStart", source: "compact" };
+      const want = hook(home10, repo, ev);
+      assert.ok(want.includes("context_mode_state"), want);
+      const got = hook(home, repo, ev);
+      const after = shape(dbPath);
+      assert.equal(after.version, 9, "the compact hook left user_version at 9");
+      assert.equal(after.index, false, "the compact hook built no " + STATE_IDX);
+      assert.equal(got, want, "the state block bytes are the same without the index");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });
