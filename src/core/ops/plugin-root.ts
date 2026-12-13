@@ -94,6 +94,15 @@ function enabledPlugins(claudeDir: string, project: string | undefined): Record<
   return out;
 }
 
+/** #1508 D-1508-CC-LIST-DISK-1: the user entry Claude Code recorded for this plugin whose installPath is on disk (what
+ *  `claude plugin install` wrote), and whether settings enable it (only `true` counts, D-DOC-D3-SCOPE-1). */
+export interface LiveClaudeInstall { key: string; installPath: string; enabled: boolean; }
+export function liveClaudeInstall(claudeDir: string, project: string | undefined): LiveClaudeInstall | undefined {
+  const record = readOrNull(join(claudeDir, HOST_PLUGINS_DIR_NAME, INSTALLED_PLUGINS_FILE));
+  const live = record === null ? undefined : recordedInstalls(record).find((r) => !PROJECT_PLUGIN_SCOPES.includes(r.scope) && existsSync(r.installPath));
+  return live && { key: live.key, installPath: live.installPath, enabled: enabledPlugins(claudeDir, project)[live.key] === true };
+}
+
 /** D-DOC-D3-SCOPE-1: the marketplace root Claude Code uses for this project, or the live installs when it cannot be told. */
 export type MarketplaceChoice = { root: string } | { installs: RecordedInstall[] } | { record: false };
 

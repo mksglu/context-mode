@@ -22,6 +22,7 @@ import { nodeTooOld } from "../core/hooks/fallback.ts";
 import { ADAPTERS, getAdapter } from "../adapters/table.ts";
 import type { AgentId, HostConfigFormat, V1Finding } from "../core/contracts/types.ts";
 import { detectV1, opencodeBareLoadsV1 } from "../core/ops/detect-v1.ts";
+import { liveClaudeInstall } from "../core/ops/plugin-root.ts";
 import { channelOf, compareVersions } from "../core/ops/doctor-env.ts";
 import { isNativeOpencodeEntry, opencodeMcpOwn, OPENCODE_PACKAGE_DIR_HINT, opencodeDirPlugin, opencodeDirPlugins, opencodePluginDirs, opencodeProjectDir } from "../core/ops/doctor-config.ts";
 import { atomicWriteFile, renameWithRetry, unlinkWithRetry } from "../core/ops/atomic-file.ts";
@@ -696,6 +697,17 @@ function listState(row: CheckRow, ctx: SetupContext): ListState {
       return linksHere(rec, ctx.pkgDir)
         ? { check: { name: "list", ok: true, warn: true, detail: `${late}; context-mode checked the link in ${rec.file} on disk` }, status: undefined, noList: true }
         : { check: { name: "list", ok: false, detail: `${late}, and ${rec.file} does not link ${ctx.pkgDir}; run it in a terminal` }, status: undefined };
+    }
+    // #1508 D-1508-CC-LIST-DISK-1 (as #1476): Claude Code's list ran past the budget on a slow host. The user entry
+    // `claude plugin install` wrote to installed_plugins.json, with its installPath on disk, is what Claude Code loads, and
+    // enabledPlugins in settings.json is its status: with it the list check is a WARN that names the timeout and the file;
+    // without it the check stays red, so setup installs and doctor says "not set up".
+    const c = row.copy;
+    if (c) {
+      const live = liveClaudeInstall(claudeDirOf(env, ctx.home), process.cwd());
+      return live
+        ? { check: { name: "list", ok: true, warn: true, detail: `${late}; context-mode checked the ${live.key} entry in ${c.file} on disk` }, status: live.enabled ? "enabled" : "disabled" }
+        : { check: { name: "list", ok: false, detail: `${late}, and ${c.file} has no ${c.plugin} entry whose installPath is on disk; run it in a terminal` }, status: undefined };
     }
     return { check: { name: "list", ok: false, detail: `${late}; run it in a terminal` }, status: undefined };
   }
