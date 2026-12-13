@@ -45,9 +45,10 @@ function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** The project store with the hook's short lock wait. */
+/** The project store with the hook's short lock wait. D-1457-HOOK-DEFER-3: the open skips a migration step that indexes
+ *  the existing rows; the store keeps its version and every read works on it. */
 export async function hookDb(project: ProjectContext): Promise<DbHandle> {
-  const db = await openDb(project);
+  const db = await openDb(project, { inHook: true });
   db.raw.exec("PRAGMA busy_timeout = " + String(HOOK_BUSY_MS));
   return db;
 }

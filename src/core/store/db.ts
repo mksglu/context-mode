@@ -130,12 +130,13 @@ function createAtomically(sqlite: SqliteModule, path: string): void {
 }
 
 // Read-write open + migrations (impl/02 §6.1 steps 5-7). Closes the handle on any error.
-function openWritable(sqlite: SqliteModule, path: string): DatabaseSync {
+// D-1457-HOOK-DEFER-3: a hook open skips a step that indexes the existing rows (applyMigrations, inHook).
+function openWritable(sqlite: SqliteModule, path: string, inHook: boolean): DatabaseSync {
   let raw: DatabaseSync | null = null;
   try {
     if (!existsSync(path)) createAtomically(sqlite, path);
     raw = new sqlite.DatabaseSync(path, { timeout: DB_TIMEOUT_MS });
-    applyMigrations(raw, readUserVersion(raw));
+    applyMigrations(raw, readUserVersion(raw), { inHook });
     return raw;
   } catch (err) {
     if (raw) raw.close();
@@ -156,7 +157,7 @@ function openReadOnly(sqlite: SqliteModule, path: string): DatabaseSync {
   }
 }
 
-export async function openDb(project: ProjectContext, opts?: { readOnly?: boolean }): Promise<DbHandle> {
+export async function openDb(project: ProjectContext, opts?: { readOnly?: boolean; inHook?: boolean }): Promise<DbHandle> {
   // Step 1: Node version gate.
   if (isBelow(process.version, NODE_MIN)) throw new CtxError("NODE_TOO_OLD", { v: process.version });
   const sqlite = await loadSqlite();
@@ -178,10 +179,10 @@ export async function openDb(project: ProjectContext, opts?: { readOnly?: boolea
     let raw: DatabaseSync;
     if (opts?.readOnly === true) {
       // A read-only open cannot create the file; the first open of a project creates it once.
-      if (!existsSync(path)) openWritable(sqlite, path).close();
+      if (!existsSync(path)) openWritable(sqlite, path, false).close();
       raw = openReadOnly(sqlite, path);
     } else {
-      raw = openWritable(sqlite, path);
+      raw = openWritable(sqlite, path, opts?.inHook === true);
     }
     return { raw, projectKey: project.projectKey, path, ...(opts?.readOnly === true ? { readOnly: true } : {}) };
   } catch (err) {

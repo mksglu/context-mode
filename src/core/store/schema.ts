@@ -172,8 +172,10 @@ export const DDL_V10: string = `
 CREATE INDEX IF NOT EXISTS idx_events_session_seq_state ON events(session_id, seq, kind, ok, path, turn);
 `;
 
-// Ascending by version; step N brings the DB from N-1 to N.
-const MIGRATIONS: ReadonlyArray<{ version: number; sql: string }> = [
+// Ascending by version; step N brings the DB from N-1 to N. `indexesRows`: the step builds an index over the rows already
+// in events, so its cost grows with the table (D-1457-HOOK-DEFER-3: 28-32 s on a 113k-row store). An open inside the hook
+// budget stops before such a step; the next open outside it (the MCP server, ctx_doctor, ctx_upgrade) runs it.
+const MIGRATIONS: ReadonlyArray<{ version: number; sql: string; indexesRows?: true }> = [
   { version: 1, sql: DDL },
   { version: 2, sql: DDL_V2 },
   { version: 3, sql: DDL_V3 },
@@ -183,21 +185,36 @@ const MIGRATIONS: ReadonlyArray<{ version: number; sql: string }> = [
   { version: 7, sql: DDL_V7 },
   { version: 8, sql: DDL_V8 },
   { version: 9, sql: DDL_V9 },
-  { version: 10, sql: DDL_V10 },
+  { version: 10, sql: DDL_V10, indexesRows: true },
 ];
 
-export function applyMigrations(db: DatabaseSync, fromVersion: number): void {
+/** The version this open brings the DB to: SCHEMA_VERSION, or in a hook the version before the first pending step that
+ *  indexes the existing rows. Every read works on that version: an index only makes a read faster. */
+function targetVersion(fromVersion: number, inHook: boolean): number {
+  if (!inHook) return SCHEMA_VERSION;
+  let to = fromVersion;
+  for (const step of MIGRATIONS) {
+    if (step.version <= fromVersion) continue;
+    if (step.indexesRows === true) break;
+    to = step.version;
+  }
+  return to;
+}
+
+export function applyMigrations(db: DatabaseSync, fromVersion: number, opts?: { inHook?: boolean }): void {
   if (fromVersion === SCHEMA_VERSION) return;
   if (fromVersion > SCHEMA_VERSION) {
     throw new CtxError("SCHEMA_STALE", { found: fromVersion, want: SCHEMA_VERSION });
   }
+  const to = targetVersion(fromVersion, opts?.inHook === true);
+  if (to === fromVersion) return; // D-1457-HOOK-DEFER-3: no transaction, no write lock
   db.exec(PRAGMAS);
   db.exec("BEGIN IMMEDIATE");
   try {
     for (const step of MIGRATIONS) {
-      if (step.version > fromVersion) db.exec(step.sql);
+      if (step.version > fromVersion && step.version <= to) db.exec(step.sql);
     }
-    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+    db.exec(`PRAGMA user_version = ${to}`);
     db.exec("COMMIT");
   } catch (err) {
     // A failed BEGIN (busy past DB_TIMEOUT_MS) opens no transaction; a bare ROLLBACK would throw

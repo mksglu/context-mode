@@ -941,6 +941,30 @@ describe("ADR-0002: a hook open never builds an index over the existing rows (#1
     }
   });
 
+  test("#1457: a hook open on a version-8 store runs the v9 step (hooks write call_id) and stops before the v10 index; a plain open runs both", () => {
+    const hookDb = new DatabaseSync(":memory:");
+    const plain = new DatabaseSync(":memory:");
+    try {
+      for (const db of [hookDb, plain]) {
+        applyMigrations(db, 0);
+        db.exec("DROP INDEX " + STATE_IDX + "; DROP INDEX idx_events_call_id; ALTER TABLE events DROP COLUMN call_id; PRAGMA user_version = 8");
+      }
+      applyMigrations(hookDb, 8, { inHook: true });
+      assert.equal(hookDb.prepare("PRAGMA user_version").get().user_version, 9);
+      assert.ok(hookDb.prepare("SELECT 1 FROM pragma_table_info('events') WHERE name = 'call_id'").get() !== undefined);
+      assert.equal(hookDb.prepare("SELECT name FROM sqlite_master WHERE name = ?").get(STATE_IDX), undefined);
+      applyMigrations(hookDb, 9, { inHook: true }); // nothing left for a hook: no transaction, no change
+      assert.equal(hookDb.prepare("PRAGMA user_version").get().user_version, 9);
+      assert.equal(hookDb.isTransaction, false);
+      applyMigrations(plain, 8);
+      assert.equal(plain.prepare("PRAGMA user_version").get().user_version, SCHEMA_VERSION);
+      assert.ok(plain.prepare("SELECT name FROM sqlite_master WHERE name = ?").get(STATE_IDX) !== undefined);
+    } finally {
+      hookDb.close();
+      plain.close();
+    }
+  });
+
   test("#1457: SessionStart(compact) on a version-9 store sends the same state block as on the store with the index, and builds no index", async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "cm-1457-compact-")));
     try {
