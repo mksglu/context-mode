@@ -1204,6 +1204,94 @@ describe("ADR-0009 section 7: memory recall", { concurrency: CONC }, () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  // #1504 (@Lcstyle): recall fills its budget with journal rows first; the line units get the bytes left. In 20 of 55 real
+  // prompts under 64 B were left, no unit got in, and the unit ranking (seconds on a large store) was spent for nothing.
+  // A unit line is "@" + label + " line " + (ord + 1) + ":\n" + body plus its newline: at least 12 B more than the
+  // shortest label of this session's outputs (ord 0 gives "1", a unit body is one byte or more). When `room` is under
+  // that, no unit can fit, so recall does not rank. Seam: the line_units index is broken, so any read of it fails.
+  test("#1504 recall/no-room-no-rank: when the bytes left cannot hold the shortest unit line, recall does not read the unit index", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-units-room-"));
+    const key = "m".repeat(16);
+    const project = { projectKey: key, projectDir: join(root, "projects", key), dbPath: join(root, "projects", key, "context.db"), worktree: root, agent: "claude-code" };
+    const db = await openDb(project);
+    try {
+      const line = (k, i) => "step " + i + " of the release pipeline on runner " + (i % 5) + " took " + ((k * 7 + i) % 13) + " s";
+      const labels = [];
+      for (let k = 0; k < 6; k++) {
+        const label = "Bash:cat build" + k + ".log#toolu_" + "x".repeat(k);
+        labels.push(label);
+        const units = Array.from({ length: 200 }, (_, i) => ({ ord: i, body: line(k, i) }));
+        const { sourceId } = indexText(db, project, "long", label, units.map((u) => u.body).join("\n"), "text");
+        insertUnits(db, sourceId, "long", units);
+      }
+      const ASK = "why did the release pipeline stall on runner 3";
+      const ALL = Number.MAX_SAFE_INTEGER;
+      const shortest = Math.min(...labels.map((l) => Buffer.byteLength(l, "utf8")));
+      const want = queryUnits(db, "long", ASK, 64);
+      assert.equal(want.length, 64);
+      // Golden: with room for a unit line, the same units as before (scores, order, rows).
+      assert.deepEqual(queryUnits(db, "long", ASK, 64, ALL, { room: shortest + 12 }), want);
+      assert.deepEqual(queryUnits(db, "long", ASK, 64, ALL, { room: RECALL_BUDGET_BYTES }), want);
+      const w = new DatabaseSync(project.dbPath, { defensive: false });
+      try { w.exec("DELETE FROM line_units_data WHERE id > 10"); } finally { w.close(); }
+      let got = null;
+      assert.doesNotThrow(() => { got = queryUnits(db, "long", ASK, 64, ALL, { room: shortest + 11 }); }, "recall read the unit index with no room for a unit line");
+      assert.deepEqual(got, []);
+      assert.deepEqual(queryUnits(db, "long", ASK, 64, ALL, { room: 0 }), []);
+      // With room for the shortest possible line the ranking runs (so the broken index shows).
+      assert.throws(() => queryUnits(db, "long", ASK, 64, ALL, { room: shortest + 12 }), /corrupt|malformed/i);
+    } finally {
+      closeDb(db);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // #1504 (@Lcstyle): one bm25 pass over 713,000 matching line units took 4.3-8.9 s, past the 5 s hook limit, so the host
+  // dropped the whole answer, recall rows too. The ranking stops at its `deadline` (a performance.now() time) and then
+  // gives no units: a partial ranking would give lower units than the full one, so it gives none. With time left it gives
+  // the same units as an unbounded ranking.
+  test("#1504 recall/rank-deadline: the unit ranking stops at its deadline with no units, and with time left gives the same units", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-units-deadline-"));
+    const key = "d".repeat(16);
+    const project = { projectKey: key, projectDir: join(root, "projects", key), dbPath: join(root, "projects", key, "context.db"), worktree: root, agent: "claude-code" };
+    const db = await openDb(project);
+    try {
+      const PLANTED = "walrusbeam deploy rolled back after 41 health check failures on canary-3";
+      const line = (k, i) => "step " + i + " of the release pipeline on runner " + (i % 5) + " trace" + " ffff".repeat((k * 37 + i * 11) % 97);
+      // 80 outputs of 1,500 units in one session, every unit a match: 120,000 matches to rank.
+      for (let k = 0; k < 80; k++) {
+        const units = Array.from({ length: 1500 }, (_, i) => ({ ord: i, body: k === 41 && i === 7 ? PLANTED : line(k, i) }));
+        const { sourceId } = indexText(db, project, "long", "Bash:cat build" + k + ".log#toolu_" + k, units.slice(0, 20).map((u) => u.body).join("\n"), "text");
+        insertUnits(db, sourceId, "long", units);
+      }
+      const ASK = "why did the walrusbeam deploy roll back on the release pipeline runner";
+      const ALL = Number.MAX_SAFE_INTEGER;
+      const median = (f) => {
+        const t = [];
+        for (let i = 0; i < 5; i++) { const a = performance.now(); f(); t.push(performance.now() - a); }
+        return t.sort((a, b) => a - b)[2];
+      };
+      const want = queryUnits(db, "long", ASK, 64);
+      assert.equal(want.length, 64);
+      assert.equal(want[0].body, PLANTED);
+      const full = median(() => queryUnits(db, "long", ASK, 64));
+      // Golden: a deadline that is not reached changes nothing.
+      assert.deepEqual(queryUnits(db, "long", ASK, 64, ALL, { deadline: performance.now() + 60_000 }), want);
+      assert.deepEqual(queryUnits(db, "long", ASK, 64, ALL, { room: RECALL_BUDGET_BYTES, deadline: performance.now() + 60_000 }), want);
+      // A deadline a tenth of the way into the ranking: no units, and the call returns well before a full ranking would.
+      const got = [];
+      const bounded = median(() => { got.push(queryUnits(db, "long", ASK, 64, ALL, { deadline: performance.now() + full / 10 })); });
+      assert.ok(got.every((g) => Array.isArray(g) && g.length === 0), "a ranking past its deadline gave units: " + got.map((g) => g.length).join(","));
+      assert.ok(bounded < full / 2, `bounded ${bounded.toFixed(1)} ms, full ranking ${full.toFixed(1)} ms`);
+      assert.deepEqual(queryUnits(db, "long", ASK, 64, ALL, { deadline: performance.now() - 1 }), []);
+      // The statement stopped by the deadline leaves nothing behind: the next ranking is whole.
+      assert.deepEqual(queryUnits(db, "long", ASK, 64), want);
+    } finally {
+      closeDb(db);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("ADR-0009 section 7: recall read cost (#1505)", { concurrency: CONC }, () => {
