@@ -4,7 +4,7 @@ import { describe, test } from "node:test";
 import { CONC } from "./_lib/concurrency.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path, { join } from "node:path";
 import { dataRootOf, resolveConfigDir } from "../src/core/project/config-dir.ts";
@@ -1475,6 +1475,11 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
     );
   }
 
+  // A project nobody touched since ts: its store files carry that time too (the sweep reads the rows of such a store).
+  function ageFiles(dbPath, ts) {
+    for (const f of [dbPath, dbPath + "-wal", dbPath + "-shm"]) if (existsSync(f)) utimesSync(f, new Date(ts), new Date(ts));
+  }
+
   test("[M1] GP8/cleanup-dead-owner-old-deleted: cleanupProject deletes rows older than RETENTION_IDLE_DAYS with no live owner", async () => {
     const root = mkdtempSync(join(tmpdir(), "cm-cleanup-"));
     try {
@@ -1537,6 +1542,7 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
       const oldTs = Date.now() - (C.PROJECT_DEAD_IDLE_DAYS + 100) * C.MS_PER_DAY;
       insertSource(db, { session_id: "s1", accessed_ts: oldTs });
       closeDb(db);
+      ageFiles(project.dbPath, oldTs);
 
       const deleted = sweepDeadProjects(configDir);
       assert.equal(deleted.includes(project.projectKey), false);
@@ -1555,6 +1561,7 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
       const oldTs = Date.now() - (C.PROJECT_DEAD_IDLE_DAYS + 1) * C.MS_PER_DAY;
       insertSource(db, { session_id: "s1", accessed_ts: oldTs });
       closeDb(db);
+      ageFiles(project.dbPath, oldTs);
       // No owners/ dir written at all -> no live owners.
 
       const deleted = sweepDeadProjects(configDir);
@@ -1606,6 +1613,7 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
       const recentTs = Date.now() - 1 * C.MS_PER_DAY;
       insertSource(db, { session_id: "s1", accessed_ts: recentTs });
       closeDb(db);
+      ageFiles(project.dbPath, Date.now() - (C.PROJECT_DEAD_IDLE_DAYS + 1) * C.MS_PER_DAY); // the rows decide, not the file times
 
       const deleted = sweepDeadProjects(configDir);
       assert.equal(deleted.includes(project.projectKey), false);
@@ -1629,11 +1637,131 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
       const oldTs = Date.now() - (C.PROJECT_DEAD_IDLE_DAYS + 1) * C.MS_PER_DAY;
       insertSource(db, { session_id: "s1", accessed_ts: oldTs });
       closeDb(db);
+      ageFiles(join(corruptDir, "context.db"), oldTs); // old file times: the sweep tries to read it
+      ageFiles(okProject.dbPath, oldTs);
 
       const deleted = sweepDeadProjects(configDir);
       assert.ok(deleted.includes(okProject.projectKey));
       assert.ok(existsSync(corruptDir)); // corrupt one is skipped, not deleted
     } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // #1457 follow-up 4, reported by @Lcstyle: the first ctx_* call of the MCP server runs this sweep over every OTHER
+  // project in the data folder. openForSweep ran every pending schema step, so each version-9 store got the v10 index
+  // build (about 1.6 s per 113k-row store) inside that first call, and lastAccess read each whole file (MAX(created_at)
+  // has no index; about 1 s per 328 MB store, cold). Only the store's own server builds its index (ADR-0002 decision 2,
+  // "Hook opens", "Tool-call opens"); the sweep reads a store as it is, and a store whose files changed inside the
+  // window is in use, so the sweep keeps it without reading its rows.
+  const SWEEP_STATE_IDX = "idx_events_session_seq_state";
+
+  // Another project's store as 2.2.13 left it: version 9, no state read index, a source and events (one body in three
+  // is 9,000 B, an overflow chain) all last touched at ts.
+  async function seedSweepV9(configDir, projectKey, ts) {
+    const project = fakeProjectUnderConfig(configDir, projectKey);
+    const db = await openDb(project);
+    db.raw.exec("DROP INDEX " + SWEEP_STATE_IDX + "; PRAGMA user_version = 9");
+    insertSource(db, { session_id: "s1", accessed_ts: ts });
+    const ins = db.raw.prepare("INSERT INTO events(session_id, worktree, agent, kind, tool, key, path, ok, body, turn, created_at, accessed_at) VALUES ('s1', 'w', 'claude-code', ?, ?, ?, NULL, 1, ?, ?, ?, ?)");
+    for (let t = 1; t <= 12; t++) {
+      ins.run("prompt", null, null, "step " + t, t, ts, ts);
+      ins.run("cmd", "Bash", "Bash: npm test", (t % 3 === 0 ? "x" : "y").repeat(t % 3 === 0 ? 9000 : 40), t, ts, ts);
+    }
+    closeDb(db);
+    return project;
+  }
+
+  function sweepShape(dbPath) {
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      return {
+        version: db.prepare("PRAGMA user_version").get().user_version,
+        index: db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?").get(SWEEP_STATE_IDX) !== undefined,
+        events: db.prepare("SELECT * FROM events ORDER BY seq").all(),
+        sources: db.prepare("SELECT * FROM sources ORDER BY id").all(),
+      };
+    } finally {
+      db.close();
+    }
+  }
+
+  test("#1457: sweepDeadProjects reads another project's version-9 store as it is: user_version stays 9, no state read index, every row the same", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-sweep-v9-"));
+    const configDir = join(root, "cm-config");
+    try {
+      const project = await seedSweepV9(configDir, "a1".repeat(8), Date.now() - 1 * C.MS_PER_DAY);
+      ageFiles(project.dbPath, Date.now() - (C.PROJECT_DEAD_IDLE_DAYS + 1) * C.MS_PER_DAY); // old files: the sweep reads the rows
+      const before = sweepShape(project.dbPath);
+      assert.equal(before.version, 9);
+      assert.equal(before.index, false);
+      const deleted = sweepDeadProjects(configDir);
+      assert.deepEqual(deleted, [], "the rows are inside the window: the project stays");
+      const after = sweepShape(project.dbPath);
+      assert.equal(after.version, 9, "the sweep left user_version at 9: only the store's own server runs the v10 step");
+      assert.equal(after.index, false, "the sweep built no " + SWEEP_STATE_IDX);
+      assert.deepEqual(after.events, before.events, "every event row stays the same");
+      assert.deepEqual(after.sources, before.sources, "every source row stays the same");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("#1457: sweepDeadProjects still deletes a dead version-9 store (no live owner, rows and files older than PROJECT_DEAD_IDLE_DAYS)", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-sweep-v9-"));
+    const configDir = join(root, "cm-config");
+    try {
+      const oldTs = Date.now() - (C.PROJECT_DEAD_IDLE_DAYS + 1) * C.MS_PER_DAY;
+      const project = await seedSweepV9(configDir, "b2".repeat(8), oldTs);
+      ageFiles(project.dbPath, oldTs);
+      const deleted = sweepDeadProjects(configDir);
+      assert.deepEqual(deleted, [project.projectKey]);
+      assert.equal(existsSync(project.projectDir), false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("#1457: sweepDeadProjects keeps a store whose context.db changed inside PROJECT_DEAD_IDLE_DAYS, whatever its rows say", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-sweep-v9-"));
+    const configDir = join(root, "cm-config");
+    try {
+      const oldTs = Date.now() - (C.PROJECT_DEAD_IDLE_DAYS + 1) * C.MS_PER_DAY;
+      const project = await seedSweepV9(configDir, "c3".repeat(8), oldTs);
+      ageFiles(project.dbPath, oldTs);
+      const now = new Date();
+      utimesSync(project.dbPath, now, now); // a write landed in the main file (a checkpoint) today
+      const before = sweepShape(project.dbPath);
+      const deleted = sweepDeadProjects(configDir);
+      assert.deepEqual(deleted, [], "the file changed inside the window: the project is in use");
+      assert.ok(existsSync(project.dbPath));
+      assert.deepEqual(sweepShape(project.dbPath), before, "the store is left as it was: version 9, no index, same rows");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("#1457: sweepDeadProjects keeps a store whose context.db-wal changed inside PROJECT_DEAD_IDLE_DAYS, whatever its rows say", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-sweep-v9-"));
+    const configDir = join(root, "cm-config");
+    let writer;
+    try {
+      const oldTs = Date.now() - (C.PROJECT_DEAD_IDLE_DAYS + 1) * C.MS_PER_DAY;
+      const project = await seedSweepV9(configDir, "d4".repeat(8), oldTs);
+      ageFiles(project.dbPath, oldTs);
+      // A connection has the store open and wrote today: the write sits in the WAL, the main file keeps its old time.
+      // The row carries an old created_at, so only the WAL's file time can keep the project.
+      writer = new DatabaseSync(project.dbPath);
+      writer.exec("PRAGMA wal_autocheckpoint = 0");
+      writer.prepare("INSERT INTO events(session_id, worktree, agent, kind, tool, key, path, ok, body, turn, created_at, accessed_at) VALUES ('s1', 'w', 'claude-code', 'prompt', NULL, NULL, NULL, 1, 'late', 13, ?, ?)").run(oldTs, oldTs);
+      assert.ok(existsSync(project.dbPath + "-wal"));
+      utimesSync(project.dbPath, new Date(oldTs), new Date(oldTs));
+      const deleted = sweepDeadProjects(configDir);
+      assert.deepEqual(deleted, [], "the WAL changed inside the window: the project is in use");
+      assert.ok(existsSync(project.dbPath));
+      assert.equal(writer.prepare("SELECT COUNT(*) AS n FROM events WHERE body = 'late'").get().n, 1);
+    } finally {
+      writer?.close();
       rmSync(root, { recursive: true, force: true });
     }
   });
