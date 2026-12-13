@@ -90,12 +90,36 @@ const REAL_HOST: Readonly<Record<string, { pkg: string; extra: readonly (readonl
 });
 const BINARY_MAGICS = Object.freeze(["cffaedfe", "cefaedfe", "7f454c46", "4d5a"]);
 
-function isNativeBinary(file: string): boolean {
-  const head = Buffer.alloc(4);
+/** Up to max bytes from the start of file. */
+function fileHead(file: string, max: number): Buffer {
+  const head = Buffer.alloc(max);
   const fd = openSync(file, "r");
-  try { readSync(fd, head, 0, 4, 0); } finally { closeSync(fd); }
-  const hex = head.toString("hex");
+  try { return head.subarray(0, readSync(fd, head, 0, max, 0)); } finally { closeSync(fd); }
+}
+function hasNativeMagic(head: Buffer): boolean {
+  const hex = head.subarray(0, 4).toString("hex");
   return BINARY_MAGICS.some((m) => hex.startsWith(m));
+}
+
+/** #1486 D-1486-CLAUDE-LAUNCHER-1: a distro launcher (Omarchy /usr/bin/claude: shebang, `export` lines, then one
+ *  `exec /usr/lib/claude-code/claude "$@"`) only sets env and runs the native file with the same args, so it is the real
+ *  Claude Code. Any other line, a target that is not native, a relative target or changed args keeps it a shim. */
+const LAUNCHER_MAX_BYTES = 4096;
+const SHEBANG = "#!";
+const EXPORT_WORD = "export ";
+const EXEC_WORD = "exec";
+const ALL_ARGS = '"$@"';
+const SHELL_RUNS = ["$(", "`", ";", "&", "|", "<", ">"];
+/** head: the first LAUNCHER_MAX_BYTES + 1 bytes of the file (a longer file is no launcher). */
+function isNativeLauncher(head: Buffer): boolean {
+  if (head.length > LAUNCHER_MAX_BYTES) return false;
+  const lines = head.toString("utf8").split("\n").map((l) => l.trim());
+  if (!lines[0]?.startsWith(SHEBANG)) return false;
+  const body = lines.slice(1).filter((l) => l !== "" && !l.startsWith("#"));
+  const last = body.pop()?.split(" ").filter(Boolean) ?? [];
+  if (!body.every((l) => l.startsWith(EXPORT_WORD) && !SHELL_RUNS.some((s) => l.includes(s)))) return false;
+  if (last.length !== 3 || last[0] !== EXEC_WORD || last[2] !== ALL_ARGS || !path.posix.isAbsolute(last[1])) return false;
+  try { return statSync(last[1]).isFile() && hasNativeMagic(fileHead(realpathSync(last[1]), 4)); } catch { return false; }
 }
 
 /** Name of the nearest package.json at or above dir, or undefined when there is none. */
@@ -122,7 +146,8 @@ export function hostBin(bin: string, env: SetupContext["env"], platform: NodeJS.
     for (const f of [own, ...real.extra.map((p) => path.join(dir, ...p))]) {
       if (!f || !existsSync(f) || !statSync(f).isFile()) continue;
       const file = realpathSync(f);
-      if (isNativeBinary(file) || owningPackage(path.dirname(file)) === real.pkg) return { file: f, shims };
+      const head = fileHead(file, LAUNCHER_MAX_BYTES + 1); // one read for the magic and the launcher check
+      if (hasNativeMagic(head) || owningPackage(path.dirname(file)) === real.pkg || (platform !== "win32" && isNativeLauncher(head))) return { file: f, shims };
       shims.push(f);
     }
   }
