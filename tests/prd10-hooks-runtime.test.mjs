@@ -1765,75 +1765,84 @@ describe("PRD-v2 section 10: compaction delivery, recall and decision rows (GP6)
   // less than the shortest unit line of this session (the shortest label + 12 B), the hook sends them without ranking.
   // Seam: this project's line_units index is broken, so any unit ranking fails.
   test("#1504 recall/rows-first: rows that leave no room for a unit line go out without the unit ranking", async () => {
-    const repo2 = join(root, "repo1504");
-    mkdirSync(repo2);
+    // Its own home, so this project's store (and its broken index) never shows in the suite's projects folder.
+    const home2 = join(root, "home1504");
+    const repo2 = join(home2, "repo");
+    mkdirSync(repo2, { recursive: true });
     execFileSync("git", ["init", "-q", repo2]);
-    const env2 = { ...env, CLAUDE_PROJECT_DIR: repo2 };
-    const s = sid();
-    const at = (fields) => ({ session_id: s, cwd: repo2, ...fields });
-    const dbOfSession = () => {
-      const projects = join(root, ".context-mode", "projects");
-      for (const k of readdirSync(projects)) {
-        const f = join(projects, k, "context.db");
-        if (!existsSync(f)) continue;
+    const env2 = { ...env, HOME: home2, USERPROFILE: home2, CLAUDE_PROJECT_DIR: repo2 };
+    const was = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+    process.env.HOME = home2; process.env.USERPROFILE = home2; // resolveConfigDir reads the process env (D-M1-T3-5)
+    try {
+      const s = sid();
+      const at = (fields) => ({ session_id: s, cwd: repo2, ...fields });
+      const dbOfSession = () => {
+        const projects = join(home2, ".context-mode", "projects");
+        if (!existsSync(projects)) return null;
+        for (const k of readdirSync(projects)) {
+          const f = join(projects, k, "context.db");
+          if (!existsSync(f)) continue;
+          const d = new DatabaseSync(f, { readOnly: true });
+          try { if (d.prepare("SELECT 1 FROM events WHERE session_id = ? LIMIT 1").get(s) !== undefined) return f; } finally { d.close(); }
+        }
+        return null;
+      };
+      const ask = (f, sql, ...args) => {
         const d = new DatabaseSync(f, { readOnly: true });
-        try { if (d.prepare("SELECT 1 FROM events WHERE session_id = ? LIMIT 1").get(s) !== undefined) return f; } finally { d.close(); }
+        try { return d.prepare(sql).all(...args).map((r) => ({ ...r })); } finally { d.close(); }
+      };
+      const waitFor = async (sql, args, n) => {
+        const end = Date.now() + 5000;
+        for (;;) {
+          const f = dbOfSession();
+          const rows = f === null ? [] : ask(f, sql, ...args);
+          if (rows.length >= n || Date.now() > end) return rows;
+          await new Promise((r) => setTimeout(r, 10));
+        }
+      };
+      for (const p of [...FILLER, ...FILLER]) await handleHook("claude-code", at({ hook_event_name: "UserPromptSubmit", prompt: p }), env2);
+      const lines = [];
+      for (let i = 0, n = 0; n < SYNC_INDEX_MAX_BYTES - 2000; i++) {
+        const l = "step " + i + " of the wombatx migration on db-replica-" + (i % 9) + " waited " + (i % 17) + " s";
+        lines.push(l);
+        n += Buffer.byteLength(l, "utf8") + 1;
       }
-      return null;
-    };
-    const ask = (f, sql, ...args) => {
-      const d = new DatabaseSync(f, { readOnly: true });
-      try { return d.prepare(sql).all(...args).map((r) => ({ ...r })); } finally { d.close(); }
-    };
-    const waitFor = async (sql, args, n) => {
-      const end = Date.now() + 5000;
-      for (;;) {
-        const f = dbOfSession();
-        const rows = f === null ? [] : ask(f, sql, ...args);
-        if (rows.length >= n || Date.now() > end) return rows;
-        await new Promise((r) => setTimeout(r, 10));
-      }
-    };
-    for (const p of [...FILLER, ...FILLER]) await handleHook("claude-code", at({ hook_event_name: "UserPromptSubmit", prompt: p }), env2);
-    const lines = [];
-    for (let i = 0, n = 0; n < SYNC_INDEX_MAX_BYTES - 2000; i++) {
-      const l = "step " + i + " of the wombatx migration on db-replica-" + (i % 9) + " waited " + (i % 17) + " s";
-      lines.push(l);
-      n += Buffer.byteLength(l, "utf8") + 1;
+      await handleHook("claude-code", at({
+        hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "cat migrate.log", description: "migrate log" },
+        tool_use_id: "toolu_1504", tool_response: { stdout: lines.join("\n"), stderr: "", interrupted: false, isImage: false },
+      }), env2);
+      await waitFor("SELECT 1 FROM line_units WHERE session_id = ?", [s], lines.length);
+      // A probe error of the same shape gives the bytes a toolerr row adds around its text.
+      const fail = (command, stderr) => handleHook("claude-code", at({
+        hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command }, tool_response: { stdout: "", stderr, is_error: true },
+      }), env2);
+      const PROBE = "quoll probe " + "q".repeat(1500);
+      await fail("npm run quollprobe:abcd", PROBE);
+      const probe = (await waitFor("SELECT seq, kind, tool, key, path, body FROM events WHERE session_id = ? AND kind = 'toolerr'", [s], 1))[0];
+      assert.ok(probe !== undefined && probe.body.includes(PROBE), "the toolerr row keeps the whole stderr");
+      const around = Buffer.byteLength(recallLine(probe), "utf8") - Buffer.byteLength(PROBE, "utf8");
+      // The real error row leaves 6 B of the budget: block = open tag + "\n" + row line + "\n" + close tag.
+      const HEAD = "wombatx migration failed: ETIMEDOUT connecting to db-replica-7 ";
+      const lineBytes = RECALL_BUDGET_BYTES - 6 - Buffer.byteLength(RECALL_OPEN_TAG + "\n\n" + RECALL_CLOSE_TAG, "utf8");
+      await fail("npm run migrate:wombatx", HEAD + "z".repeat(lineBytes - around - Buffer.byteLength(HEAD, "utf8")));
+      const errs = await waitFor("SELECT seq FROM events WHERE session_id = ? AND kind = 'toolerr' ORDER BY seq", [s], 2);
+      assert.equal(errs.length, 2);
+      assert.equal(String(errs[0].seq).length, String(errs[1].seq).length, "probe and row have seqs of the same width");
+      await handleHook("claude-code", at({ hook_event_name: "SessionStart", source: "compact" }), env2);
+      const f = dbOfSession();
+      const labels = ask(f, "SELECT label FROM sources WHERE session_id = ? AND unit_lo IS NOT NULL", s).map((r) => Buffer.byteLength(r.label, "utf8"));
+      assert.ok(labels.length > 0, "the session has line units");
+      const w = new DatabaseSync(f, { defensive: false });
+      try { w.exec("DELETE FROM line_units_data WHERE id > 10"); } finally { w.close(); }
+      const text = context(await handleHook("claude-code", at({ hook_event_name: "UserPromptSubmit", prompt: "why did the wombatx migration fail with ETIMEDOUT" }), env2));
+      assert.ok(text !== null && text.startsWith(RECALL_OPEN_TAG + "\n") && text.endsWith("\n" + RECALL_CLOSE_TAG), "the recall rows were lost: " + String(text));
+      assert.ok(text.includes("#" + errs[1].seq + " toolerr Bash: ") && text.includes(HEAD), text.slice(0, 200));
+      assert.ok(!text.split("\n").some((l) => l.startsWith("@")), "no unit line");
+      const left = RECALL_BUDGET_BYTES - Buffer.byteLength(text, "utf8");
+      assert.ok(left >= 0 && left < Math.min(...labels) + 12, "bytes left " + left + ", shortest label " + Math.min(...labels));
+    } finally {
+      process.env.HOME = was.HOME; process.env.USERPROFILE = was.USERPROFILE;
     }
-    await handleHook("claude-code", at({
-      hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "cat migrate.log", description: "migrate log" },
-      tool_use_id: "toolu_1504", tool_response: { stdout: lines.join("\n"), stderr: "", interrupted: false, isImage: false },
-    }), env2);
-    await waitFor("SELECT 1 FROM line_units WHERE session_id = ?", [s], lines.length);
-    // A probe error of the same shape gives the bytes a toolerr row adds around its text.
-    const fail = (command, stderr) => handleHook("claude-code", at({
-      hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command }, tool_response: { stdout: "", stderr, is_error: true },
-    }), env2);
-    const PROBE = "quoll probe " + "q".repeat(1500);
-    await fail("npm run quollprobe:abcd", PROBE);
-    const probe = (await waitFor("SELECT seq, kind, tool, key, path, body FROM events WHERE session_id = ? AND kind = 'toolerr'", [s], 1))[0];
-    assert.ok(probe !== undefined && probe.body.includes(PROBE), "the toolerr row keeps the whole stderr");
-    const around = Buffer.byteLength(recallLine(probe), "utf8") - Buffer.byteLength(PROBE, "utf8");
-    // The real error row leaves 6 B of the budget: block = open tag + "\n" + row line + "\n" + close tag.
-    const HEAD = "wombatx migration failed: ETIMEDOUT connecting to db-replica-7 ";
-    const lineBytes = RECALL_BUDGET_BYTES - 6 - Buffer.byteLength(RECALL_OPEN_TAG + "\n\n" + RECALL_CLOSE_TAG, "utf8");
-    await fail("npm run migrate:wombatx", HEAD + "z".repeat(lineBytes - around - Buffer.byteLength(HEAD, "utf8")));
-    const errs = await waitFor("SELECT seq FROM events WHERE session_id = ? AND kind = 'toolerr' ORDER BY seq", [s], 2);
-    assert.equal(errs.length, 2);
-    assert.equal(String(errs[0].seq).length, String(errs[1].seq).length, "probe and row have seqs of the same width");
-    await handleHook("claude-code", at({ hook_event_name: "SessionStart", source: "compact" }), env2);
-    const f = dbOfSession();
-    const labels = ask(f, "SELECT label FROM sources WHERE session_id = ? AND unit_lo IS NOT NULL", s).map((r) => Buffer.byteLength(r.label, "utf8"));
-    assert.ok(labels.length > 0, "the session has line units");
-    const w = new DatabaseSync(f, { defensive: false });
-    try { w.exec("DELETE FROM line_units_data WHERE id > 10"); } finally { w.close(); }
-    const text = context(await handleHook("claude-code", at({ hook_event_name: "UserPromptSubmit", prompt: "why did the wombatx migration fail with ETIMEDOUT" }), env2));
-    assert.ok(text !== null && text.startsWith(RECALL_OPEN_TAG + "\n") && text.endsWith("\n" + RECALL_CLOSE_TAG), "the recall rows were lost: " + String(text));
-    assert.ok(text.includes("#" + errs[1].seq + " toolerr Bash: ") && text.includes(HEAD), text.slice(0, 200));
-    assert.ok(!text.split("\n").some((l) => l.startsWith("@")), "no unit line");
-    const left = RECALL_BUDGET_BYTES - Buffer.byteLength(text, "utf8");
-    assert.ok(left >= 0 && left < Math.min(...labels) + 12, "bytes left " + left + ", shortest label " + Math.min(...labels));
   });
 
   test("[M7] recall/pending-flag row (gemini): state block on the first BeforeAgent, recall on a later one", async () => {

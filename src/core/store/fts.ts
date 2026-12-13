@@ -898,9 +898,40 @@ export function readMaxSourceId(db: DbHandle): number {
   return Number(row.n);
 }
 
+// D-1504-RECALL-ROOM-1 (#1504): the bytes of the shortest unit line beyond its label: "@", " line ", "1" (ord 0),
+// ":\n", a body of one byte or more, and the line's newline.
+const UNIT_LINE_MIN_EXTRA = 12;
+
+// D-1504-RECALL-ROOM-1 (#1504): the clock check of a ranking with a deadline. node:sqlite has no interrupt or progress
+// handler, so the rank statement calls a JS function, and past the deadline it throws, which stops the statement.
+// SQLite calls it only for matches whose rowid is a multiple of RANK_CLOCK_EVERY (the OR stops at the cheap test), so
+// the check costs about one call per RANK_CLOCK_EVERY matches. The number is prime: a match pattern that repeats every
+// p lines still reaches a multiple of it unless p is one too.
+const RANK_CLOCK_FN = "ctx_rank_clock";
+const RANK_CLOCK_EVERY = 1021;
+const clocked = new WeakSet<DatabaseSync>();
+const rankClock = { deadline: Number.POSITIVE_INFINITY, stopped: false };
+const RANK_STOPPED = new Error("queryUnits: ranking past its deadline");
+
+function withRankClock(raw: DatabaseSync): void {
+  if (clocked.has(raw)) return;
+  raw.function(RANK_CLOCK_FN, { deterministic: false }, () => {
+    if (performance.now() <= rankClock.deadline) return 1;
+    rankClock.stopped = true;
+    throw RANK_STOPPED;
+  });
+  clocked.add(raw);
+}
+
+export interface UnitRankOpts {
+  room?: number; // bytes the recall block has left for unit lines; under the shortest unit line, no ranking
+  deadline?: number; // performance.now() time; a ranking past it gives no units (never a partial ranking)
+}
+
 /** One ranked query over this session's line units (any-word form); best first, -bm25 as the score. */
 export function queryUnits(
   db: DbHandle, sessionId: string, q: string, limit: number, maxSourceId: number = Number.MAX_SAFE_INTEGER,
+  opts: UnitRankOpts = {},
 ): UnitCandidate[] {
   const match = searchTerms(q).join(" OR ");
   if (match === "" || sessionId === "") return [];
@@ -912,9 +943,19 @@ export function queryUnits(
   // each, and stops at `limit`. The cost follows the limit, not the number of matches. bm25 takes its statistics from
   // the whole table, so the scores and the top `limit` are the ones the store-wide query gave.
   if (limit <= 0) return [];
+  // D-1504-RECALL-ROOM-1 (#1504): a deadline already past ranks nothing.
+  const { room, deadline } = opts;
+  if (deadline !== undefined && performance.now() >= deadline) return [];
   const spans = stmt(db.raw,
-    "SELECT unit_lo AS lo, unit_hi AS hi FROM sources WHERE session_id = ? AND id <= ? AND unit_lo IS NOT NULL ORDER BY unit_lo",
-  ).all(sessionId, maxSourceId) as Array<{ lo: number; hi: number }>;
+    "SELECT unit_lo AS lo, unit_hi AS hi, coalesce(length(CAST(label AS BLOB)), 0) AS lb FROM sources WHERE session_id = ? AND id <= ? AND unit_lo IS NOT NULL ORDER BY unit_lo",
+  ).all(sessionId, maxSourceId) as Array<{ lo: number; hi: number; lb: number }>;
+  // D-1504-RECALL-ROOM-1 (#1504): every unit line of this session is at least its shortest label plus
+  // UNIT_LINE_MIN_EXTRA bytes. With less room than that, pickUnits would take no unit, so the ranking is skipped.
+  if (room !== undefined) {
+    let shortest = Number.POSITIVE_INFINITY;
+    for (const sp of spans) shortest = Math.min(shortest, Number(sp.lb));
+    if (room < shortest + UNIT_LINE_MIN_EXTRA) return [];
+  }
   const los: number[] = [];
   const his: number[] = [];
   for (const sp of spans) {
@@ -936,8 +977,24 @@ export function queryUnits(
     }
     return false;
   };
-  const rank = stmt(db.raw,
-    "SELECT rowid AS id, -bm25(line_units) AS score FROM line_units WHERE line_units MATCH ? AND rowid BETWEEN ? AND ? ORDER BY bm25(line_units) LIMIT ?");
+  if (deadline !== undefined) withRankClock(db.raw);
+  const rank = stmt(db.raw, deadline === undefined
+    ? "SELECT rowid AS id, -bm25(line_units) AS score FROM line_units WHERE line_units MATCH ? AND rowid BETWEEN ? AND ? ORDER BY bm25(line_units) LIMIT ?"
+    : "SELECT rowid AS id, -bm25(line_units) AS score FROM line_units WHERE line_units MATCH ? AND rowid BETWEEN ? AND ? AND (rowid % " + RANK_CLOCK_EVERY + " <> 0 OR " + RANK_CLOCK_FN + "()) ORDER BY bm25(line_units) LIMIT ?");
+  const rankAll = (window: number): Array<{ id: number; score: number }> | null => {
+    if (deadline === undefined) return rank.all(match, los[0], his[his.length - 1], window) as Array<{ id: number; score: number }>;
+    rankClock.deadline = deadline;
+    rankClock.stopped = false;
+    try {
+      return rank.all(match, los[0], his[his.length - 1], window) as Array<{ id: number; score: number }>;
+    } catch (err) {
+      if (rankClock.stopped) return null;
+      throw err;
+    } finally {
+      rankClock.deadline = Number.POSITIVE_INFINITY;
+      rankClock.stopped = false;
+    }
+  };
   const unit = stmt(db.raw, "SELECT source_id, session_id, ord, body FROM line_units WHERE rowid = ?");
   const labelOf = stmt(db.raw, "SELECT label FROM sources WHERE id = ?");
   const labels = new Map<number, string>();
@@ -955,7 +1012,8 @@ export function queryUnits(
   };
   // The rank window starts at twice the limit and grows only when other sessions' rows inside the span fill it.
   for (let window = limit * 2; ; window *= 4) {
-    const ranked = rank.all(match, los[0], his[his.length - 1], window) as Array<{ id: number; score: number }>;
+    const ranked = rankAll(window);
+    if (ranked === null) return []; // D-1504-RECALL-ROOM-1: past the deadline, no partial ranking
     const out: UnitCandidate[] = [];
     for (const r of ranked) {
       const id = Number(r.id);

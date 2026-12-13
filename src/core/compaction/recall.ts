@@ -81,8 +81,9 @@ export function recallLine(r: JournalRow): string {
 /**
  * rows: candidates (any order); prompt: this turn's text; seen: seqs already injected in this session.
  * The current prompt's own row (kind "prompt", same body) is never a candidate.
+ * units: the ranked line units, or a function that ranks them given the bytes the rows leave (D-1504-RECALL-ROOM-1).
  */
-export function pickRecall(rows: readonly JournalRow[], prompt: string, seen: ReadonlySet<number>, units: readonly UnitCandidate[] = [], seenUnits: ReadonlySet<string> = new Set()): Recall {
+export function pickRecall(rows: readonly JournalRow[], prompt: string, seen: ReadonlySet<number>, units: readonly UnitCandidate[] | ((room: number) => readonly UnitCandidate[]) = [], seenUnits: ReadonlySet<string> = new Set()): Recall {
   if (prompt.trim() === "") return NONE;
   const pool = rows.filter((r) => !seen.has(r.seq) && r.kind !== "cost" && !(r.kind === "prompt" && r.body === prompt) && textOf(r) !== "");
   const scores = pool.length === 0 ? [] : rankTexts(pool.map(textOf), prompt, "any");
@@ -100,7 +101,9 @@ export function pickRecall(rows: readonly JournalRow[], prompt: string, seen: Re
     taken.push(r);
   }
   // r3-ledger: the rest of the budget goes to line units of large outputs (a row over budget is skipped above).
-  const picked = pickUnits(units, seenUnits, RECALL_BUDGET_BYTES - used);
+  // D-1504-RECALL-ROOM-1 (#1504): the rows are picked first, so the unit ranking knows the bytes it may fill.
+  const room = RECALL_BUDGET_BYTES - used;
+  const picked = pickUnits(typeof units === "function" ? units(room) : units, seenUnits, room);
   if (taken.length === 0 && picked.length === 0) return NONE;
   taken.sort((a, b) => a.seq - b.seq);
   const lines = [...taken.map(recallLine), ...picked.map(unitLine)];
