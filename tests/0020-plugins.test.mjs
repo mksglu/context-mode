@@ -11,7 +11,8 @@ import { join } from "node:path";
 import piExtension from "../src/entries/pi.ts";
 import * as piEntry from "../src/entries/pi.ts";
 import { resolveProject } from "../src/core/project/resolve.ts";
-import { openDb } from "../src/core/store/db.ts";
+import { closeDb, openDb } from "../src/core/store/db.ts";
+import { DatabaseSync } from "node:sqlite";
 import { readSessionEvents } from "../src/core/journal/read.ts";
 import { INSTRUCTIONS } from "../src/entries/server.ts";
 import { RESUME_HINT } from "../src/core/contracts/constants.ts";
@@ -1453,5 +1454,130 @@ describe("ADR-0020 plugins", () => {
       }
       assert.ok(logLines().slice(before).some((l) => l.agent === "opencode" && l.stage === "node"), "the error is in hook-errors.log (D5)");
     });
+  });
+
+  describe("ADR-0002 decision 2 in process: a ctx_* tool call inside the host never builds an index over the existing rows (#1457)", () => {
+    // #1457 follow-up 3: OpenCode and Pi run every ctx_* tool on the host thread. The v10 step (CREATE INDEX
+    // idx_events_session_seq_state) ran in the first in-process tool call on a version-9 store: 420-430 ms on 113,000 rows
+    // and 1.3 s on 339,000 rows, with the host's event loop blocked for all of it. A ctx_search, ctx_stats or ctx_resume
+    // before any write answered "context.db schema is version 9" on every call. In process, the store stays at 9 and
+    // every tool answers as on 10; the MCP server, ctx_doctor and ctx_upgrade build the index (the hook rule, D-1457-HOOK-DEFER-3).
+    // Drives the real entries with a fake host API over a real git repo and a real store under a temp HOME.
+    const STATE_IDX = "idx_events_session_seq_state";
+    let root;
+    let oldHome;
+
+    before(() => {
+      root = realpathSync(mkdtempSync(join(tmpdir(), "cm-1457-inproc-")));
+      oldHome = process.env.HOME;
+      process.env.HOME = root; process.env.USERPROFILE = root;
+    });
+
+    after(() => {
+      process.env.HOME = oldHome;
+      rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+    });
+
+    function shape(dbPath) {
+      const db = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        return {
+          version: db.prepare("PRAGMA user_version").get().user_version,
+          index: db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?").get(STATE_IDX) !== undefined,
+          rows: db.prepare("SELECT * FROM events ORDER BY seq").all(),
+        };
+      } finally {
+        db.close();
+      }
+    }
+
+    // The real entry with a fake host: Pi (on, registerTool, before_agent_start) or OpenCode 1.19 (setupLegacy, chat.message).
+    async function host(kind, repo, sid) {
+      if (kind === "pi") {
+        const handlers = new Map();
+        const tools = new Map();
+        piExtension({ on: (n, fn) => handlers.set(n, fn), registerTool: (t) => tools.set(t.name, t) });
+        await handlers.get("before_agent_start")({ prompt: "go", systemPrompt: "base" }, { cwd: repo, sessionManager: { getSessionId: () => sid } });
+        // Pi marks a failed call by a throw; the message is the reply line.
+        return (name, args) => tools.get(name).execute("c-" + name, args).then((r) => r.content[0].text, (err) => err.message);
+      }
+      const tools = new Map();
+      const hooks = await opencodePlugin.setupLegacy({ directory: repo, tool: (n, def) => tools.set(n, def) });
+      await hooks["chat.message"]({ sessionID: sid }, { parts: [{ type: "text", text: "go" }] });
+      return (name, args) => tools.get(name).execute(args, { sessionID: sid });
+    }
+
+    // A store as 2.2.13 left it: version 9, no state read index, prompt and cmd rows of two sessions (one cmd body in three
+    // is 9,000 B), and one indexed note. keepV10 leaves the twin at version 10 with the same rows.
+    async function seed(kind, name, keepV10 = false) {
+      const repo = join(root, name);
+      mkdirSync(repo);
+      execFileSync("git", ["init", "-q", repo]);
+      const project = resolveProject(kind, { env: process.env, argv: [], cwd: repo, piCwd: repo });
+      const call = await host(kind, repo, "s-seed");
+      const indexed = await call("ctx_index", { content: "# Deploy\n\nRun npm test before the inproc-1457 tag.\n", source: "deploy-notes" });
+      assert.ok(!indexed.startsWith("context.db"), indexed);
+      const db = new DatabaseSync(project.dbPath);
+      try {
+        if (!keepV10) db.exec("DROP INDEX " + STATE_IDX + "; PRAGMA user_version = 9");
+        const ins = db.prepare("INSERT INTO events(session_id, worktree, agent, kind, tool, key, path, ok, body, turn, created_at, accessed_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 1, 1)");
+        for (let t = 1; t <= 40; t++) {
+          for (const s of ["s-1457-inproc", "s-other"]) {
+            ins.run(s, project.worktree, kind, "prompt", null, null, 1, "step " + t + " of the export", t);
+            ins.run(s, project.worktree, kind, "cmd", "bash", "bash: npm test -- " + (t % 4), t % 5 === 0 ? 0 : 1, (t % 3 === 0 ? "x" : "y").repeat(t % 3 === 0 ? 9000 : 40), t);
+          }
+        }
+      } finally {
+        db.close();
+      }
+      return { repo, project };
+    }
+
+    for (const kind of ["pi", "opencode"]) {
+      test("#1457 " + kind + ": ctx_execute and ctx_index on a version-9 store answer, journal their rows, leave user_version 9 and build no index; the server open builds it", async () => {
+        const { repo, project } = await seed(kind, kind + "-write");
+        const before = shape(project.dbPath);
+        assert.equal(before.version, 9);
+        assert.equal(before.index, false);
+        const call = await host(kind, repo, "s-1457-inproc");
+        const ran = await call("ctx_execute", { language: "shell", code: "echo inproc-1457-ran" });
+        assert.ok(ran.includes("inproc-1457-ran"), ran);
+        const indexed = await call("ctx_index", { content: "# Release\n\nTag after the inproc-1457 check.\n", source: "release-notes" });
+        assert.ok(!indexed.startsWith("context.db"), indexed);
+        const after = shape(project.dbPath);
+        assert.equal(after.version, 9, "the in-process tool calls left user_version at 9: an older build keeps working on this store");
+        assert.equal(after.index, false, "the in-process tool calls built no " + STATE_IDX + ": the build waits for the MCP server, ctx_doctor or ctx_upgrade");
+        assert.deepEqual(after.rows.slice(0, before.rows.length), before.rows, "every row stays the same");
+        const own = after.rows.slice(before.rows.length).filter((r) => r.tool === "ctx_execute" || r.tool === "ctx_index");
+        assert.deepEqual(own.map((r) => [r.session_id, r.tool, r.ok]), [["s-1457-inproc", "ctx_execute", 1], ["s-1457-inproc", "ctx_index", 1]], "each in-process call journals its own row");
+        const h = await openDb(project); // the open of the MCP server, ctx_doctor and ctx_upgrade
+        closeDb(h);
+        const done = shape(project.dbPath);
+        assert.equal(done.version, 10);
+        assert.equal(done.index, true);
+        assert.deepEqual(done.rows, after.rows);
+      });
+
+      test("#1457 " + kind + ": the first ctx_search, ctx_stats and ctx_resume on a version-9 store answer as on version 10, and the store stays at 9", async () => {
+        const v9 = await seed(kind, kind + "-read9");
+        const v10 = await seed(kind, kind + "-read10", true);
+        assert.equal(shape(v9.project.dbPath).version, 9);
+        assert.equal(shape(v10.project.dbPath).version, 10);
+        const call9 = await host(kind, v9.repo, "s-1457-inproc");
+        const call10 = await host(kind, v10.repo, "s-1457-inproc");
+        const search = { queries: ["npm test inproc-1457"] };
+        const want = await call10("ctx_search", search);
+        assert.ok(want.includes("inproc-1457"), want);
+        assert.equal(await call9("ctx_search", search), want, "ctx_search on version 9 gives the same reply as on version 10");
+        const stats = await call9("ctx_stats", {});
+        assert.ok(!stats.startsWith("context.db"), stats);
+        assert.equal(stats.split("\n")[0], (await call10("ctx_stats", {})).split("\n")[0]);
+        const resume = await call9("ctx_resume", {});
+        assert.equal(resume, await call10("ctx_resume", {}), "ctx_resume on version 9 gives the same reply as on version 10");
+        const after = shape(v9.project.dbPath);
+        assert.equal(after.version, 9, "the in-process reads left user_version at 9");
+        assert.equal(after.index, false);
+      });
+    }
   });
 });
