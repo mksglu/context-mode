@@ -502,7 +502,7 @@ var DECISION_ANSWERS_KEY = "answers";
 var DECISION_OPTION_KEY = "option";
 var DECISION_LABEL_JOIN = " | ";
 var RELEASE_REPO_URL = "https://github.com/mksglu/context-mode.git";
-var BUNDLE_SHA = true ? "dc3613f06acc742666a2fedfaa940c38c65f7128" : void 0;
+var BUNDLE_SHA = true ? "2facb460e48b72e0e119523412ba01e6dc744edf" : void 0;
 var DOCTOR_CHECK_ORDER = Object.freeze(["D1", "D2", "D3", "D4", "D5", "D5b", "D6", "D7", "D8", "D9", "D10", "D11"]);
 var DOCTOR_LABEL = Object.freeze({
   D1: "version",
@@ -1104,6 +1104,9 @@ function DOCTOR_DOCS_LINK(check2) {
   return `${DOCTOR_DOCS_URL}?utm_source=ctx_doctor&utm_medium=doctor&utm_content=${check2}#${DOCTOR_DOCS_ANCHOR}`;
 }
 var DOCTOR_DOCS_LABEL = "Docs: ";
+function D3_OPENCODE_JSONC_DETAIL(jsonc, json2) {
+  return `OpenCode loads the "plugin" list of ${jsonc}, and the context-mode entry is in ${json2}; setup moves it into ${jsonc}`;
+}
 function D3_NO_SETUP_FIX(agent) {
   return `context-mode setup --agents ${agent}`;
 }
@@ -5331,20 +5334,32 @@ var MIGRATIONS = [
   { version: 7, sql: DDL_V7 },
   { version: 8, sql: DDL_V8 },
   { version: 9, sql: DDL_V9 },
-  { version: 10, sql: DDL_V10 }
+  { version: 10, sql: DDL_V10, indexesRows: true }
 ];
-function applyMigrations(db, fromVersion) {
+function targetVersion(fromVersion, inHook) {
+  if (!inHook) return SCHEMA_VERSION2;
+  let to = fromVersion;
+  for (const step of MIGRATIONS) {
+    if (step.version <= fromVersion) continue;
+    if (step.indexesRows === true) break;
+    to = step.version;
+  }
+  return to;
+}
+function applyMigrations(db, fromVersion, opts) {
   if (fromVersion === SCHEMA_VERSION2) return;
   if (fromVersion > SCHEMA_VERSION2) {
     throw new CtxError("SCHEMA_STALE", { found: fromVersion, want: SCHEMA_VERSION2 });
   }
+  const to = targetVersion(fromVersion, opts?.inHook === true);
+  if (to === fromVersion) return;
   db.exec(PRAGMAS);
   db.exec("BEGIN IMMEDIATE");
   try {
     for (const step of MIGRATIONS) {
-      if (step.version > fromVersion) db.exec(step.sql);
+      if (step.version > fromVersion && step.version <= to) db.exec(step.sql);
     }
-    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION2}`);
+    db.exec(`PRAGMA user_version = ${to}`);
     db.exec("COMMIT");
   } catch (err) {
     if (db.isTransaction) db.exec("ROLLBACK");
@@ -5428,7 +5443,7 @@ function createAtomically(sqlite, path8) {
   try {
     const raw = new sqlite.DatabaseSync(tmp, { timeout: DB_TIMEOUT_MS });
     try {
-      applyMigrations(raw, readUserVersion(raw));
+      applyMigrations(raw, 0);
     } finally {
       raw.close();
     }
@@ -5443,12 +5458,12 @@ function createAtomically(sqlite, path8) {
     for (const suffix of ["", DB_WAL_SUFFIX, DB_SHM_SUFFIX]) rmSync(tmp + suffix, { force: true });
   }
 }
-function openWritable(sqlite, path8) {
+function openWritable(sqlite, path8, inHook) {
   let raw = null;
   try {
     if (!existsSync3(path8)) createAtomically(sqlite, path8);
     raw = new sqlite.DatabaseSync(path8, { timeout: DB_TIMEOUT_MS });
-    applyMigrations(raw, readUserVersion(raw));
+    applyMigrations(raw, readUserVersion(raw), { inHook });
     return raw;
   } catch (err) {
     if (raw) raw.close();
@@ -5478,10 +5493,10 @@ async function openDb(project, opts) {
   try {
     let raw;
     if (opts?.readOnly === true) {
-      if (!existsSync3(path8)) openWritable(sqlite, path8).close();
+      if (!existsSync3(path8)) openWritable(sqlite, path8, false).close();
       raw = openReadOnly(sqlite, path8);
     } else {
-      raw = openWritable(sqlite, path8);
+      raw = openWritable(sqlite, path8, opts?.inHook === true);
     }
     return { raw, projectKey: project.projectKey, path: path8, ...opts?.readOnly === true ? { readOnly: true } : {} };
   } catch (err) {
@@ -9501,7 +9516,7 @@ function message(err) {
   return err instanceof Error ? err.message : String(err);
 }
 async function hookDb(project) {
-  const db = await openDb(project);
+  const db = await openDb(project, { inHook: true });
   db.raw.exec("PRAGMA busy_timeout = " + String(HOOK_BUSY_MS));
   return db;
 }
@@ -24752,12 +24767,12 @@ function formatOf(path8) {
   if (path8.endsWith(TOML_EXT)) return "toml";
   return "json";
 }
+function opencodeConfigFile(path8) {
+  const jsonc = join12(dirname6(path8), OPENCODE_CONFIG_FILES[0]);
+  return existsSync5(jsonc) ? jsonc : path8;
+}
 function readHostConfig(agent, path8) {
-  let file2 = path8;
-  if (agent === "opencode") {
-    const jsonc = join12(dirname6(path8), OPENCODE_CONFIG_FILES[0]);
-    if (existsSync5(jsonc)) file2 = jsonc;
-  }
+  const file2 = agent === "opencode" ? opencodeConfigFile(path8) : path8;
   const raw = existsSync5(file2) ? readFileSync8(file2, "utf8") : "";
   return { agent, text: hostText(raw), format: agent === "opencode" && !file2.endsWith(TOML_EXT) ? "jsonc" : formatOf(file2), path: file2, layout: hostLayout(raw) };
 }
@@ -26289,9 +26304,11 @@ function opencodeMcpOwn(entry) {
   const [node, script, flag, agent] = cmd;
   return isNodeCommand(node) && typeof script === "string" && lastSegment(script) === SERVER_ENTRY_FILE && flag === AGENT_ARG && agent === "opencode";
 }
-function opencodeFileValue(file2) {
-  if (!existsSync11(file2)) return {};
-  return parseHostConfig("opencode", file2, hostText(readFileSync14(file2, "utf8")), "jsonc");
+function opencodeFileValue(file2, seen) {
+  if (seen?.has(file2)) return seen.get(file2);
+  const value = existsSync11(file2) ? parseHostConfig("opencode", file2, hostText(readFileSync14(file2, "utf8")), "jsonc") : {};
+  seen?.set(file2, value);
+  return value;
 }
 function opencodeValueListed(value, bareV1) {
   const bundle = opencodePluginFile();
@@ -26300,12 +26317,34 @@ function opencodeValueListed(value, bareV1) {
   const mcp = isObject4(value) && isObject4(value.mcp) ? value.mcp : {};
   return opencodeMcpOwn(mcp[SERVER_KEY]) || isObject4(mcp.servers) && opencodeMcpOwn(mcp.servers[SERVER_KEY]);
 }
-function opencodeListed(file2, worktree, bareV1) {
+function opencodeListed(file2, worktree, bareV1, seen) {
   const dirs = [dirname8(file2), worktree];
-  if (dirs.some((dir) => OPENCODE_CONFIG_FILES.some((name) => opencodeValueListed(opencodeFileValue(join17(dir, name)), bareV1)))) return true;
+  if (dirs.some((dir) => OPENCODE_CONFIG_FILES.some((name) => opencodeValueListed(opencodeFileValue(join17(dir, name), seen), bareV1)))) return true;
   return opencodeDirPlugin(opencodePluginDirs(dirname8(file2), worktree)) !== void 0;
 }
-function mcpWrong(row5, home, env, worktree) {
+function opencodeJsoncHidesPlugin(dir, cacheDir, seen) {
+  const jsonc = join17(dir, OPENCODE_CONFIG_FILES[0]);
+  const json2 = join17(dir, OPENCODE_CONFIG_FILES[1]);
+  const withPlugin = (file2) => {
+    let v;
+    try {
+      v = opencodeFileValue(file2, seen);
+    } catch {
+      return void 0;
+    }
+    return isObject4(v) && Array.isArray(v[OPENCODE_PLUGIN_KEY]) ? v : void 0;
+  };
+  const top = withPlugin(jsonc);
+  const base = top === void 0 ? void 0 : withPlugin(json2);
+  if (top === void 0 || base === void 0) return void 0;
+  const bundle = opencodePluginFile();
+  const own2 = [bundle, join17(bundle, ...OPENCODE_PLUGIN_PATH)];
+  const bareV1 = opencodeBareLoadsV1(cacheDir);
+  const lists = (v, key) => list2(v[key]).some((e) => isOwnOpencodeEntry(e, key, own2, bareV1));
+  if (lists(top, OPENCODE_PLUGIN_KEY) || lists(top, OPENCODE_PLUGINS_KEY)) return void 0;
+  return lists(base, OPENCODE_PLUGIN_KEY) ? D3_OPENCODE_JSONC_DETAIL(jsonc, json2) : void 0;
+}
+function mcpWrong(row5, home, env, worktree, seen) {
   const native = row5.id === "codex" ? codexNativeDir(env, home) : null;
   if (native !== null) return nativeMcpWrong(native, row5);
   const file2 = mcpFile(row5, home, env);
@@ -26314,7 +26353,7 @@ function mcpWrong(row5, home, env, worktree) {
       resolvePluginRoot(row5, env, worktree);
       return false;
     }
-    if (row5.id === "opencode") return !opencodeListed(file2, worktree, opencodeBareLoadsV1(opencodeCacheDirOf(env, home)));
+    if (row5.id === "opencode") return !opencodeListed(file2, worktree, opencodeBareLoadsV1(opencodeCacheDirOf(env, home)), seen);
     const cur = readHostConfig(row5.id, file2);
     return mergeOwnEntries(row5.id, cur.text, cur.format, row5, { nodePath: true, listEntries: [opencodePluginFile()] }).edits.length > 0;
   } catch {
@@ -26371,7 +26410,12 @@ function checkHostConfig(row5, env, worktree) {
   }
   if (row5.id === "pi") return checkPiInstall(env, home, worktree);
   if (row5.id === "omp") return checkOmpInstall(env, home);
-  const parts = [...mcpWrong(row5, home, env, worktree) ? [PART_MCP] : [], ...hookParts(row5, home, env, worktree)];
+  const seen = /* @__PURE__ */ new Map();
+  if (row5.id === "opencode") {
+    const hidden2 = opencodeJsoncHidesPlugin(opencodeDirOf(env, home), opencodeCacheDirOf(env, home), seen);
+    if (hidden2 !== void 0) return fail3("D3", D3_DETAIL([PART_HOOKS]) + D4_REASON_JOIN + hidden2, D3_NO_SETUP_FIX(row5.id));
+  }
+  const parts = [...mcpWrong(row5, home, env, worktree, seen) ? [PART_MCP] : [], ...hookParts(row5, home, env, worktree)];
   if (parts.length === 0) return pass2("D3");
   const detail = D3_DETAIL(parts);
   const fix = parts.includes(PART_MCP) ? D3_NO_SETUP_FIX(row5.id) : DOCTOR_FIX_UPGRADE;
@@ -26491,7 +26535,7 @@ function configPaths(row5, env, worktree) {
   if (home === null) return [];
   const out = [];
   const mcp = mcpFile(row5, home, env);
-  if (mcp !== null) out.push({ label: "MCP entry", path: mcp });
+  if (mcp !== null) out.push({ label: "MCP entry", path: row5.id === "opencode" ? opencodeConfigFile(mcp) : mcp });
   const native = row5.id === "codex" ? codexNativeDir(env, home) : null;
   if (native !== null) out.push({ label: "Codex plugin MCP", path: join17(native, CODEX_PLUGIN_MCP_FILE) });
   const spec = HOOK_HOST_FILE[row5.id];

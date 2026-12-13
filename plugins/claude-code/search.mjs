@@ -1967,20 +1967,32 @@ var MIGRATIONS = [
   { version: 7, sql: DDL_V7 },
   { version: 8, sql: DDL_V8 },
   { version: 9, sql: DDL_V9 },
-  { version: 10, sql: DDL_V10 }
+  { version: 10, sql: DDL_V10, indexesRows: true }
 ];
-function applyMigrations(db, fromVersion) {
+function targetVersion(fromVersion, inHook) {
+  if (!inHook) return SCHEMA_VERSION2;
+  let to = fromVersion;
+  for (const step of MIGRATIONS) {
+    if (step.version <= fromVersion) continue;
+    if (step.indexesRows === true) break;
+    to = step.version;
+  }
+  return to;
+}
+function applyMigrations(db, fromVersion, opts) {
   if (fromVersion === SCHEMA_VERSION2) return;
   if (fromVersion > SCHEMA_VERSION2) {
     throw new CtxError("SCHEMA_STALE", { found: fromVersion, want: SCHEMA_VERSION2 });
   }
+  const to = targetVersion(fromVersion, opts?.inHook === true);
+  if (to === fromVersion) return;
   db.exec(PRAGMAS);
   db.exec("BEGIN IMMEDIATE");
   try {
     for (const step of MIGRATIONS) {
-      if (step.version > fromVersion) db.exec(step.sql);
+      if (step.version > fromVersion && step.version <= to) db.exec(step.sql);
     }
-    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION2}`);
+    db.exec(`PRAGMA user_version = ${to}`);
     db.exec("COMMIT");
   } catch (err) {
     if (db.isTransaction) db.exec("ROLLBACK");
@@ -2064,7 +2076,7 @@ function createAtomically(sqlite, path3) {
   try {
     const raw = new sqlite.DatabaseSync(tmp, { timeout: DB_TIMEOUT_MS });
     try {
-      applyMigrations(raw, readUserVersion(raw));
+      applyMigrations(raw, 0);
     } finally {
       raw.close();
     }
@@ -2079,12 +2091,12 @@ function createAtomically(sqlite, path3) {
     for (const suffix of ["", DB_WAL_SUFFIX, DB_SHM_SUFFIX]) rmSync(tmp + suffix, { force: true });
   }
 }
-function openWritable(sqlite, path3) {
+function openWritable(sqlite, path3, inHook) {
   let raw = null;
   try {
     if (!existsSync(path3)) createAtomically(sqlite, path3);
     raw = new sqlite.DatabaseSync(path3, { timeout: DB_TIMEOUT_MS });
-    applyMigrations(raw, readUserVersion(raw));
+    applyMigrations(raw, readUserVersion(raw), { inHook });
     return raw;
   } catch (err) {
     if (raw) raw.close();
@@ -2114,10 +2126,10 @@ async function openDb(project, opts) {
   try {
     let raw;
     if (opts?.readOnly === true) {
-      if (!existsSync(path3)) openWritable(sqlite, path3).close();
+      if (!existsSync(path3)) openWritable(sqlite, path3, false).close();
       raw = openReadOnly(sqlite, path3);
     } else {
-      raw = openWritable(sqlite, path3);
+      raw = openWritable(sqlite, path3, opts?.inHook === true);
     }
     return { raw, projectKey: project.projectKey, path: path3, ...opts?.readOnly === true ? { readOnly: true } : {} };
   } catch (err) {

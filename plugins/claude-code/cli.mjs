@@ -538,6 +538,7 @@ var STATUS_LINE_KEY = "statusLine";
 var PI_PACKAGES_KEY = "packages";
 var OPENCODE_PLUGIN_KEY = "plugin";
 var OPENCODE_PLUGINS_KEY = "plugins";
+var OPENCODE_MCP_COMMAND_FIELD = "command";
 var OPENCODE_PACKAGE_FIELD = "package";
 var OPENCODE_NPM_SPEC_PREFIX = `${SERVER_KEY}@`;
 var NPM_VERSION_SEP = "@";
@@ -1012,8 +1013,8 @@ function nativeInput(name, input) {
   }
   if (name === "read_many_files" && own(input, "file_path") === void 0) {
     const inc = own(input, "include");
-    const list2 = Array.isArray(inc) ? inc.filter((v) => typeof v === "string") : [];
-    return list2.length === 0 ? input : { ...input, file_path: list2.join(" ") };
+    const list3 = Array.isArray(inc) ? inc.filter((v) => typeof v === "string") : [];
+    return list3.length === 0 ? input : { ...input, file_path: list3.join(" ") };
   }
   return input;
 }
@@ -7476,6 +7477,10 @@ function ownBundleDir() {
 }
 
 // src/core/ops/host-config.ts
+function opencodeConfigFile(path17) {
+  const jsonc = join7(dirname5(path17), OPENCODE_CONFIG_FILES[0]);
+  return existsSync5(jsonc) ? jsonc : path17;
+}
 function stripJsonComments(text2) {
   let out2 = "";
   let i2 = 0;
@@ -8232,10 +8237,10 @@ function isOwn(source, pkgDir, base) {
   return real(path5.resolve(base, source)) === real(pkgDir) || sourceName(source) === SERVER_KEY;
 }
 function ownEntries(src, pkgDir) {
-  const list2 = hostConfigValueAt(src.doc, [PI_PACKAGES_KEY]);
-  if (!Array.isArray(list2)) return [];
+  const list3 = hostConfigValueAt(src.doc, [PI_PACKAGES_KEY]);
+  if (!Array.isArray(list3)) return [];
   const out2 = [];
-  for (const e of list2) {
+  for (const e of list3) {
     const obj = typeof e === "object" && e !== null && !Array.isArray(e) ? e : void 0;
     if (!isOwn(obj ? obj[PI_PACKAGE_SOURCE_KEY] : e, pkgDir, path5.dirname(src.file))) continue;
     const ext = obj?.[EXTENSIONS_KEY];
@@ -8295,12 +8300,10 @@ function piSettingsGate(env, home, pkgDir, cwd) {
   const project = load(path5.join(cwd, PROJECT_DIR, SETTINGS_FILE));
   const projectOwn = project && projectTrusted(agentDir, user?.doc, cwd) ? ownEntries(project, pkgDir) : [];
   const effective = projectOwn.length ? projectOwn : user ? ownEntries(user, pkgDir) : [];
-  for (const e of effective) {
-    if (e.patterns !== void 0 && !loads(e.patterns, pkgDir)) {
-      return `${e.source.file}: the packages[] entry for context-mode has extensions ${JSON.stringify(e.patterns)}, which leaves out ${OWN_FILE}, so pi loads no hook; remove the "extensions" filter from that entry`;
-    }
-  }
-  return void 0;
+  if (effective.some((e2) => e2.patterns === void 0 || loads(e2.patterns, pkgDir))) return void 0;
+  const e = effective[0];
+  if (!e) return void 0;
+  return `${e.source.file}: the packages[] entry for context-mode has extensions ${JSON.stringify(e.patterns)}, which leaves out ${OWN_FILE}, so pi loads no hook; remove the "extensions" filter from that entry`;
 }
 
 // src/core/ops/doctor-env.ts
@@ -8413,6 +8416,7 @@ function ompImportsUs(files, env) {
 // src/core/ops/doctor-config.ts
 var [PART_MCP, PART_HOOKS, PART_TIMEOUT] = D3_PARTS;
 var isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var list = (v) => Array.isArray(v) ? v : [];
 function composeMatcher(row, event) {
   let prefix = "";
   for (const ch of row.toolNamePrefix) prefix += REGEX_SPECIAL_CHARS.includes(ch) ? REGEX_ESCAPE + ch : ch;
@@ -8421,6 +8425,11 @@ function composeMatcher(row, event) {
   if (event === POST_TOOL_USE && hasReplace(row)) alts.push(MCP_ANY_MATCH);
   return MATCHER_OPEN + alts.join(MATCHER_ALT) + MATCHER_CLOSE;
 }
+var lastSegment = (p3) => {
+  let at = -1;
+  for (const sep3 of V1_PATH_SEPS) at = Math.max(at, p3.lastIndexOf(sep3));
+  return p3.slice(at + 1);
+};
 var CODEX_PLUGIN_KEY = `${SERVER_KEY}@${SERVER_KEY}`;
 function opencodeEntrySpec(entry2) {
   return isObject(entry2) ? entry2[OPENCODE_PACKAGE_FIELD] : Array.isArray(entry2) ? entry2[0] : entry2;
@@ -8533,6 +8542,12 @@ function opencodeDirPlugins(dirs) {
 }
 function opencodeDirPlugin(dirs) {
   return opencodeDirPlugins(dirs).find((p3) => p3.loads)?.file;
+}
+function opencodeMcpOwn(entry2) {
+  if (!isObject(entry2)) return false;
+  const cmd = Array.isArray(entry2[OPENCODE_MCP_COMMAND_FIELD]) ? entry2[OPENCODE_MCP_COMMAND_FIELD] : [entry2[MCP_COMMAND_FIELD], ...list(entry2[MCP_ARGS_FIELD])];
+  const [node, script, flag, agent] = cmd;
+  return isNodeCommand(node) && typeof script === "string" && lastSegment(script) === SERVER_ENTRY_FILE && flag === AGENT_ARG && agent === "opencode";
 }
 
 // src/core/ops/doctor-issue.ts
@@ -8731,7 +8746,7 @@ function configFor(ctx, id) {
   }
   if (id === "opencode") {
     return {
-      file: path6.join(opencodeDirOf(ctx.env, ctx.home), OPENCODE_BASE_CONFIG_FILE),
+      file: opencodeFile(ctx),
       format: "jsonc",
       key: ["mcp", SERVER_KEY],
       value: { type: "local", command: [node, server, flag, agent], enabled: true }
@@ -8739,6 +8754,8 @@ function configFor(ctx, id) {
   }
   return void 0;
 }
+var opencodeJson = (ctx) => path6.join(opencodeDirOf(ctx.env, ctx.home), OPENCODE_BASE_CONFIG_FILE);
+var opencodeFile = (ctx) => opencodeConfigFile(opencodeJson(ctx));
 function cliFor(ctx, id) {
   const s = serverCmd(ctx, id);
   switch (id) {
@@ -8819,7 +8836,7 @@ function hookInstallFor(ctx, row, command) {
   if (row.id === "opencode") {
     return {
       kind: "plugin-list",
-      file: path6.join(opencodeDirOf(ctx.env, ctx.home), OPENCODE_BASE_CONFIG_FILE),
+      file: opencodeFile(ctx),
       key: ["plugin"],
       worktree: ctx.cwd ?? process.cwd(),
       // D-R54-OC-PLUGINS-DIR-1: <project>/.opencode/plugins
@@ -8865,8 +8882,10 @@ function buildRegistry(ctx) {
       ...hookInstall.kind === "package" ? [] : [hookInstall.file],
       ...hookInstall.kind === "file" && hookInstall.trust ? [hookInstall.trust] : [],
       ...skillInstall.kind === "dir" ? skillInstall.files.map((f2) => f2.file) : [],
-      ...id === "omp" ? [ompImportFiles(ctx.env, ctx.home).mcp] : []
+      ...id === "omp" ? [ompImportFiles(ctx.env, ctx.home).mcp] : [],
       // ADR-0026 decision 11: disabledServers, only when OMP imports us
+      ...id === "opencode" ? [opencodeJson(ctx)] : []
+      // D-R133-OC-JSONC-1: own entries move from it into opencode.jsonc
     ];
     const out2 = {
       id,
@@ -9646,6 +9665,14 @@ var DENY_WORD = "deny";
 var NO_PROJECT_LINE = "hooks: no project:";
 var DENY_EXIT = 2;
 var DENY_ON_STDERR = ["kiro"];
+function hookExitLine(a2, timeoutMs) {
+  const said = a2.stderr.trim();
+  const tail = said ? `: ${said}` : "";
+  if (a2.error?.code === "ETIMEDOUT") return `hook did not finish in ${timeoutMs / 1e3} s and was stopped with ${a2.signal ?? "SIGTERM"}${tail}`;
+  if (a2.error) return `hook did not start: ${a2.error.message}`;
+  if (a2.signal) return `hook ended on signal ${a2.signal}${tail}`;
+  return `hook exited ${a2.status}${tail}`;
+}
 function sampleText() {
   const lines = [];
   let bytes = 0;
@@ -9682,11 +9709,10 @@ function hookSample(id, cwd, text2) {
       return { effect, payload: { hook_event_name: event, session_id: SAMPLE_SESSION, cwd, tool_name: tool, tool_input: command } };
   }
 }
-function sampleVerdict(id, effect, text2, a2) {
+function sampleVerdict(id, effect, text2, a2, timeoutMs) {
   const noProject = a2.stderr.split("\n").find((l) => l.startsWith(NO_PROJECT_LINE));
   if (noProject !== void 0) return "NO_PROJECT: the hook did not resolve the project (" + noProject.trim() + ")";
-  if (a2.status === null) return "hook did not finish";
-  if (a2.status !== 0 && a2.status !== DENY_EXIT) return `hook exited ${a2.status}: ${a2.stderr.trim()}`;
+  if (a2.status !== 0 && a2.status !== DENY_EXIT) return hookExitLine(a2, timeoutMs);
   if (effect === "replace") {
     if (a2.status === 0 && a2.stdout.includes(SEARCH_LINE) && Buffer.byteLength(a2.stdout) < Buffer.byteLength(text2)) return null;
   } else {
@@ -9716,16 +9742,38 @@ var REAL_HOST = Object.freeze({
   claude: { pkg: "@anthropic-ai/claude-code", extra: [["claude.exe"], ["node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe"]] }
 });
 var BINARY_MAGICS = Object.freeze(["cffaedfe", "cefaedfe", "7f454c46", "4d5a"]);
-function isNativeBinary(file) {
-  const head = Buffer.alloc(4);
+function fileHead(file, max) {
+  const head = Buffer.alloc(max);
   const fd = openSync3(file, "r");
   try {
-    readSync3(fd, head, 0, 4, 0);
+    return head.subarray(0, readSync3(fd, head, 0, max, 0));
   } finally {
     closeSync3(fd);
   }
-  const hex = head.toString("hex");
+}
+function hasNativeMagic(head) {
+  const hex = head.subarray(0, 4).toString("hex");
   return BINARY_MAGICS.some((m3) => hex.startsWith(m3));
+}
+var LAUNCHER_MAX_BYTES = 4096;
+var SHEBANG = "#!";
+var EXPORT_WORD = "export ";
+var EXEC_WORD = "exec";
+var ALL_ARGS = '"$@"';
+var SHELL_RUNS = ["$(", "`", ";", "&", "|", "<", ">"];
+function isNativeLauncher(head) {
+  if (head.length > LAUNCHER_MAX_BYTES) return false;
+  const lines = head.toString("utf8").split("\n").map((l) => l.trim());
+  if (!lines[0]?.startsWith(SHEBANG)) return false;
+  const body = lines.slice(1).filter((l) => l !== "" && !l.startsWith("#"));
+  const last2 = body.pop()?.split(" ").filter(Boolean) ?? [];
+  if (!body.every((l) => l.startsWith(EXPORT_WORD) && !SHELL_RUNS.some((s) => l.includes(s)))) return false;
+  if (last2.length !== 3 || last2[0] !== EXEC_WORD || last2[2] !== ALL_ARGS || !path14.posix.isAbsolute(last2[1])) return false;
+  try {
+    return statSync4(last2[1]).isFile() && hasNativeMagic(fileHead(realpathSync10(last2[1]), 4));
+  } catch {
+    return false;
+  }
 }
 function owningPackage(dir) {
   for (let d = dir; ; d = path14.dirname(d)) {
@@ -9750,7 +9798,8 @@ function hostBin(bin, env, platform = process.platform) {
     for (const f2 of [own2, ...real2.extra.map((p3) => path14.join(dir, ...p3))]) {
       if (!f2 || !existsSync19(f2) || !statSync4(f2).isFile()) continue;
       const file = realpathSync10(f2);
-      if (isNativeBinary(file) || owningPackage(path14.dirname(file)) === real2.pkg) return { file: f2, shims };
+      const head = fileHead(file, LAUNCHER_MAX_BYTES + 1);
+      if (hasNativeMagic(head) || owningPackage(path14.dirname(file)) === real2.pkg || platform !== "win32" && isNativeLauncher(head)) return { file: f2, shims };
       shims.push(f2);
     }
   }
@@ -9816,21 +9865,21 @@ function planHookFile(row, hf) {
         }
         continue;
       }
-      const list2 = isObj5(group2) ? group2.hooks : void 0;
-      if (!Array.isArray(list2)) continue;
-      for (let h2 = list2.length - 1; h2 >= 0; h2--) {
-        const cmd = isObj5(list2[h2]) ? list2[h2].command : void 0;
+      const list3 = isObj5(group2) ? group2.hooks : void 0;
+      if (!Array.isArray(list3)) continue;
+      for (let h2 = list3.length - 1; h2 >= 0; h2--) {
+        const cmd = isObj5(list3[h2]) ? list3[h2].command : void 0;
         if (typeof cmd !== "string" || !cmd.includes(V1_HOOK_MARK)) continue;
         const at = `hooks.${event}[${g2}].hooks[${h2}].command`;
         if (hf.mode === "rewrite") {
-          list2[h2].command = want;
+          list3[h2].command = want;
           changes.push({ file: hf.file, path: at, before: cmd, after: want });
         } else {
-          list2.splice(h2, 1);
+          list3.splice(h2, 1);
           changes.push({ file: hf.file, path: at, before: cmd, after: null });
         }
       }
-      if (list2.length === 0) groups.splice(g2, 1);
+      if (list3.length === 0) groups.splice(g2, 1);
     }
   }
   return changes.length ? { file: hf.file, before, after: JSON.stringify(doc, null, 2) + "\n", changes } : void 0;
@@ -9920,9 +9969,9 @@ function isStaleOwnPlugin(e, entry2) {
   if (n3 >= 3 && seg[n3 - 1] === "plugin.js" && seg[n3 - 2] === "opencode" && seg[n3 - 3] === "context-mode") return true;
   return n3 >= 2 && seg[n3 - 1] === "context-mode" && seg[n3 - 2] === "node_modules";
 }
-function wantedPluginList(list2, entry2, nativeElsewhere, bareV1) {
-  const native = nativeElsewhere || list2.some((e) => isNativeSpec(e, bareV1));
-  const kept = list2.filter((e) => !(native && e === entry2) && !isStaleOwnPlugin(e, entry2));
+function wantedPluginList(list3, entry2, nativeElsewhere, bareV1) {
+  const native = nativeElsewhere || list3.some((e) => isNativeSpec(e, bareV1));
+  const kept = list3.filter((e) => !(native && e === entry2) && !isStaleOwnPlugin(e, entry2));
   return native || kept.includes(entry2) ? kept : [...kept, entry2];
 }
 function nativePluginsKey(doc, file, bareV1) {
@@ -9961,12 +10010,12 @@ function pluginListIssue(h2) {
     return void 0;
   }
   const cur = isObj5(doc) ? doc[h2.key[0]] : void 0;
-  const list2 = Array.isArray(cur) ? cur : [];
-  const listed = list2.includes(h2.entry);
+  const list3 = Array.isArray(cur) ? cur : [];
+  const listed = list3.includes(h2.entry);
   if (listed && nativePluginsKey(doc, h2.file, opencodeBareLoadsV1(h2.cache))) return `${h2.file}: context-mode loads twice (native entry and ${h2.entry}), every hook fires twice; run: context-mode setup`;
   const proj = listed ? projectPluginFile(h2) : void 0;
   if (proj !== void 0) return `${proj}: context-mode loads twice in this project (this file and ${h2.entry} in ${h2.file}), every hook fires twice; remove ${proj}, the ${h2.file} entry loads the hooks in every project`;
-  const stale = list2.find((e) => isStaleOwnPlugin(e, h2.entry));
+  const stale = list3.find((e) => isStaleOwnPlugin(e, h2.entry));
   if (stale !== void 0) return `${h2.file}: plugin file missing, so OpenCode never loads the hooks (${String(stale)}); run: context-mode setup`;
   return void 0;
 }
@@ -9991,13 +10040,30 @@ function planHookInstall(row, edits, env) {
   } else if (h2.kind === "plugin-list") {
     planJsonKeys(row, edits, h2.file, fileFormat(row, h2.file), (doc) => {
       const cur = doc[h2.key[0]];
-      const list2 = Array.isArray(cur) ? cur : [];
+      const list3 = Array.isArray(cur) ? cur : [];
       const bareV1 = opencodeBareLoadsV1(h2.cache);
-      const want = wantedPluginList(list2, h2.entry, nativePluginsKey(doc, h2.file, bareV1), bareV1);
+      const want = wantedPluginList(list3, h2.entry, nativePluginsKey(doc, h2.file, bareV1), bareV1);
       if (cur === void 0 && want.length === 0) return [];
-      return [[h2.key, want.length === list2.length && want.every((e, i2) => e === list2[i2]) ? list2 : want]];
+      return [[h2.key, want.length === list3.length && want.every((e, i2) => e === list3[i2]) ? list3 : want]];
     });
   }
+}
+function planOpencodeJson(row, edits) {
+  const h2 = row.hookInstall;
+  if (row.id !== "opencode" || h2.kind !== "plugin-list" || path14.basename(h2.file) !== OPENCODE_CONFIG_FILES[0]) return;
+  const json = path14.join(path14.dirname(h2.file), OPENCODE_CONFIG_FILES[1]);
+  if (readOr(json) === void 0) return;
+  planJsonKeys(row, edits, json, "jsonc", (doc) => {
+    const out2 = [];
+    const mcp = doc.mcp;
+    if (isObj5(mcp) && opencodeMcpOwn(mcp[SERVER_KEY])) out2.push([Object.keys(mcp).length === 1 ? ["mcp"] : ["mcp", SERVER_KEY], void 0]);
+    const list3 = doc[h2.key[0]];
+    if (Array.isArray(list3)) {
+      const kept = list3.filter((e) => e !== h2.entry && !isStaleOwnPlugin(e, h2.entry));
+      if (kept.length !== list3.length) out2.push([h2.key, kept.length ? kept : void 0]);
+    }
+    return out2;
+  });
 }
 function planSkills(row, edits) {
   const s = row.skillInstall;
@@ -10036,6 +10102,7 @@ function planRow(row, listed, stale, env, disabled = false) {
     if (e) edits.push(e);
   }
   planHookInstall(row, edits, env);
+  planOpencodeJson(row, edits);
   planSkills(row, edits);
   const cli = row.config || !row.cli || listed ? [] : row.cli.install;
   const refresh = listed && stale && row.copy ? [row.copy.marketplace, row.copy.refresh] : [];
@@ -10116,14 +10183,31 @@ var HOST_BROKEN = {
   // #1475 D-1475-HOST-NO-START-1: Node stops each launcher before the host runs. @openai/codex bin/codex.js throws
   // "Missing optional dependency @openai/codex-<platform>. Reinstall Codex: <pm> install -g @openai/codex@latest" when its
   // platform package is gone; npm's gemini shim runs a @google/gemini-cli bundle/gemini.js that is gone (MODULE_NOT_FOUND).
-  codex: [{ text: "Missing optional dependency @openai/codex", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @openai/codex@latest" }],
-  gemini: [{ text: "Cannot find module", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @google/gemini-cli@latest" }]
+  // #1496 #1492 D-1496-HOST-NO-ENTRY-1: npm's codex/qwen shim runs node on an entry file that is gone (CJS "Cannot find
+  // module"); #1488: a gemini bundle imports a package that is gone (ESM "Cannot find package"). Node prints both before
+  // the host runs.
+  codex: [
+    { text: "Missing optional dependency @openai/codex", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @openai/codex@latest" },
+    { text: "Cannot find module", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @openai/codex@latest" }
+  ],
+  gemini: [
+    { text: "Cannot find module", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @google/gemini-cli@latest" },
+    { text: "Cannot find package", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @google/gemini-cli@latest" }
+  ],
+  qwen: [{ text: "Cannot find module", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @qwen-code/qwen-code@latest" }]
 };
-function hostBroken(bin, out2) {
+var NPM_GLOBAL_ADD = "npm install -g ";
+var BUN_GLOBAL_ADD = "bun add -g ";
+var BUN_HOME_DIR = ".bun";
+function nativeFix(fix, file) {
+  const bun = file !== void 0 && path14.resolve(file).split(path14.sep).includes(BUN_HOME_DIR);
+  return bun && fix.startsWith(NPM_GLOBAL_ADD) ? BUN_GLOBAL_ADD + fix.slice(NPM_GLOBAL_ADD.length) : fix;
+}
+function hostBroken(bin, out2, env) {
   const b3 = HOST_BROKEN[bin]?.find((e) => out2.includes(e.text));
   if (!b3) return void 0;
   const lines = out2.trim().split("\n");
-  return `${b3.prefix}${b3.fix} (${(lines.find((l) => l.includes(b3.text)) ?? lines[0]).trim()})`;
+  return `${b3.prefix}${nativeFix(b3.fix, hostBin(bin, env).file)} (${(lines.find((l) => l.includes(b3.text)) ?? lines[0]).trim()})`;
 }
 function installExitLine(bin, file, args, r2, env) {
   const said = `${r2.stderr}`.trim() || `${r2.stdout}`.trim().split("\n")[0] || "no output";
@@ -10199,7 +10283,7 @@ function listState(row, ctx) {
     return { check: { name: "list", ok: false, detail: `${late}; run it in a terminal` }, status: void 0 };
   }
   const out2 = `${r2.stdout}${r2.stderr}`;
-  const broken = r2.status === 0 ? void 0 : hostBroken(l.bin, out2);
+  const broken = r2.status === 0 ? void 0 : hostBroken(l.bin, out2, env);
   if (broken) return { check: { name: "list", ok: false, detail: broken }, status: void 0, broken };
   if (l.reader === "codex-mcp-get") return { check: codexGetCheck(what, r2), status: void 0 };
   if (row.id === "gemini" && (r2.status !== 0 || !extensionListAnswered(out2) && !out2.includes(SERVER_KEY))) {
@@ -10355,7 +10439,7 @@ function hookRound(row, env) {
     let t2 = performance.now();
     const r2 = spawnSync4(cmd[0], cmd.slice(1), { env, input, encoding: "utf8", timeout: VERIFY_TIMEOUT_MS, windowsHide: true });
     wall.push(performance.now() - t2);
-    if (r2.status !== 0) return { name: "hook", ok: false, detail: `hook exited ${r2.status}: ${`${r2.stderr}`.trim()}` };
+    if (r2.status !== 0) return { name: "hook", ok: false, detail: hookExitLine({ status: r2.status, signal: r2.signal, error: r2.error, stdout: "", stderr: `${r2.stderr ?? ""}` }, VERIFY_TIMEOUT_MS) };
     const out2 = `${r2.stdout}`.trim();
     if (out2) {
       let j2;
@@ -10415,13 +10499,13 @@ function parseCheck(row) {
     return { name: "parse", ok: false, detail: e.message };
   }
 }
-function hookRegisteredCheck(row, env, list2) {
+function hookRegisteredCheck(row, env, list3) {
   const h2 = row.hookInstall;
   if (h2.kind === "package") {
     const l = row.listCommand;
     if (!l) return { name: "hook-registered", ok: false, detail: `no list command for ${row.id}` };
-    if (!list2) return { name: "hook-registered", ok: false, detail: `${l.bin} is not on PATH, so the hooks cannot be checked` };
-    return { name: "hook-registered", ok: list2.ok, detail: list2.ok ? void 0 : `${list2.detail ?? `${l.bin} ${l.args.join(" ")} does not list context-mode`} (hooks ship in ${h2.via})` };
+    if (!list3) return { name: "hook-registered", ok: false, detail: `${l.bin} is not on PATH, so the hooks cannot be checked` };
+    return { name: "hook-registered", ok: list3.ok, detail: list3.ok ? void 0 : `${list3.detail ?? `${l.bin} ${l.args.join(" ")} does not list context-mode`} (hooks ship in ${h2.via})` };
   }
   const edits = [];
   try {
@@ -10451,7 +10535,7 @@ function hookRunsCheck(row, env) {
     delete sampleEnv.CLAUDE_PROJECT_DIR;
     const cmd = row.hookRunCommand;
     const r2 = spawnSync4(cmd[0], cmd.slice(1), { env: sampleEnv, cwd: proj, input: JSON.stringify(payload), encoding: "utf8", timeout: VERIFY_TIMEOUT_MS, windowsHide: true });
-    const bad = sampleVerdict(row.id, effect, text2, { status: r2.status, stdout: `${r2.stdout ?? ""}`, stderr: `${r2.stderr ?? ""}` });
+    const bad = sampleVerdict(row.id, effect, text2, { status: r2.status, signal: r2.signal, error: r2.error, stdout: `${r2.stdout ?? ""}`, stderr: `${r2.stderr ?? ""}` }, VERIFY_TIMEOUT_MS);
     return bad === null ? { name: "hook-runs", ok: true } : { name: "hook-runs", ok: false, detail: bad };
   } finally {
     rmSync2(root, { recursive: true, force: true });
@@ -10511,8 +10595,8 @@ function codexJsonState(n3, text2) {
   } catch {
     return void 0;
   }
-  const list2 = isObj5(doc) && Array.isArray(doc.installed) ? doc.installed : [];
-  const mine = list2.find((p3) => isObj5(p3) && p3.pluginId === n3.plugin);
+  const list3 = isObj5(doc) && Array.isArray(doc.installed) ? doc.installed : [];
+  const mine = list3.find((p3) => isObj5(p3) && p3.pluginId === n3.plugin);
   if (!isObj5(mine)) return void 0;
   return mine.enabled === true ? "enabled" : "disabled";
 }
@@ -10887,10 +10971,10 @@ function listOnce(row, ctx) {
   let ls;
   return () => ls ??= listState(row, ctx);
 }
-async function verifyRow(row, ctx, list2 = () => listState(row, ctx)) {
+async function verifyRow(row, ctx, list3 = () => listState(row, ctx)) {
   const env = ctx.env;
   const checks = [parseCheck(row)];
-  const ls = list2();
+  const ls = list3();
   const l = ls.check;
   if (l) checks.push(l);
   const cp = copyCheck(row, ctx.pkgDir);
@@ -11158,7 +11242,7 @@ async function runSetup(opts) {
   }
   return { exitCode: agents.some((a2) => a2.status === "FAIL") ? 1 : 0, agents, backupDir: run.manifest ? run.dir : void 0 };
 }
-async function setupRow(row, ctx, run, dryRun, list2 = () => listState(row, ctx)) {
+async function setupRow(row, ctx, run, dryRun, list3 = () => listState(row, ctx)) {
   const res = { id: row.id, status: "PASS", v1: [], changes: [], checks: [] };
   const needsBin = !row.config && row.cli;
   if (needsBin) {
@@ -11179,7 +11263,7 @@ async function setupRow(row, ctx, run, dryRun, list2 = () => listState(row, ctx)
     return s;
   };
   try {
-    const ls = readsList ? list2() : { status: void 0, check: void 0, broken: void 0 };
+    const ls = readsList ? list3() : { status: void 0, check: void 0, broken: void 0 };
     if (ls.broken) return { ...res, status: "SKIPPED", reason: ls.broken };
     const listed = !!needsBin && ls.check?.ok === true && (!ls.noList || linkedExtension(row, ctx).ok);
     plan = planRow(row, listed, copyCheck(row, ctx.pkgDir)?.ok === false, ctx.env, listed && ls.status === "disabled");
@@ -11227,7 +11311,7 @@ async function setupRow(row, ctx, run, dryRun, list2 = () => listState(row, ctx)
   } catch (e) {
     const fix = fixLineOf(row);
     const left = run.rollback(row.id, ctx.env);
-    const broken = down ?? (row.cli ? hostBroken(row.cli.bin, e.message) : void 0);
+    const broken = down ?? (row.cli ? hostBroken(row.cli.bin, e.message, ctx.env) : void 0);
     if (broken) return { ...res, status: "SKIPPED", reason: broken };
     const reason = left.length ? `${e.message}; to finish the rollback, run: ${left.join("; ")}` : e.message;
     const gone = qwenGone(row, ctx);
@@ -11260,8 +11344,8 @@ async function runDoctor(opts) {
       opts.onAgent?.(id, "done", native);
       continue;
     }
-    const list2 = listOnce(row, ctx);
-    const res = await setupRow(row, ctx, run, true, list2);
+    const list3 = listOnce(row, ctx);
+    const res = await setupRow(row, ctx, run, true, list3);
     const gone = row.id === "codex" ? missingPinnedChecks(row) : [];
     if (gone.length) {
       res.status = "FAIL";
@@ -11278,7 +11362,7 @@ async function runDoctor(opts) {
         res.reason = gone2?.reason ?? notSetUpReason(row, res, ctx.env);
         if (gone2) res.fix = gone2.fix;
       } else {
-        res.checks = await verifyRow(row, ctx, list2);
+        res.checks = await verifyRow(row, ctx, list3);
         const bad = res.checks.filter((c3) => !c3.ok);
         if (bad.length) {
           res.status = "FAIL";
@@ -11596,7 +11680,7 @@ async function finish(ui, command, res, writeReport) {
   if (res.exitCode !== EXIT_OK && !lockHeld) await report(ui, command, res, writeReport);
   return res.exitCode;
 }
-function list(ui) {
+function list2(ui) {
   const reg = buildRegistry(ui.ctx);
   const detected = new Set(detectAgents(reg, ui.ctx));
   const rows = ADAPTERS.map((a2) => ({
@@ -11650,7 +11734,7 @@ function printManual(ui, id) {
 async function setup(ui) {
   const { f: f2 } = ui;
   if (f2.print) return printManual(ui, f2.print);
-  if (f2.list) return list(ui);
+  if (f2.list) return list2(ui);
   if (f2.remove) return remove(ui);
   if (nodeTooOld(process.version)) {
     err(`context-mode: ${formatError("NODE_TOO_OLD", { v: process.version })}`);
@@ -11708,6 +11792,10 @@ async function setup(ui) {
   return code;
 }
 async function doctor(ui) {
+  if (nodeTooOld(process.version)) {
+    err(`context-mode: ${formatError("NODE_TOO_OLD", { v: process.version })}`);
+    return EXIT_FAIL;
+  }
   const spin = spinner2(ui);
   const res = await runDoctor({
     ...ui.ctx,
