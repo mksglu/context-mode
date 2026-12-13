@@ -166,8 +166,13 @@ var HOST_SESSION_META = Object.freeze({ zcode: "session_id" });
 var NODE_MIN = "24.15.0";
 var DATA_ROOT = "~/.context-mode";
 var DATA_DIR_ENV = "CONTEXT_MODE_DATA_DIR";
+var HOST_CONFIG_DIR_NAME = ".claude";
 var HOST_PLUGINS_DIR_NAME = "plugins";
 var INSTALLED_PLUGINS_FILE = "installed_plugins.json";
+var PLUGIN_KEY_SEPARATOR = "@";
+var ENABLED_PLUGINS_KEY = "enabledPlugins";
+var SETTINGS_LOCAL_FILE = "settings.local.json";
+var DEFAULT_PLUGIN_SCOPE = "user";
 var PROJECT_PLUGIN_SCOPES = Object.freeze(["local", "project"]);
 var PLUGIN_SCOPE_RANK = Object.freeze({ local: 0, project: 1, user: 2, managed: 2 });
 var SCRIPT_CALL_ID_PREFIXES = Object.freeze(["repl_", "toolu_cc_"]);
@@ -492,6 +497,7 @@ var V1_CACHE_HEAL_EXTS = Object.freeze([".mjs", ".sh"]);
 var V1_STATUSLINE_COMMAND = "context-mode statusline";
 var V1_PI_PACKAGE = "npm:context-mode";
 var PI_NPM_DIR = "npm";
+var PI_NPM_UPDATE_ARGS = Object.freeze(["update", V1_PI_PACKAGE]);
 var PI_NODE_MODULES_DIR = "node_modules";
 var PI_PACKAGE_JSON_FILE = "package.json";
 var PI_CURRENT_MAJOR = 2;
@@ -582,6 +588,7 @@ var V1_REASON = Object.freeze({
 });
 var UPGRADE_REPORT_ONLY_REASONS = Object.freeze([V1_REASON.statusLine, V1_REASON.vscodeMcp, V1_REASON.dataDirShared, V1_REASON.tmpFile, V1_REASON.kiroSteering, V1_REASON.piGit, V1_REASON.opencodeGit, V1_REASON.projectLink]);
 var UPGRADE_KEEP_ASIDE_REASONS = Object.freeze([V1_REASON.dataDir, V1_REASON.dataRoot]);
+var PLUGIN_NAME = SERVER_KEY;
 var OPENCODE_TOOL_PREFIX = SERVER_KEY + "_";
 var SERVER_ENTRY_FILE = "server.mjs";
 var OPENCODE_PLUGIN_PATH = Object.freeze(["opencode", "plugin.js"]);
@@ -8199,6 +8206,57 @@ function detectV1(agent, home, scope = {}) {
 import { existsSync as existsSync7, readdirSync as readdirSync4, readFileSync as readFileSync4, realpathSync as realpathSync3 } from "node:fs";
 import { dirname as dirname6, isAbsolute as isAbsolute2, join as join9, sep as sep2 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
+var parseOrNull = (text2) => {
+  try {
+    return JSON.parse(hostText(text2));
+  } catch {
+    return null;
+  }
+};
+var isRecord3 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+function recordedInstalls(text2) {
+  const parsed = parseOrNull(text2);
+  const plugins = isRecord3(parsed) ? parsed.plugins : void 0;
+  if (!isRecord3(plugins)) return [];
+  const out2 = [];
+  for (const key of Object.keys(plugins)) {
+    const at = key.indexOf(PLUGIN_KEY_SEPARATOR);
+    if ((at < 0 ? key : key.slice(0, at)) !== PLUGIN_NAME) continue;
+    const entries = plugins[key];
+    if (!Array.isArray(entries)) continue;
+    for (const e of entries) {
+      if (!isRecord3(e) || typeof e.installPath !== "string" || e.installPath === "") continue;
+      const scope = typeof e.scope === "string" ? e.scope : DEFAULT_PLUGIN_SCOPE;
+      const projectPath = typeof e.projectPath === "string" ? e.projectPath : void 0;
+      out2.push({ key, scope, projectPath, installPath: e.installPath });
+    }
+  }
+  return out2;
+}
+var readOrNull = (file) => {
+  try {
+    return readFileSync4(file, "utf8");
+  } catch {
+    return null;
+  }
+};
+function enabledPlugins(claudeDir, project) {
+  const files = [join9(claudeDir, SETTINGS_FILE)];
+  if (project !== void 0) files.push(join9(project, HOST_CONFIG_DIR_NAME, SETTINGS_FILE), join9(project, HOST_CONFIG_DIR_NAME, SETTINGS_LOCAL_FILE));
+  const out2 = {};
+  for (const file of files) {
+    const text2 = readOrNull(file);
+    const doc = text2 === null ? null : parseOrNull(text2);
+    const on = isRecord3(doc) ? doc[ENABLED_PLUGINS_KEY] : void 0;
+    if (isRecord3(on)) Object.assign(out2, on);
+  }
+  return out2;
+}
+function liveClaudeInstall(claudeDir, project) {
+  const record3 = readOrNull(join9(claudeDir, HOST_PLUGINS_DIR_NAME, INSTALLED_PLUGINS_FILE));
+  const live = record3 === null ? void 0 : recordedInstalls(record3).find((r2) => !PROJECT_PLUGIN_SCOPES.includes(r2.scope) && existsSync7(r2.installPath));
+  return live && { key: live.key, installPath: live.installPath, enabled: enabledPlugins(claudeDir, project)[live.key] === true };
+}
 
 // src/setup/pi-gate.ts
 import { existsSync as existsSync8, readFileSync as readFileSync5, realpathSync as realpathSync4 } from "node:fs";
@@ -10280,6 +10338,11 @@ function listState(row, ctx) {
     if (rec) {
       return linksHere(rec, ctx.pkgDir) ? { check: { name: "list", ok: true, warn: true, detail: `${late}; context-mode checked the link in ${rec.file} on disk` }, status: void 0, noList: true } : { check: { name: "list", ok: false, detail: `${late}, and ${rec.file} does not link ${ctx.pkgDir}; run it in a terminal` }, status: void 0 };
     }
+    const c3 = row.copy;
+    if (c3) {
+      const live = liveClaudeInstall(claudeDirOf(env, ctx.home), process.cwd());
+      return live ? { check: { name: "list", ok: true, warn: true, detail: `${late}; context-mode checked the ${live.key} entry in ${c3.file} on disk` }, status: live.enabled ? "enabled" : "disabled" } : { check: { name: "list", ok: false, detail: `${late}, and ${c3.file} has no ${c3.plugin} entry whose installPath is on disk; run it in a terminal` }, status: void 0 };
+    }
     return { check: { name: "list", ok: false, detail: `${late}; run it in a terminal` }, status: void 0 };
   }
   const out2 = `${r2.stdout}${r2.stderr}`;
@@ -11272,9 +11335,17 @@ async function setupRow(row, ctx, run, dryRun, list3 = () => listState(row, ctx)
     return { ...res, status: "FAIL", reason: e.message };
   }
   const configEdited = (file) => plan.edits.some((e) => e.file === file && e.changes.some((c3) => !isTrust(row, c3)));
-  res.v1 = detectV1(row.id, ctx.home, { claudeDir: claudeDirOf(ctx.env, ctx.home), codexDir: codexDirOf(ctx.env, ctx.home), geminiDir: geminiDirOf(ctx.env, ctx.home), copilotDir: copilotDirOf(ctx.env, ctx.home), kiroDir: kiroDirOf(ctx.env, ctx.home), opencodeDir: opencodeDirOf(ctx.env, ctx.home), opencodeCacheDir: opencodeCacheDirOf(ctx.env, ctx.home) }).filter((f2) => !(row.config && f2.file === row.config.file && !configEdited(f2.file)));
-  res.changes = [...plan.edits.flatMap((e) => e.changes), ...[...plan.cli, ...plan.refresh].map((args) => ({ command: [row.cli.bin, ...args] }))];
+  const v1Now = () => detectV1(row.id, ctx.home, { claudeDir: claudeDirOf(ctx.env, ctx.home), codexDir: codexDirOf(ctx.env, ctx.home), geminiDir: geminiDirOf(ctx.env, ctx.home), copilotDir: copilotDirOf(ctx.env, ctx.home), kiroDir: kiroDirOf(ctx.env, ctx.home), opencodeDir: opencodeDirOf(ctx.env, ctx.home), opencodeCacheDir: opencodeCacheDirOf(ctx.env, ctx.home) }).filter((f2) => !(row.config && f2.file === row.config.file && !configEdited(f2.file)));
+  res.v1 = v1Now();
+  const piUpdate = piNpmUpdate(row, res.v1);
+  res.changes = [...plan.edits.flatMap((e) => e.changes), ...[...plan.cli, ...plan.refresh, ...piUpdate].map((args) => ({ command: [row.cli.bin, ...args] }))];
   if (dryRun) return res;
+  for (const args of piUpdate) {
+    const r2 = runBin(row.cli.bin, args, ctx.env, void 0, INSTALL_TIMEOUT_MS);
+    if (r2.status !== 0) return { ...res, status: "FAIL", reason: installExitLine(row.cli.bin, res.bin, args, r2, ctx.env), fix: [row.cli.bin, ...args].join(" ") };
+    run.record({ agent: row.id, ran: { bin: row.cli.bin, args } });
+    res.v1 = v1Now();
+  }
   try {
     makeCopilotDirs(plan.edits.map((e) => e.file), ctx);
     for (const e of plan.edits) {
@@ -11353,7 +11424,13 @@ async function runDoctor(opts) {
       res.reason = gone.map((c3) => `${c3.name}: ${c3.detail}`).join("; ");
     }
     if (res.status === "PASS") {
-      if (res.v1.some((f2) => !UPGRADE_REPORT_ONLY_REASONS.includes(f2.reason) && !UPGRADE_KEEP_ASIDE_REASONS.includes(f2.reason))) {
+      const forms = res.v1.filter((f2) => !UPGRADE_REPORT_ONLY_REASONS.includes(f2.reason) && !UPGRADE_KEEP_ASIDE_REASONS.includes(f2.reason));
+      const piFix = forms.length && forms.every((f2) => f2.reason === V1_REASON.piNpm) ? piNpmUpdate(row, forms)[0] : void 0;
+      if (piFix) {
+        res.status = "FAIL";
+        res.reason = V1_REASON.piNpm;
+        res.fix = [row.cli.bin, ...piFix].join(" ");
+      } else if (forms.length) {
         res.status = "FAIL";
         res.reason = V1_FORM_REASON;
       } else if (res.changes.length && !onlyTrust(row, res.changes) && !hasPluginIssue(row)) {
@@ -11432,6 +11509,9 @@ function hasPluginIssue(row) {
   const h2 = row.hookInstall;
   if (h2.kind === "file") return row.id === "kiro" && kiroDisabledIssue(h2) !== void 0;
   return h2.kind === "plugin-list" && pluginListIssue(h2) !== void 0;
+}
+function piNpmUpdate(row, v1) {
+  return row.id === "pi" && row.cli && v1.some((f2) => f2.reason === V1_REASON.piNpm) ? [[...PI_NPM_UPDATE_ARGS]] : [];
 }
 function onlyTrust(row, changes) {
   return changes.every((c3) => isTrust(row, c3) || isRefresh(row, c3));

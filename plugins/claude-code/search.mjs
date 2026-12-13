@@ -174,7 +174,7 @@ var SQLITE_NOTADB_CODE = 26;
 var HOOK_TIMEOUT_MS = 5e3;
 var IN_PROCESS_TIMEOUT_MS = 0;
 var PROJECT_KEY_HEX_LEN = 16;
-var SCHEMA_VERSION = 10;
+var SCHEMA_VERSION = 11;
 var PROJECTS_DIR_NAME = "projects";
 var DB_FILE_NAME = "context.db";
 var GIT_DIR_NAME = ".git";
@@ -306,6 +306,7 @@ var READ_MEDIA_BY_AGENT = Object.freeze({
 });
 var EDIT_TOOLS = Object.freeze(["Write", "Edit"]);
 var EDIT_PATH_KEYS = Object.freeze(["file_path", "path"]);
+var BET_META_PREFIX = "bet:";
 var LOSTBET_META_PREFIX = "lostbet:";
 var SUBAGENT_SOURCE_PREFIX = "subagent:";
 var STATS_COLUMNS = Object.freeze(["Scope", "Produced", "Returned", "Saved", "Reduction %"]);
@@ -527,6 +528,7 @@ var V1_CODEX_SCRIPT_NAMES = Object.freeze([
 ]);
 var V1_CACHE_HEAL_EXTS = Object.freeze([".mjs", ".sh"]);
 var V1_PI_PACKAGE = "npm:context-mode";
+var PI_NPM_UPDATE_ARGS = Object.freeze(["update", V1_PI_PACKAGE]);
 var OPENCODE_CACHE_HOME_SEGS = Object.freeze([".cache"]);
 var CLAUDE_CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR";
 var CODEX_HOME_ENV = "CODEX_HOME";
@@ -1957,6 +1959,9 @@ CREATE INDEX IF NOT EXISTS idx_events_call_id ON events(call_id) WHERE call_id I
 var DDL_V10 = `
 CREATE INDEX IF NOT EXISTS idx_events_session_seq_state ON events(session_id, seq, kind, ok, path, turn);
 `;
+var DDL_V11 = `
+CREATE INDEX IF NOT EXISTS idx_events_worktree_seq ON events(worktree, seq, session_id, kind);
+`;
 var MIGRATIONS = [
   { version: 1, sql: DDL },
   { version: 2, sql: DDL_V2 },
@@ -1967,10 +1972,11 @@ var MIGRATIONS = [
   { version: 7, sql: DDL_V7 },
   { version: 8, sql: DDL_V8 },
   { version: 9, sql: DDL_V9 },
-  { version: 10, sql: DDL_V10, indexesRows: true }
+  { version: 10, sql: DDL_V10, indexesRows: true },
+  { version: 11, sql: DDL_V11, indexesRows: true }
 ];
-function targetVersion(fromVersion, inHook) {
-  if (!inHook) return SCHEMA_VERSION2;
+function targetVersion(fromVersion, inCall) {
+  if (!inCall) return SCHEMA_VERSION2;
   let to = fromVersion;
   for (const step of MIGRATIONS) {
     if (step.version <= fromVersion) continue;
@@ -1979,12 +1985,15 @@ function targetVersion(fromVersion, inHook) {
   }
   return to;
 }
+function readable(version) {
+  return version <= SCHEMA_VERSION2 && MIGRATIONS.every((step) => step.version <= version || step.indexesRows === true);
+}
 function applyMigrations(db, fromVersion, opts) {
   if (fromVersion === SCHEMA_VERSION2) return;
   if (fromVersion > SCHEMA_VERSION2) {
     throw new CtxError("SCHEMA_STALE", { found: fromVersion, want: SCHEMA_VERSION2 });
   }
-  const to = targetVersion(fromVersion, opts?.inHook === true);
+  const to = targetVersion(fromVersion, opts?.inCall === true);
   if (to === fromVersion) return;
   db.exec(PRAGMAS);
   db.exec("BEGIN IMMEDIATE");
@@ -2007,6 +2016,16 @@ function openReadOnlyHandle(sqlite, path3, opts = {}) {
   const raw = new sqlite.DatabaseSync(path3, { timeout: DB_TIMEOUT_MS });
   if (opts.queryOnly !== false) raw.exec("PRAGMA query_only = ON");
   return raw;
+}
+
+// src/core/store/deferred.ts
+var pending = /* @__PURE__ */ new Map();
+var running = /* @__PURE__ */ new Map();
+function markPending(path3, version) {
+  pending.set(path3, version);
+}
+function settled(path3) {
+  return running.get(path3);
 }
 
 // src/core/store/db.ts
@@ -2091,12 +2110,12 @@ function createAtomically(sqlite, path3) {
     for (const suffix of ["", DB_WAL_SUFFIX, DB_SHM_SUFFIX]) rmSync(tmp + suffix, { force: true });
   }
 }
-function openWritable(sqlite, path3, inHook) {
+function openWritable(sqlite, path3, inCall) {
   let raw = null;
   try {
     if (!existsSync(path3)) createAtomically(sqlite, path3);
     raw = new sqlite.DatabaseSync(path3, { timeout: DB_TIMEOUT_MS });
-    applyMigrations(raw, readUserVersion(raw), { inHook });
+    applyMigrations(raw, readUserVersion(raw), { inCall });
     return raw;
   } catch (err) {
     if (raw) raw.close();
@@ -2107,7 +2126,7 @@ function openReadOnly(sqlite, path3) {
   const raw = openReadOnlyHandle(sqlite, path3);
   try {
     const found = readUserVersion(raw);
-    if (found !== SCHEMA_VERSION) throw new CtxError("SCHEMA_STALE", { found, want: SCHEMA_VERSION });
+    if (!readable(found)) throw new CtxError("SCHEMA_STALE", { found, want: SCHEMA_VERSION });
     return raw;
   } catch (err) {
     raw.close();
@@ -2119,6 +2138,8 @@ async function openDb(project, opts) {
   const sqlite = await loadSqlite();
   mkdirSync(project.projectDir, { recursive: true });
   const path3 = project.dbPath;
+  const inCall = opts?.inCall === true && opts.readOnly !== true;
+  if (inCall) await settled(path3);
   const sibling = existsSync(path3 + DB_WAL_SUFFIX) || existsSync(path3 + DB_SHM_SUFFIX);
   if (sibling && !existsSync(path3)) {
     throw new CtxError("DB_GONE");
@@ -2129,7 +2150,11 @@ async function openDb(project, opts) {
       if (!existsSync(path3)) openWritable(sqlite, path3, false).close();
       raw = openReadOnly(sqlite, path3);
     } else {
-      raw = openWritable(sqlite, path3, opts?.inHook === true);
+      raw = openWritable(sqlite, path3, opts?.inHook === true || inCall);
+      if (inCall) {
+        const at2 = readUserVersion(raw);
+        if (at2 < SCHEMA_VERSION) markPending(path3, at2);
+      }
     }
     return { raw, projectKey: project.projectKey, path: path3, ...opts?.readOnly === true ? { readOnly: true } : {} };
   } catch (err) {
@@ -2172,6 +2197,45 @@ function metaSet(db, key, v) {
   inWrite(db, (h) => {
     h.raw.prepare("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, v);
   });
+}
+
+// src/core/store/lost-bet.ts
+function lostKey(sessionId, key) {
+  return LOSTBET_META_PREFIX + sessionId + ":" + key;
+}
+function isLostBet(db, sessionId, key) {
+  return sessionId !== "" && metaGet(db, lostKey(sessionId, key)) !== null;
+}
+function markLostBet(db, sessionId, key, reason, source) {
+  if (sessionId === "" || key === "") return;
+  try {
+    metaSet(db, lostKey(sessionId, key), JSON.stringify({ at: Date.now(), reason, source }));
+  } catch {
+  }
+}
+function noteBet(db, sessionId, key, source) {
+  if (sessionId === "" || key === "") return;
+  try {
+    metaSet(db, BET_META_PREFIX + sessionId + ":" + key, source);
+  } catch {
+  }
+}
+function betKeyOfSource(db, sessionId, label, handle) {
+  const key = betKeyOfLabel(label);
+  if (key !== null || sessionId === "" || label.startsWith(SUBAGENT_SOURCE_PREFIX)) return key;
+  const lo = BET_META_PREFIX + sessionId + ":";
+  const row = db.raw.prepare("SELECT key FROM meta WHERE key >= ? AND key < ? AND value = ? LIMIT 1").get(lo, BET_META_PREFIX + sessionId + ";", handle);
+  return row === void 0 ? null : row.key.slice(lo.length);
+}
+function betKeyOfLabel(label) {
+  if (label.startsWith(SUBAGENT_SOURCE_PREFIX)) return null;
+  const hash = label.lastIndexOf("#");
+  if (hash <= 0) return null;
+  const stem = label.slice(0, hash);
+  const colon = stem.indexOf(":");
+  if (colon <= 0) return null;
+  if (colon + 1 < stem.length || stem.startsWith(MCP_SERVER_TOOL_PREFIX)) return stem;
+  return null;
 }
 
 // src/core/store/words.ts
@@ -3798,7 +3862,9 @@ function reserveSource(db, src, chunks) {
       created_ts: src.createdAt,
       created_at: new Date(src.createdAt).toISOString()
     });
-    return Number(row.id);
+    const id = Number(row.id);
+    if (src.bet !== void 0) noteBet(h, src.sessionId, src.bet, sourceHandle(id));
+    return id;
   });
 }
 function insertChunks(db, id, src, chunks) {
@@ -3941,6 +4007,8 @@ function shownLabel(label, id) {
   if (!isLongLabel(label)) return label;
   return (id === null ? "" : sourceHandle(id) + " ") + "[" + labelPreview(label) + "]";
 }
+var rankClock = { deadline: Number.POSITIVE_INFINITY, stopped: false };
+var RANK_STOPPED = new Error("queryUnits: ranking past its deadline");
 
 // src/core/index/select.ts
 var READ_CHUNKS = "SELECT ord, body FROM chunks WHERE source_id = ?";
@@ -3979,31 +4047,6 @@ function moreLine(intent, label) {
   const source = label === void 0 ? "" : ", source:" + JSON.stringify(label);
   const query = Buffer.byteLength(intent, "utf8") > ECHO_MAX_BYTES ? "..." : JSON.stringify(intent);
   return "ctx_search({queries:[" + query + "]" + source + "})";
-}
-
-// src/core/store/lost-bet.ts
-function lostKey(sessionId, key) {
-  return LOSTBET_META_PREFIX + sessionId + ":" + key;
-}
-function isLostBet(db, sessionId, key) {
-  return sessionId !== "" && metaGet(db, lostKey(sessionId, key)) !== null;
-}
-function markLostBet(db, sessionId, key, reason, source) {
-  if (sessionId === "" || key === "") return;
-  try {
-    metaSet(db, lostKey(sessionId, key), JSON.stringify({ at: Date.now(), reason, source }));
-  } catch {
-  }
-}
-function betKeyOfLabel(label) {
-  if (label.startsWith(SUBAGENT_SOURCE_PREFIX)) return null;
-  const hash = label.lastIndexOf("#");
-  if (hash <= 0) return null;
-  const stem = label.slice(0, hash);
-  const colon = stem.indexOf(":");
-  if (colon <= 0) return null;
-  if (colon + 1 < stem.length || stem.startsWith(MCP_SERVER_TOOL_PREFIX)) return stem;
-  return null;
 }
 
 // src/core/store/ordered-read.ts
@@ -4303,9 +4346,9 @@ function readWord(st, i, depth) {
   }
   return Math.min(j, st.n);
 }
-function readBodies(st, i, pending, out, bodies) {
+function readBodies(st, i, pending2, out, bodies) {
   let at2 = i;
-  for (const h of pending) {
+  for (const h of pending2) {
     const start = at2;
     let found = false;
     while (at2 < st.n) {
@@ -4326,7 +4369,7 @@ function readBodies(st, i, pending, out, bodies) {
       return st.n;
     }
   }
-  pending.length = 0;
+  pending2.length = 0;
   return at2;
 }
 function lexSpan(st, from, inParen, depth, out, bodies) {
@@ -4339,7 +4382,7 @@ function lexSpan(st, from, inParen, depth, out, bodies) {
   let parens = 0;
   let cases = 0;
   let tagStrip = null;
-  const pending = [];
+  const pending2 = [];
   while (i < st.n) {
     const c = s.charAt(i);
     const next = s.charAt(i + 1);
@@ -4360,7 +4403,7 @@ function lexSpan(st, from, inParen, depth, out, bodies) {
       i += s.startsWith(CRLF, i) ? CRLF.length : 1;
       push(out, "op", NEWLINE_OP, start2, i);
       tagStrip = null;
-      if (pending.length > 0) i = readBodies(st, i, pending, out, bodies);
+      if (pending2.length > 0) i = readBodies(st, i, pending2, out, bodies);
       continue;
     }
     if (c === "#") {
@@ -4425,13 +4468,13 @@ function lexSpan(st, from, inParen, depth, out, bodies) {
     const text = s.slice(start, i);
     push(out, "word", text, start, i);
     if (tagStrip !== null) {
-      pending.push({ tag: dequote(text), strip: tagStrip });
+      pending2.push({ tag: dequote(text), strip: tagStrip });
       tagStrip = null;
     }
     if (inParen && text === CASE_WORD) cases++;
     if (inParen && text === ESAC_WORD && cases > 0) cases--;
   }
-  if (pending.length > 0) fail(st, "unterminated-heredoc");
+  if (pending2.length > 0) fail(st, "unterminated-heredoc");
   return st.n;
 }
 function scan(cmd) {
@@ -6031,12 +6074,12 @@ function segmentHit(c, rules) {
 function couldMatchRule(text, rules) {
   if (rules.length === 0) return null;
   const from = new Uint8Array(text.length + 1);
-  let pending = false;
+  let pending2 = false;
   for (let k = 0; k <= text.length; k++) {
-    if (k === 0 || COMMAND_STARTS.includes(text.charAt(k - 1))) pending = true;
-    if (pending && (k === text.length || text.charAt(k).trim() !== "")) {
+    if (k === 0 || COMMAND_STARTS.includes(text.charAt(k - 1))) pending2 = true;
+    if (pending2 && (k === text.length || text.charAt(k).trim() !== "")) {
       from[k] = 1;
-      pending = false;
+      pending2 = false;
     }
   }
   return denyPatternFromAny(text, rules, from);
@@ -6683,7 +6726,7 @@ function runProcess(argv, o) {
     const stdoutChunks = [];
     const stderrChunks = [];
     let killedBy = null;
-    let settled = false;
+    let settled2 = false;
     let held = false;
     let exited = false;
     let graceTimer;
@@ -6694,19 +6737,19 @@ function runProcess(argv, o) {
       if (stopTimer === void 0) stopTimer = setTimeout(() => finishHeld(true), KILL_GRACE_MS);
     };
     const onAbort = () => {
-      if (killedBy !== null || settled) return;
+      if (killedBy !== null || settled2) return;
       killedBy = "cancel";
       clearTimeout(timer);
       kill();
     };
     const timer = setTimeout(() => {
-      if (killedBy !== null || settled) return;
+      if (killedBy !== null || settled2) return;
       killedBy = "timeout";
       kill();
     }, o.timeoutMs);
     const settle = (exitCode) => {
-      if (settled) return;
-      settled = true;
+      if (settled2) return;
+      settled2 = true;
       clearTimeout(timer);
       clearTimeout(graceTimer);
       clearTimeout(drainTimer);
@@ -6721,10 +6764,10 @@ function runProcess(argv, o) {
       });
     };
     const finishHeld = (force = false) => {
-      if (settled) return;
+      if (settled2) return;
       const seen = chunkCount;
       setImmediate(() => {
-        if (settled || !force && chunkCount !== seen) return;
+        if (settled2 || !force && chunkCount !== seen) return;
         held = exited && killedBy === null && !(child.stdout.readableEnded && child.stderr.readableEnded);
         child.stdout.destroy();
         child.stderr.destroy();
@@ -6735,7 +6778,7 @@ function runProcess(argv, o) {
     let chunkCount = 0;
     const bump = () => {
       chunkCount++;
-      if (!exited || settled) return;
+      if (!exited || settled2) return;
       clearTimeout(graceTimer);
       graceTimer = setTimeout(finishHeld, PIPE_EOF_GRACE_MS);
     };
@@ -6749,7 +6792,7 @@ function runProcess(argv, o) {
     });
     child.on("close", (code) => settle(code));
     child.on("exit", () => {
-      if (settled) return;
+      if (settled2) return;
       exited = true;
       graceTimer = setTimeout(finishHeld, PIPE_EOF_GRACE_MS);
       drainTimer = setTimeout(() => finishHeld(true), PIPE_DRAIN_MAX_MS);
@@ -7188,7 +7231,7 @@ async function runWrapperMain(argv, env) {
     const exitCode = r.exitCode;
     const combined = r.stdout.toString("utf8") + (exitCode !== 0 ? r.stderr.toString("utf8") : "");
     const head2 = "exit " + exitCode + " \xB7 " + bytes2(combined) + " B";
-    const db = await openDb(project);
+    const db = await openDb(project, { inCall: true });
     let text;
     try {
       const { sourceId } = indexText(db, project, sessionId, sourceLabel(command), combined, "text");
@@ -7215,7 +7258,7 @@ async function searchWrapperMain(argv, _env) {
   }
   try {
     const projectDir = dir !== "" ? dir : process.cwd();
-    const db = await openDb(projectOf(argv, projectDir));
+    const db = await openDb(projectOf(argv, projectDir), { inCall: true });
     let text;
     try {
       const searchPath = join7(dirname4(argv[1] ?? ""), SEARCH_WRAPPER_FILE);
@@ -7241,7 +7284,7 @@ function orderedPage(db, id, offset, moreOf) {
   if (start >= total) return "No more text past offset " + start + " in source " + name + " (" + total + " B).";
   const headOf = (end2) => "Source " + name + " in order, bytes " + start + "-" + end2 + " of " + total + ":";
   const end = pageEnd(buf, start, OUTPUT_CAP - 1, bytes2(headOf(total)), bytes2(moreOf(total)));
-  const key = end * 2 >= total ? betKeyOfLabel(row.label) : null;
+  const key = end * 2 >= total ? betKeyOfSource(db, row.session_id, row.label, sourceHandle(id)) : null;
   if (key !== null && !isLostBet(db, row.session_id, key)) markLostBet(db, row.session_id, key, "ordered-read", sourceHandle(id));
   return headOf(end) + "\n" + buf.subarray(start, end).toString("utf8") + (end < total ? "\n" + moreOf(end) : "");
 }
