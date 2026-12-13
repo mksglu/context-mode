@@ -23,7 +23,7 @@ import { ADAPTERS, getAdapter } from "../adapters/table.ts";
 import type { AgentId, HostConfigFormat, V1Finding } from "../core/contracts/types.ts";
 import { detectV1, opencodeBareLoadsV1 } from "../core/ops/detect-v1.ts";
 import { channelOf, compareVersions } from "../core/ops/doctor-env.ts";
-import { isNativeOpencodeEntry, OPENCODE_PACKAGE_DIR_HINT, opencodeDirPlugin, opencodeDirPlugins, opencodePluginDirs, opencodeProjectDir } from "../core/ops/doctor-config.ts";
+import { isNativeOpencodeEntry, opencodeMcpOwn, OPENCODE_PACKAGE_DIR_HINT, opencodeDirPlugin, opencodeDirPlugins, opencodePluginDirs, opencodeProjectDir } from "../core/ops/doctor-config.ts";
 import { atomicWriteFile, renameWithRetry, unlinkWithRetry } from "../core/ops/atomic-file.ts";
 import { editHostConfigText, hostConfigValueAt, parseHostConfig } from "../core/ops/host-config.ts";
 import { OMP_DISABLED_SERVERS_KEY, ompImportFiles, ompImportsUs } from "../core/ops/omp-import.ts";
@@ -416,6 +416,27 @@ function planHookInstall(row: CheckRow, edits: FileEdit[], env: SetupContext["en
   }
 }
 
+/** D-R133-OC-JSONC-1 (#1497): setup up to 2.2.17 wrote its entries to opencode.json beside the user's opencode.jsonc, and
+ *  OpenCode 1.19.5 takes the plugin list of opencode.jsonc alone. Setup now writes opencode.jsonc (the readHostConfig pick),
+ *  so it moves its own MCP entry and plugin entry out of that opencode.json; every user key and entry there stays. */
+function planOpencodeJson(row: CheckRow, edits: FileEdit[]): void {
+  const h = row.hookInstall;
+  if (row.id !== "opencode" || h.kind !== "plugin-list" || path.basename(h.file) !== OPENCODE_CONFIG_FILES[0]) return;
+  const json = path.join(path.dirname(h.file), OPENCODE_CONFIG_FILES[1]);
+  if (readOr(json) === undefined) return;
+  planJsonKeys(row, edits, json, "jsonc", (doc) => {
+    const out: [readonly string[], unknown][] = [];
+    const mcp = doc.mcp;
+    if (isObj(mcp) && opencodeMcpOwn(mcp[SERVER_KEY])) out.push([Object.keys(mcp).length === 1 ? ["mcp"] : ["mcp", SERVER_KEY], undefined]);
+    const list = doc[h.key[0]];
+    if (Array.isArray(list)) {
+      const kept = list.filter((e) => e !== h.entry && !isStaleOwnPlugin(e, h.entry));
+      if (kept.length !== list.length) out.push([h.key, kept.length ? kept : undefined]);
+    }
+    return out;
+  });
+}
+
 /** ADR-0020 skill channel: <dir>/<name>/SKILL.md rendered with the agent's tool name prefix. */
 function planSkills(row: CheckRow, edits: FileEdit[]): void {
   const s = row.skillInstall;
@@ -451,6 +472,7 @@ function planRow(row: CheckRow, listed: boolean, stale: boolean, env: SetupConte
   }
   for (const hf of row.hookFiles) { const e = planHookFile(row, hf); if (e) edits.push(e); }
   planHookInstall(row, edits, env);
+  planOpencodeJson(row, edits);
   planSkills(row, edits);
   const cli = row.config || !row.cli || listed ? [] : row.cli.install;
   // D-US-1: a listed plugin whose copy is older than the package gets the host's own update command, not a reinstall.

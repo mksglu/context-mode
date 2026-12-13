@@ -31,14 +31,17 @@ function formatOf(path: string): HostConfigFormat {
   return "json";
 }
 
+/** #849 (D-M5-O1-3): the OpenCode config file for `path` (an opencode.json): the opencode.jsonc beside it when that file
+ *  is there, else `path`. Setup, doctor and ctx_upgrade write and read this one file (D-R133-OC-JSONC-1, #1497). */
+export function opencodeConfigFile(path: string): string {
+  const jsonc = join(dirname(path), OPENCODE_CONFIG_FILES[0]);
+  return existsSync(jsonc) ? jsonc : path;
+}
+
 /** impl/07 §2: raw text + format. OpenCode: a sibling opencode.jsonc wins over opencode.json (#849, D-M5-O1-3).
  *  A file that does not exist reads as "" (an empty config the first write creates). */
 export function readHostConfig(agent: AgentId, path: string): HostConfigText {
-  let file = path;
-  if (agent === "opencode") {
-    const jsonc = join(dirname(path), OPENCODE_CONFIG_FILES[0]);
-    if (existsSync(jsonc)) file = jsonc;
-  }
+  const file = agent === "opencode" ? opencodeConfigFile(path) : path;
   const raw = existsSync(file) ? readFileSync(file, "utf8") : "";
   return { agent, text: hostText(raw), format: agent === "opencode" && !file.endsWith(TOML_EXT) ? "jsonc" : formatOf(file), path: file, layout: hostLayout(raw) }; // CC-WIN-3: BOM and CRLF off for parsing
 }

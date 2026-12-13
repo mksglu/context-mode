@@ -6,7 +6,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import {
-  AGENT_ARG, D3_NO_SETUP_FIX, NATIVE_INSTALL, V1_REASON, D3_ROOT_DETAIL, D3_ROOT_FIX, MCP_ARGS_FIELD, MCP_COMMAND_FIELD, PLUGIN_CACHE_DIR_NAME, SERVER_ENTRY_FILE, SERVER_KEY, CODEX_FEATURES_HOOKS_KEY, CONFIG_TOML_FILE, D3_DETAIL, D3_PARTS, D4_REASON_JOIN,
+  AGENT_ARG, D3_NO_SETUP_FIX, D3_OPENCODE_JSONC_DETAIL, NATIVE_INSTALL, V1_REASON, D3_ROOT_DETAIL, D3_ROOT_FIX, MCP_ARGS_FIELD, MCP_COMMAND_FIELD, PLUGIN_CACHE_DIR_NAME, SERVER_ENTRY_FILE, SERVER_KEY, CODEX_FEATURES_HOOKS_KEY, CONFIG_TOML_FILE, D3_DETAIL, D3_PARTS, D4_REASON_JOIN,
   D5B_DETAIL, D5B_FIX, D5B_OPENCODE_DETAIL, D5B_OPENCODE_FIX, DOCTOR_FIX_UPGRADE, DOCTOR_LABEL, DOCTOR_PASS_DETAIL, HOOK_COMMAND_FIELD, HOOK_COMMAND_SEP,
   HOOK_ENTRY_FILE, HOOK_SCRIPT_SEPS, HOOK_GROUP_HOOKS_FIELD, HOOKS_JSON_FILE, HOOK_HOST_FILE, HOOK_MATCHER_FIELD, HOST_CONFIG_DIR_NAME, HOST_NODE_COMMAND, EXE_SUFFIX,
   HOOKS_KEY, MCP_ANY_MATCH, POST_TOOL_USE, KIRO_ACTION_FIELD, KIRO_TOOL_MATCHERS, KIRO_TRIGGER_FIELD, MATCHER_ALT, MATCHER_ANY, MATCHER_CLOSE, MATCHER_OPEN,
@@ -20,7 +20,7 @@ import { hasReplace } from "../../adapters/table.ts";
 import { claudeDirOf, codexDirOf, copilotDirOf, homeDirOf, kiroDirOf, ompPluginsDirOf, opencodeCacheDirOf, opencodeDirOf, ownMcpFileOf, piAgentDirOf } from "../project/config-dir.ts";
 import { hostText } from "./host-text.ts";
 import { detectV1, opencodeBareLoadsV1, type V1Scope } from "./detect-v1.ts";
-import { hostConfigValueAt, isNodeCommand, mergeOwnEntries, opencodePluginFile, parseHostConfig, readHostConfig } from "./host-config.ts";
+import { hostConfigValueAt, isNodeCommand, mergeOwnEntries, opencodeConfigFile, opencodePluginFile, parseHostConfig, readHostConfig } from "./host-config.ts";
 import { marketplaceChoice, resolvePluginRoot } from "./plugin-root.ts";
 import { ownBundleDir } from "./bundle-dir.ts";
 import { piInstalledIn } from "../../setup/pi-gate.ts";
@@ -305,7 +305,7 @@ export function opencodeDirPlugin(dirs: readonly string[]): string | undefined {
 
 /** D-R44-OC-D3-1 (#1310): a local MCP entry runs our server: command is a node (or a command array that starts with one),
  *  the script is a server.mjs, and the args name this agent. OpenCode 2 reads it as mcp.servers.<name>, 1.x as mcp.<name>. */
-function opencodeMcpOwn(entry: unknown): boolean {
+export function opencodeMcpOwn(entry: unknown): boolean {
   if (!isObject(entry)) return false;
   const cmd = Array.isArray(entry[OPENCODE_MCP_COMMAND_FIELD]) ? entry[OPENCODE_MCP_COMMAND_FIELD] as unknown[] : [entry[MCP_COMMAND_FIELD], ...list(entry[MCP_ARGS_FIELD])];
   const [node, script, flag, agent] = cmd;
@@ -314,9 +314,11 @@ function opencodeMcpOwn(entry: unknown): boolean {
 
 /** D-R49-DOCTOR-1339-2: OpenCode loads and merges every config file it finds (opencode.jsonc and opencode.json in the
  *  config dir, and in the project). Each file that exists is read on its own; a missing file holds nothing. */
-function opencodeFileValue(file: string): unknown {
-  if (!existsSync(file)) return {};
-  return parseHostConfig("opencode", file, hostText(readFileSync(file, "utf8")), "jsonc");
+function opencodeFileValue(file: string, seen?: Map<string, unknown>): unknown {
+  if (seen?.has(file)) return seen.get(file); // D-R133-OC-JSONC-1: one D3 run reads each file once
+  const value = existsSync(file) ? parseHostConfig("opencode", file, hostText(readFileSync(file, "utf8")), "jsonc") : {};
+  seen?.set(file, value);
+  return value;
 }
 
 function opencodeValueListed(value: unknown, bareV1: boolean): boolean {
@@ -328,14 +330,35 @@ function opencodeValueListed(value: unknown, bareV1: boolean): boolean {
 }
 
 /** True when any OpenCode config file (config dir, then project) lists context-mode under "plugin" or "plugins", or runs its server as a local MCP entry. */
-function opencodeListed(file: string, worktree: string, bareV1: boolean): boolean {
+function opencodeListed(file: string, worktree: string, bareV1: boolean, seen?: Map<string, unknown>): boolean {
   const dirs = [dirname(file), worktree];
-  if (dirs.some((dir) => OPENCODE_CONFIG_FILES.some((name) => opencodeValueListed(opencodeFileValue(join(dir, name)), bareV1)))) return true;
+  if (dirs.some((dir) => OPENCODE_CONFIG_FILES.some((name) => opencodeValueListed(opencodeFileValue(join(dir, name), seen), bareV1)))) return true;
   // D-R54-OC-PLUGINS-DIR-1 (#1349): OpenCode also loads a plugin file from the plugins dir, no config entry needed.
   return opencodeDirPlugin(opencodePluginDirs(dirname(file), worktree)) !== undefined;
 }
 
-function mcpWrong(row: AdapterRow, home: string, env: NodeJS.ProcessEnv, worktree: string): boolean {
+/** D-R133-OC-JSONC-1 (#1497, real OpenCode 1.19.5 `debug config --pure`): when opencode.jsonc sets a "plugin" list, OpenCode
+ *  takes that list alone, so our entry in the opencode.json beside it never loads. The detail line, or undefined. */
+function opencodeJsoncHidesPlugin(dir: string, cacheDir: string, seen: Map<string, unknown>): string | undefined {
+  const jsonc = join(dir, OPENCODE_CONFIG_FILES[0]);
+  const json = join(dir, OPENCODE_CONFIG_FILES[1]);
+  const withPlugin = (file: string): Record<string, unknown> | undefined => {
+    let v: unknown;
+    try { v = opencodeFileValue(file, seen); } catch { return undefined; } // a file we cannot parse turns nothing on (D-M5-O2-5)
+    return isObject(v) && Array.isArray(v[OPENCODE_PLUGIN_KEY]) ? v : undefined;
+  };
+  const top = withPlugin(jsonc); // read in this order, so the common cases stop after one file
+  const base = top === undefined ? undefined : withPlugin(json);
+  if (top === undefined || base === undefined) return undefined;
+  const bundle = opencodePluginFile();
+  const own = [bundle, join(bundle, ...OPENCODE_PLUGIN_PATH)];
+  const bareV1 = opencodeBareLoadsV1(cacheDir);
+  const lists = (v: Record<string, unknown>, key: string): boolean => list(v[key]).some((e) => isOwnOpencodeEntry(e, key, own, bareV1));
+  if (lists(top, OPENCODE_PLUGIN_KEY) || lists(top, OPENCODE_PLUGINS_KEY)) return undefined;
+  return lists(base, OPENCODE_PLUGIN_KEY) ? D3_OPENCODE_JSONC_DETAIL(jsonc, json) : undefined;
+}
+
+function mcpWrong(row: AdapterRow, home: string, env: NodeJS.ProcessEnv, worktree: string, seen?: Map<string, unknown>): boolean {
   const native = row.id === "codex" ? codexNativeDir(env, home) : null;
   if (native !== null) return nativeMcpWrong(native, row);
   const file = mcpFile(row, home, env);
@@ -344,7 +367,7 @@ function mcpWrong(row: AdapterRow, home: string, env: NodeJS.ProcessEnv, worktre
       resolvePluginRoot(row, env, worktree);
       return false;
     }
-    if (row.id === "opencode") return !opencodeListed(file, worktree, opencodeBareLoadsV1(opencodeCacheDirOf(env, home)));
+    if (row.id === "opencode") return !opencodeListed(file, worktree, opencodeBareLoadsV1(opencodeCacheDirOf(env, home)), seen);
     const cur = readHostConfig(row.id, file);
     // D-DOC-RT-1: accept the entry setup writes (absolute node, OpenCode plugin file), not only the ctx_upgrade form.
     return mergeOwnEntries(row.id, cur.text, cur.format, row, { nodePath: true, listEntries: [opencodePluginFile()] }).edits.length > 0;
@@ -410,7 +433,12 @@ export function checkHostConfig(row: AdapterRow, env: NodeJS.ProcessEnv, worktre
   }
   if (row.id === "pi") return checkPiInstall(env, home, worktree);
   if (row.id === "omp") return checkOmpInstall(env, home);
-  const parts: D3Part[] = [...(mcpWrong(row, home, env, worktree) ? [PART_MCP] : []), ...hookParts(row, home, env, worktree)];
+  const seen = new Map<string, unknown>();
+  if (row.id === "opencode") {
+    const hidden = opencodeJsoncHidesPlugin(opencodeDirOf(env, home), opencodeCacheDirOf(env, home), seen);
+    if (hidden !== undefined) return fail("D3", D3_DETAIL([PART_HOOKS]) + D4_REASON_JOIN + hidden, D3_NO_SETUP_FIX(row.id));
+  }
+  const parts: D3Part[] = [...(mcpWrong(row, home, env, worktree, seen) ? [PART_MCP] : []), ...hookParts(row, home, env, worktree)];
   if (parts.length === 0) return pass("D3");
   const detail = D3_DETAIL(parts);
   // D-D3-SETUP-FIX-1: a wrong or absent MCP entry is fixed by setup (it writes the entry and the hooks), the same command
@@ -556,7 +584,7 @@ export function configPaths(row: AdapterRow, env: NodeJS.ProcessEnv, worktree: s
   if (home === null) return [];
   const out: { label: string; path: string }[] = [];
   const mcp = mcpFile(row, home, env);
-  if (mcp !== null) out.push({ label: "MCP entry", path: mcp });
+  if (mcp !== null) out.push({ label: "MCP entry", path: row.id === "opencode" ? opencodeConfigFile(mcp) : mcp }); // D-R133-OC-JSONC-1: the file setup writes
   const native = row.id === "codex" ? codexNativeDir(env, home) : null;
   if (native !== null) out.push({ label: "Codex plugin MCP", path: join(native, CODEX_PLUGIN_MCP_FILE) });
   const spec = HOOK_HOST_FILE[row.id];

@@ -1157,6 +1157,8 @@ export function DOCTOR_DOCS_LINK(check: string): string {
   return `${DOCTOR_DOCS_URL}?utm_source=ctx_doctor&utm_medium=doctor&utm_content=${check}#${DOCTOR_DOCS_ANCHOR}`;
 }
 export const DOCTOR_DOCS_LABEL = "Docs: ";
+/** D-R133-OC-JSONC-1 (#1497): the plugin entry sits in opencode.json while the opencode.jsonc beside it sets the "plugin" list OpenCode loads. */
+export function D3_OPENCODE_JSONC_DETAIL(jsonc: string, json: string): string { return `OpenCode loads the "plugin" list of ${jsonc}, and the context-mode entry is in ${json}; setup moves it into ${jsonc}`; }
 export function D3_NO_SETUP_FIX(agent: string): string { return `context-mode setup --agents ${agent}`; } // MCP entry and hooks both absent
 export function D5_FIXTURE_FILE_ABSENT(file: string): string { return `hook fixture ${file} is absent: the round trip needs it`; }
 export function D5_FIXTURE_PARSE(file: string, cause: string): string { return `the hook fixture file ${file} failed to parse: ${cause}`; }

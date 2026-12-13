@@ -8,7 +8,7 @@ import { ADAPTERS, getAdapter } from "../adapters/table.ts";
 import { AGENT_HOME_DIR, PLUGIN_MARKETPLACE_NAME, HOST_NODE_COMMAND, HOST_PLUGINS_DIR_NAME, INSTALLED_PLUGINS_FILE, MCP_ENV_FIELD, OPENCODE_BASE_CONFIG_FILE, OWN_MCP_ENTRY, SERVER_KEY, SETUP_BACKUP_DIR_NAME, TOOL_ORDER } from "../core/contracts/constants.ts";
 import type { AgentId, AdapterRow, HostConfigFormat } from "../core/contracts/types.ts";
 import { claudeDirOf, claudeProfileEnv, copilotDirOf, geminiDirOf, kiroDirOf, opencodeCacheDirOf, opencodeDirOf, ownMcpFileOf } from "../core/project/config-dir.ts";
-import { ownMcpValue } from "../core/ops/host-config.ts";
+import { opencodeConfigFile, ownMcpValue } from "../core/ops/host-config.ts";
 import { ompImportFiles } from "../core/ops/omp-import.ts";
 import { HOOK_SHAPES, type JsonObject } from "./hook-shapes.ts";
 
@@ -230,12 +230,17 @@ function configFor(ctx: SetupContext, id: AgentId): ConfigTarget | undefined {
   }
   if (id === "opencode") { // docs/install/opencode.md: a local MCP entry in opencode.json
     return {
-      file: path.join(opencodeDirOf(ctx.env, ctx.home), OPENCODE_BASE_CONFIG_FILE), format: "jsonc", key: ["mcp", SERVER_KEY],
+      file: opencodeFile(ctx), format: "jsonc", key: ["mcp", SERVER_KEY],
       value: { type: "local", command: [node, server, flag, agent], enabled: true },
     };
   }
   return undefined;
 }
+
+/** D-WIN-OPENCODE-DIR-1, D-R133-OC-JSONC-1 (#1497): OpenCode reads opencode.jsonc too; setup writes the opencode.jsonc
+ *  that is there (it keeps its comments), else opencode.json, the same pick as readHostConfig (#849). */
+const opencodeJson = (ctx: SetupContext): string => path.join(opencodeDirOf(ctx.env, ctx.home), OPENCODE_BASE_CONFIG_FILE);
+const opencodeFile = (ctx: SetupContext): string => opencodeConfigFile(opencodeJson(ctx));
 
 function cliFor(ctx: SetupContext, id: AgentId): CliPlan | undefined {
   const s = serverCmd(ctx, id);
@@ -300,7 +305,7 @@ function hookInstallFor(ctx: SetupContext, row: AdapterRow, command: string): Ho
     return { kind: "file", file, shape: shape(row, command), command };
   }
   if (row.id === "opencode") {
-    return { kind: "plugin-list", file: path.join(opencodeDirOf(ctx.env, ctx.home), OPENCODE_BASE_CONFIG_FILE), key: ["plugin"],
+    return { kind: "plugin-list", file: opencodeFile(ctx), key: ["plugin"],
       worktree: ctx.cwd ?? process.cwd(), // D-R54-OC-PLUGINS-DIR-1: <project>/.opencode/plugins
       cache: opencodeCacheDirOf(ctx.env, ctx.home), // D-1494-OC119-BARE-NATIVE-1: what the bare 1.19 entry loads
       entry: ctx.pkgDir }; // D-OC2-ENTRY-1: the package dir loads on OpenCode 1.19.5 and 2.2.x (2.x rejects a file path: "configured plugin path must be a directory"); the host turns an absolute or drive-letter path into a file URL itself (D-WIN-OCENTRY-1)
@@ -349,6 +354,7 @@ export function buildRegistry(ctx: SetupContext): CheckRow[] {
       ...(hookInstall.kind === "file" && hookInstall.trust ? [hookInstall.trust] : []),
       ...(skillInstall.kind === "dir" ? skillInstall.files.map((f) => f.file) : []),
       ...(id === "omp" ? [ompImportFiles(ctx.env, ctx.home).mcp] : []), // ADR-0026 decision 11: disabledServers, only when OMP imports us
+      ...(id === "opencode" ? [opencodeJson(ctx)] : []), // D-R133-OC-JSONC-1: own entries move from it into opencode.jsonc
     ];
     const out: CheckRow = {
       id, installMode: row.installMode, serverCommand: serverCmd(ctx, id), config, cli: cliFor(ctx, id),
