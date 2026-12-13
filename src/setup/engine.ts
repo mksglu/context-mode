@@ -32,7 +32,7 @@ import { AGENT_FLAG, BACKUP_DIR, COMMAND_SKILLS, HOOK_BUNDLE, SERVER_BUNDLE, LOC
 import type { CheckRow, HookFile, HookInstall, NativePlugin, SetupContext } from "./registry.ts";
 import { envValue, pathEntries, spawnForm, spawnShim, whichBin, winCmdLine } from "./spawn-bin.ts";
 export { spawnForm, spawnShim, whichBin, winCmdLine };
-import { SAMPLE_FILE, hookSample, sampleText, sampleVerdict } from "./hook-sample.ts";
+import { SAMPLE_FILE, hookExitLine, hookSample, sampleText, sampleVerdict } from "./hook-sample.ts";
 
 export const OVERHEAD_P95_MS = 15; // D3: hook wall minus bare node wall, p95, same host and run
 /** CI-only knob: shared runners add jitter the D3 budget was not measured on. Unset means the 15 ms budget. */
@@ -799,7 +799,7 @@ function hookRound(row: CheckRow, env: SetupContext["env"]): Check {
     let t = performance.now();
     const r = spawnSync(cmd[0], cmd.slice(1), { env, input, encoding: "utf8", timeout: VERIFY_TIMEOUT_MS, windowsHide: true });
     wall.push(performance.now() - t);
-    if (r.status !== 0) return { name: "hook", ok: false, detail: `hook exited ${r.status}: ${`${r.stderr}`.trim()}` };
+    if (r.status !== 0) return { name: "hook", ok: false, detail: hookExitLine({ status: r.status, signal: r.signal, error: r.error, stdout: "", stderr: `${r.stderr ?? ""}` }, VERIFY_TIMEOUT_MS) };
     const out = `${r.stdout}`.trim(); // the golden payload is a harmless shell call: no answer, or one JSON object
     if (out) { let j: unknown; try { j = JSON.parse(out); } catch { /* below */ } if (!isObj(j)) return { name: "hook", ok: false, detail: `hook answer is not a JSON object: ${out.slice(0, 200)}` }; }
     t = performance.now();
@@ -898,7 +898,7 @@ export function hookRunsCheck(row: CheckRow, env: SetupContext["env"]): Check {
     delete sampleEnv.CLAUDE_PROJECT_DIR; // the sample project is the payload cwd, never the caller's project
     const cmd = row.hookRunCommand;
     const r = spawnSync(cmd[0], cmd.slice(1), { env: sampleEnv, cwd: proj, input: JSON.stringify(payload), encoding: "utf8", timeout: VERIFY_TIMEOUT_MS, windowsHide: true });
-    const bad = sampleVerdict(row.id, effect, text, { status: r.status, stdout: `${r.stdout ?? ""}`, stderr: `${r.stderr ?? ""}` });
+    const bad = sampleVerdict(row.id, effect, text, { status: r.status, signal: r.signal, error: r.error, stdout: `${r.stdout ?? ""}`, stderr: `${r.stderr ?? ""}` }, VERIFY_TIMEOUT_MS);
     return bad === null ? { name: "hook-runs", ok: true } : { name: "hook-runs", ok: false, detail: bad };
   } finally {
     rmSync(root, { recursive: true, force: true });
