@@ -526,14 +526,32 @@ const HOST_BROKEN: Partial<Record<string, readonly { text: string; prefix: strin
   // #1475 D-1475-HOST-NO-START-1: Node stops each launcher before the host runs. @openai/codex bin/codex.js throws
   // "Missing optional dependency @openai/codex-<platform>. Reinstall Codex: <pm> install -g @openai/codex@latest" when its
   // platform package is gone; npm's gemini shim runs a @google/gemini-cli bundle/gemini.js that is gone (MODULE_NOT_FOUND).
-  codex: [{ text: "Missing optional dependency @openai/codex", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @openai/codex@latest" }],
-  gemini: [{ text: "Cannot find module", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @google/gemini-cli@latest" }],
+  // #1496 #1492 D-1496-HOST-NO-ENTRY-1: npm's codex/qwen shim runs node on an entry file that is gone (CJS "Cannot find
+  // module"); #1488: a gemini bundle imports a package that is gone (ESM "Cannot find package"). Node prints both before
+  // the host runs.
+  codex: [
+    { text: "Missing optional dependency @openai/codex", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @openai/codex@latest" },
+    { text: "Cannot find module", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @openai/codex@latest" },
+  ],
+  gemini: [
+    { text: "Cannot find module", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @google/gemini-cli@latest" },
+    { text: "Cannot find package", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @google/gemini-cli@latest" },
+  ],
+  qwen: [{ text: "Cannot find module", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @qwen-code/qwen-code@latest" }],
 };
-function hostBroken(bin: string, out: string): string | undefined {
+const NPM_GLOBAL_ADD = "npm install -g ";
+const BUN_GLOBAL_ADD = "bun add -g ";
+const BUN_HOME_DIR = ".bun";
+/** #1488: a host that Bun installed (its launcher under ~/.bun) gets Bun's own global install line, not npm's. */
+function nativeFix(fix: string, file: string | undefined): string {
+  const bun = file !== undefined && path.resolve(file).split(path.sep).includes(BUN_HOME_DIR);
+  return bun && fix.startsWith(NPM_GLOBAL_ADD) ? BUN_GLOBAL_ADD + fix.slice(NPM_GLOBAL_ADD.length) : fix;
+}
+function hostBroken(bin: string, out: string, env: SetupContext["env"]): string | undefined {
   const b = HOST_BROKEN[bin]?.find((e) => out.includes(e.text));
   if (!b) return undefined;
   const lines = out.trim().split("\n");
-  return `${b.prefix}${b.fix} (${(lines.find((l) => l.includes(b.text)) ?? lines[0]).trim()})`;
+  return `${b.prefix}${nativeFix(b.fix, hostBin(bin, env).file)} (${(lines.find((l) => l.includes(b.text)) ?? lines[0]).trim()})`;
 }
 
 /** D-1413-CODEX-LIST-1 (#1413), codex-rs/cli/src/mcp_cmd.rs run_get: `codex mcp get <name> --json` prints the server
@@ -637,7 +655,7 @@ function listState(row: CheckRow, ctx: SetupContext): ListState {
   // Gemini 0.65.0 writes the list to stderr (D-INST-2), so both streams count.
   const out = `${r.stdout}${r.stderr}`;
   // #1475 D-1475-HOST-NO-START-1: a host that cannot start found nothing; its own cause line and fix are the answer.
-  const broken = r.status === 0 ? undefined : hostBroken(l.bin, out);
+  const broken = r.status === 0 ? undefined : hostBroken(l.bin, out, env);
   if (broken) return { check: { name: "list", ok: false, detail: broken }, status: undefined, broken };
   if (l.reader === "codex-mcp-get") return { check: codexGetCheck(what, r), status: undefined };
   // #1428 D-1428-GEMINI-LINK-LIST-1 (as D-1386-OC-LIST-EXIT-1): no list says nothing about our entry. The list check is a
@@ -1679,7 +1697,7 @@ async function setupRow(row: CheckRow, ctx: SetupContext, run: Run, dryRun: bool
     const fix = fixLineOf(row); // before the rollback: it reads the files as setup left them
     const left = run.rollback(row.id, ctx.env);
     // D-SETUP-HOST-BROKEN-1: the host broke on the install step itself (the list passed): the same SKIPPED line.
-    const broken = down ?? (row.cli ? hostBroken(row.cli.bin, (e as Error).message) : undefined);
+    const broken = down ?? (row.cli ? hostBroken(row.cli.bin, (e as Error).message, ctx.env) : undefined);
     if (broken) return { ...res, status: "SKIPPED", reason: broken };
     const reason = left.length ? `${(e as Error).message}; to finish the rollback, run: ${left.join("; ")}` : (e as Error).message;
     const gone = qwenGone(row, ctx); // D-1467-QWEN-LINK-GONE-1: the link qwen refused points into a dir that is gone
