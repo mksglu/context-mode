@@ -21,6 +21,7 @@ import { FAKE_APP_SERVER, PLUGIN_EVENTS, PLUGIN_ID, PLUGIN_KEY, hashOf } from ".
 import { vscodeUserDirOf } from "../src/core/project/config-dir.ts";
 import { detectV1 } from "../src/core/ops/detect-v1.ts";
 import { runUninstall } from "../src/core/ops/uninstall.ts";
+import { parseHostConfig } from "../src/core/ops/host-config.ts";
 
   // serial: runSetup and runDoctor share in-process state; the tests fail when they overlap
 describe("ADR-0019 section 3: setup engine (setup, doctor, remove, spawn, lock, backup)", () => {
@@ -2480,5 +2481,49 @@ createInterface({ input: process.stdin }).on("line", (l) => {
     assert.ok(text.includes("// mine") && text.includes('"context-mode"') && text.includes('"plugin"'), text);
     const doc = await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["opencode"] });
     assert.ok(!JSON.stringify(doc.agents).includes("does not parse"), JSON.stringify(doc.agents));
+  });
+
+  // D-R133-OC-JSONC-1 (#1497): OpenCode reads opencode.jsonc too, and of the two files in its config dir it loads
+  // opencode.jsonc last (2.x source order) and takes its plugin list alone (1.19.5 `debug config --pure`). Setup writes
+  // into the opencode.jsonc that is there (#849, readHostConfig), keeps its comments and adds no opencode.json.
+  const OC_JSONC = '// my settings\n{\n  "$schema": "https://opencode.ai/config.json",\n  "plugin": ["@tarquinen/opencode-dcp@latest"], // keep me\n}\n';
+  const ownPlugins = (doc, pkgDir) => (doc.plugin ?? []).filter((e) => e === pkgDir);
+
+  test("#1497: setup writes the MCP entry and the plugin entry into an existing opencode.jsonc, keeps its comments, adds no opencode.json", async (t) => {
+    const s = sandbox(t);
+    const dir = path.join(s.home, ".config", "opencode");
+    const jsonc = path.join(dir, "opencode.jsonc");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(jsonc, OC_JSONC);
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["opencode"], runId: "j1497" });
+    assert.equal(res.exitCode, 0, JSON.stringify(res.agents));
+    assert.equal(existsSync(path.join(dir, "opencode.json")), false, "no opencode.json next to the opencode.jsonc");
+    const text = readFileSync(jsonc, "utf8");
+    assert.ok(text.includes("// my settings") && text.includes("// keep me"), text);
+    const doc = parseHostConfig("opencode", jsonc, text, "jsonc");
+    assert.deepEqual(doc.plugin, ["@tarquinen/opencode-dcp@latest", s.pkgDir], text);
+    assert.equal(doc.mcp?.["context-mode"]?.type, "local", text);
+  });
+
+  test("#1497: setup --repair moves the own entries from opencode.json into opencode.jsonc and keeps the user keys of both files", async (t) => {
+    const s = sandbox(t);
+    const dir = path.join(s.home, ".config", "opencode");
+    const json = path.join(dir, "opencode.json");
+    const jsonc = path.join(dir, "opencode.jsonc");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(jsonc, OC_JSONC);
+    // The file setup 2.2.17 wrote beside the opencode.jsonc, plus a key the user added later.
+    writeFileSync(json, JSON.stringify({ theme: "dark", mcp: { "context-mode": { type: "local", command: [SETUP_NODE, path.join(s.pkgDir, "server.mjs"), "--agent", "opencode"], enabled: true } }, plugin: [s.pkgDir] }, null, 2) + "\n");
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["opencode"], runId: "r1497" });
+    assert.equal(res.exitCode, 0, JSON.stringify(res.agents));
+    const text = readFileSync(jsonc, "utf8");
+    assert.ok(text.includes("// my settings") && text.includes("// keep me"), text);
+    const doc = parseHostConfig("opencode", jsonc, text, "jsonc");
+    assert.deepEqual(doc.plugin, ["@tarquinen/opencode-dcp@latest", s.pkgDir], text);
+    assert.equal(doc.mcp?.["context-mode"]?.type, "local", text);
+    const old = JSON.parse(readFileSync(json, "utf8"));
+    assert.equal(old.theme, "dark", "the user key in opencode.json stays");
+    assert.equal(old.mcp?.["context-mode"], undefined, JSON.stringify(old));
+    assert.deepEqual(ownPlugins(old, s.pkgDir), [], JSON.stringify(old));
   });
 });

@@ -485,6 +485,19 @@ describe("ADR-0010 doctor D3, D4, D5b: host config, double fire, v1 leftovers", 
     assert.equal(d3.status, "PASS", d3.detail);
   });
 
+  // D-R133-OC-JSONC-1 (#1497): setup 2.2.17 wrote opencode.json next to the user's opencode.jsonc. Real OpenCode 1.19.5
+  // (`opencode debug config --pure`) then loads mcp from both files and the plugin list of opencode.jsonc only, so our hooks never load.
+  test("[R133] doctor-config/D3 opencode: own entries only in opencode.json while opencode.jsonc sets its own plugin list is FAIL with the setup fix (#1497)", (t) => {
+    const home = tmp(t);
+    const dir = path.join(home, ".config", "opencode");
+    put(path.join(dir, "opencode.json"), JSON.stringify({ mcp: { "context-mode": { type: "local", command: ["node", path.join(bundle, "server.mjs"), "--agent", "opencode"], enabled: true } }, plugin: [bundle] }, null, 2));
+    put(path.join(dir, "opencode.jsonc"), '// my settings\n{\n  "$schema": "https://opencode.ai/config.json",\n  "plugin": ["@tarquinen/opencode-dcp@latest"], // keep me\n}\n');
+    const d3 = checkHostConfig(getAdapter("opencode"), { HOME: home, USERPROFILE: home }, home);
+    assert.equal(d3.status, "FAIL", d3.detail);
+    assert.ok(d3.detail.includes(path.join(dir, "opencode.jsonc")), d3.detail);
+    assert.ok(d3.fixCommand.startsWith("context-mode setup"), d3.fixCommand);
+  });
+
   test("[R49] doctor-config/D3 opencode: the project opencode.json lists the plugin is PASS (#1339)", (t) => {
     const home = tmp(t);
     const wt = tmp(t);
