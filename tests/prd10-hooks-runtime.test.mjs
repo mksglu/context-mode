@@ -4,7 +4,7 @@ import { test, before, after, describe } from "node:test";
 import { CONC } from "./_lib/concurrency.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readdirSync, existsSync, readFileSync, realpathSync, statSync, symlinkSync } from "node:fs";
+import { appendFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readdirSync, existsSync, readFileSync, realpathSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path, { dirname, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -918,6 +918,93 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
       assert.notEqual(parsed(await handleHook("claude-code", c.other(S1), env)), null, c.name + ": another key in S1 is still replaced");
       assert.notEqual(parsed(await handleHook("claude-code", c.same(lostBetSession()), env)), null, c.name + ": in a new session the key is replaced again");
     }
+  });
+
+  // #1507 (@dennisme, ADR-0027 D3 and FR5 "the tool key or file is marked", D-0027-LOSTBET-1 case a, D-1480-STUB-READ-1):
+  // a whole Read is replaced, the agent calls the one read-back the stub names (queries:[""] in order), gets 100% of the
+  // file, and the bet on that file is lost in the session. The next whole Read of the same file passes whole, on every
+  // replace host and path shape: claude-code absolute (short, and past the 80-char label cut), pi and omp relative to
+  // the cwd, opencode filePath, copilot-cli view. The lost-bet key is the read path resolved against the cwd, the same
+  // key case b writes. The stub bytes stay: the path never enters the stub or its budget.
+  // Repro on npm 2.2.18 and main d3cd0761 (tickets r136-1507): every host cut the second whole Read again, because the
+  // source label of a read is "<Tool>:#<call id>" with no path, so the ordered read had no key to mark.
+  test("#1507 D-0027-LOSTBET-1 (AC4 case a): an ordered ctx_search read-back of a replaced whole Read marks its file on every replace host", async () => {
+    const content = bigText(REPLACE_TRIGGER_BYTES * 2);
+    assert.ok(Buffer.byteLength(content) > REPLACE_TRIGGER_BYTES && Buffer.byteLength(content) <= OUTPUT_CAP);
+    const deep = join(repo, "lb1507", "a-directory-name-long-enough", "to-pass-the-source-label-cut");
+    mkdirSync(deep, { recursive: true });
+    const longAbs = join(deep, "lostbet-1507-long.ts");
+    assert.ok(("Read:" + longAbs).length > 80, "the path is past the label cut: " + longAbs.length);
+    const id = () => Math.random().toString(36).slice(2, 10);
+    const n = content.split("\n").length;
+    const cases = [
+      { agent: "claude-code", name: "claude-code short", file: "lb1507-cc.ts", raw: (sid, f) => ({ session_id: sid, cwd: repo, hook_event_name: "PostToolUse", tool_name: "Read",
+        tool_input: { file_path: join(repo, f) }, tool_use_id: "toolu_" + id(), tool_response: { type: "text", file: { filePath: join(repo, f), content, numLines: n, startLine: 1, totalLines: n } } }) },
+      { agent: "claude-code", name: "claude-code long", file: longAbs.slice(repo.length + 1), raw: (sid, f) => ({ session_id: sid, cwd: repo, hook_event_name: "PostToolUse", tool_name: "Read",
+        tool_input: { file_path: join(repo, f) }, tool_use_id: "toolu_" + id(), tool_response: { type: "text", file: { filePath: join(repo, f), content, numLines: n, startLine: 1, totalLines: n } } }) },
+      { agent: "pi", name: "pi relative", file: "lb1507-pi.ts", raw: (sid, f) => ({ type: "tool_result", sessionId: sid, cwd: repo, toolName: "read", toolCallId: "functions.read:" + id(),
+        input: { path: f }, content: [{ type: "text", text: content }], isError: false }) },
+      { agent: "omp", name: "omp relative", file: "lb1507-omp.ts", raw: (sid, f) => ({ type: "tool_result", sessionId: sid, cwd: repo, toolName: "read", toolCallId: "c" + id(),
+        input: { path: f, i: "Reading the file" }, content: [{ type: "text", text: content }], isError: false }) },
+      { agent: "opencode", name: "opencode filePath", file: "lb1507-oc.ts", raw: (sid, f) => ({ type: "execute.after", sessionID: sid, directory: repo, tool: "read",
+        args: { filePath: join(repo, f) }, callID: "call_" + id(), output: content }) },
+      { agent: "copilot-cli", name: "copilot-cli view", file: "lb1507-cp.ts", raw: (sid, f) => ({ hookEventName: "postToolUse", sessionId: sid, timestamp: 1, cwd: repo,
+        toolName: "view", toolArgs: { path: join(repo, f) }, toolResult: { resultType: "success", textResultForLlm: content } }) },
+    ];
+    // The handle line is a string somewhere in the host's reply (JSON, or the text itself on opencode, pi and omp).
+    const pointer = (v) => typeof v === "string" ? (v.includes("ctx_search({") ? v.split("\n").find((l) => l.includes("ctx_search({")) : null)
+      : v && typeof v === "object" ? Object.values(v).map(pointer).find((x) => x !== null) ?? null : null;
+    const stubOf = (out, file) => {
+      assert.equal(out.exitCode, 0);
+      if (out.stdout === "") return null;
+      let reply;
+      try { reply = JSON.parse(out.stdout); } catch { reply = out.stdout; }
+      const line = pointer(reply);
+      // The stub with the file path (the host may echo it, e.g. claude-code file.filePath) and the source id written
+      // as fixed marks, so two reads of one content with paths of other lengths compare byte for byte.
+      const at = line === null ? -1 : line.indexOf("source:") + 8;
+      const src = at < 0 ? "" : line.slice(at, line.indexOf('"', at));
+      let flat = out.stdout;
+      for (const p of [JSON.stringify(join(repo, file)).slice(1, -1), join(repo, file), file]) flat = flat.split(p).join("<F>");
+      for (const [a, b] of [['\\"' + src + '\\"', '\\"<S>\\"'], ['"' + src + '"', '"<S>"'], [" " + src + " ", " <S> "]]) flat = flat.split(a).join(b);
+      return { bytes: Buffer.byteLength(out.stdout), flat, line };
+    };
+    const longer = (file) => {
+      const cut = Math.max(file.lastIndexOf("/"), file.lastIndexOf(sep)) + 1;
+      return file.slice(0, cut) + "a-longer-file-name-" + file.slice(cut);
+    };
+    const got = {};
+    for (const c of cases) {
+      writeFileSync(join(repo, c.file), content);
+      writeFileSync(join(repo, longer(c.file)), content);
+      const S1 = lostBetSession();
+      const first = stubOf(await handleHook(c.agent, c.raw(S1, c.file), env), c.file);
+      assert.ok(first !== null && first.line !== null, c.name + ": the first whole read is a bet: replaced with the read-back call");
+      assert.ok(first.bytes < Buffer.byteLength(content), c.name + ": savings stay: the stub is smaller than the file");
+      assert.ok(first.line.includes('ctx_search({queries:[""], source:'), c.name + ": the stub names the ordered read: " + first.line);
+      const project = resolveProject(c.agent, { env, argv: [], cwd: repo, piCwd: c.agent === "pi" || c.agent === "omp" ? repo : undefined });
+      const ctx = { project, sessionId: S1, turn: 2, signal: new AbortController().signal };
+      let args = callArgs(first.line);
+      let paged = 0;
+      for (let calls = 0; args !== null && calls < 4; calls++) {
+        const r = await ctxSearch.handler(args, ctx);
+        assert.equal(r.isError, false, r.text.slice(0, 300));
+        assert.ok(r.text.startsWith("Source "), c.name + ": the read-back is the ordered read: " + r.text.slice(0, 200));
+        const more = r.text.lastIndexOf("\nMore: ");
+        paged += Buffer.byteLength(r.text.slice(r.text.indexOf("\n") + 1, more < 0 ? undefined : more));
+        args = more < 0 ? null : callArgs(r.text.slice(more + 1));
+      }
+      assert.ok(paged * 2 >= Buffer.byteLength(content), c.name + ": the read-back reached " + paged + " B, a lost bet");
+      const second = stubOf(await handleHook(c.agent, c.raw(S1, c.file), env), c.file);
+      got[c.name] = second === null ? "whole" : "cut " + second.bytes + " B";
+      assert.notEqual(stubOf(await handleHook(c.agent, c.raw(lostBetSession(), c.file), env), c.file), null, c.name + ": in a new session the file is replaced again");
+      // The stub does not grow with the path: a read of the same content under a longer name, in a new session, gives
+      // the same stub once the path itself is written <F>. A path in the label or its budget would show here.
+      const other = stubOf(await handleHook(c.agent, c.raw(lostBetSession(), longer(c.file)), env), longer(c.file));
+      assert.ok(other !== null, c.name + ": the longer name is replaced");
+      assert.equal(other.flat, first.flat, c.name + ": the stub bytes stay, whatever the path length");
+    }
+    assert.deepEqual(got, Object.fromEntries(cases.map((c) => [c.name, "whole"])), "the bet on each file was lost in S1: the next whole read passes whole");
   });
 
   // D-1402-PLUGIN-CALL-1 (#1402): a plugin mod's $.mcp.call gets a toolu_plugin_ id from the host, and its result goes
@@ -3238,6 +3325,50 @@ describe("PRD-v2 section 10: saving on live payload shapes", () => {
     assert.ok((await read("lb1", "logs/notes.md")) !== undefined, "the first full read is a bet: replaced");
     assert.equal(await read("lb2", "logs/notes.md:1-120"), undefined, "the ranged read reaches the model whole (D-1392-OMP-RANGE-1)");
     assert.equal(await read("lb3", "logs/notes.md"), undefined, "the bet on logs/notes.md was lost: the next full read passes whole");
+  });
+
+  // #1507 (@dennisme, ADR-0027 D3 and FR5, D-0027-LOSTBET-1 case a): the issue's own flow on the pi and omp entries. A
+  // whole `read` of a relative path is replaced; the agent calls the registered ctx_search tool with the call the stub
+  // names (queries:[""] in order) and gets the whole file back; the file changes; the next whole read of it in the
+  // session passes whole. Repro on npm 2.2.18 and main d3cd0761 (tickets r136-1507): it was replaced again.
+  test("pi and omp: an ordered ctx_search read-back of a replaced whole `read` marks the file; the next whole read passes whole (#1507)", async (t) => {
+    const { repo } = sandbox(t);
+    let big = "";
+    for (let i = 0; Buffer.byteLength(big) < REPLACE_TRIGGER_BYTES * 2; i++) big += "row " + i + " read-back payload alpha beta gamma\n";
+    assert.ok(Buffer.byteLength(big) > REPLACE_TRIGGER_BYTES && Buffer.byteLength(big) <= OUTPUT_CAP, "the file is a replace candidate under OUTPUT_CAP");
+    const { hostExtension } = await import("../src/entries/pi.ts");
+    const got = {};
+    for (const agent of ["pi", "omp"]) {
+      const file = path.join("logs", "big-" + agent + ".txt");
+      writeFileSync(path.join(repo, file), big);
+      const handlers = {};
+      const tools = {};
+      hostExtension({ on: (e, h) => { handlers[e] = h; }, registerTool: (tool) => { tools[tool.name] = tool; } }, agent);
+      assert.equal(typeof tools.ctx_search?.execute, "function", agent + ": the entry registers ctx_search");
+      const ctx = { cwd: repo, sessionManager: { getSessionId: () => "s-1507-" + agent } };
+      const read = async (id) => {
+        const input = { path: file };
+        await handlers.tool_call({ type: "tool_call", toolCallId: id, toolName: "read", input }, ctx);
+        const text = readFileSync(path.join(repo, file), "utf8");
+        return handlers.tool_result({ type: "tool_result", toolCallId: id, toolName: "read", input, content: [{ type: "text", text }], isError: false, details: undefined }, ctx);
+      };
+      await handlers.before_agent_start({ systemPrompt: agent === "omp" ? ["base"] : "base", prompt: "Read the file in full" }, ctx);
+      const first = await read("functions.read:1");
+      assert.ok(first !== undefined && Buffer.byteLength(first.content[0].text) < Buffer.byteLength(big) / 2, agent + ": the first whole read is a bet: replaced");
+      const line = first.content[0].text.split("\n").find((l) => l.includes('ctx_search({queries:[""], source:'));
+      assert.ok(line !== undefined, agent + ": the stub names the ordered read: " + first.content[0].text.slice(-300));
+      const at = line.indexOf("source:") + 8;
+      const back = await tools.ctx_search.execute("functions.ctx_search:2", { queries: [""], source: line.slice(at, line.indexOf('"', at)) }, undefined);
+      const reply = back.content[0].text;
+      const stored = Buffer.byteLength(big) - 1; // the chunker keeps no final line end (D-1372-ORDERED-READ-1)
+      assert.ok(reply.startsWith("Source ") && reply.includes(" in order, bytes 0-" + stored + " of " + stored + ":"), agent + ": the read-back gives the whole file: " + reply.slice(0, 200));
+      await handlers.agent_end?.({}, ctx);
+      appendFileSync(path.join(repo, file), "END2\n");
+      await handlers.before_agent_start({ systemPrompt: agent === "omp" ? ["base"] : "base", prompt: "read it again" }, ctx);
+      const second = await read("functions.read:4");
+      got[agent] = second === undefined ? "whole" : "cut " + Buffer.byteLength(second.content[0].text) + " B";
+    }
+    assert.deepEqual(got, { pi: "whole", omp: "whole" }, "the bet on the file was lost in the session: the next whole read passes whole");
   });
 
   test("gemini AfterTool of a bounded read_file (offset/limit) is not replaced (#1314)", async (t) => {

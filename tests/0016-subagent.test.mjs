@@ -492,6 +492,27 @@ describe("ADR-0016: replace pointer the caller can call (#1342, #1358)", () => {
     }
   });
 
+  // #1507 (ADR-0027 FR5 "the tool key or file is marked"): the same holds for a replaced whole Read. Its read-back through
+  // the twin marks the file (the read path, the key case b writes), not a tool key. Repro on npm 2.2.18 through the
+  // shipped hook.mjs and search.mjs, and on main d3cd0761 (tickets r136-1507): the next whole Read was cut again.
+  test("#1507 a whole read-back of a replaced whole Read through the search.mjs twin marks the file: the next whole Read passes whole", async () => {
+    const text = big(400, "file");
+    assert.ok(Buffer.byteLength(text) > C.REPLACE_TRIGGER_BYTES && Buffer.byteLength(text) <= C.OUTPUT_CAP);
+    const n = text.split("\n").length;
+    const read = (sessionId, f) => ({ ...post({ tool_use_id: "toolu_1507" + Math.random().toString(36).slice(2), tool_name: "Read",
+      tool_input: { file_path: f }, tool_response: { type: "text", file: { filePath: f, content: text, numLines: n, startLine: 1, totalLines: n } } }), session_id: sessionId });
+    const F = join(repo, "twin-1507-f.ts");
+    const G = join(repo, "twin-1507-g.ts");
+    const S1 = sid1466();
+    const r = await replaced(read(S1, F));
+    const s = runTwin(twinOf(r), "");
+    assert.equal(s.status, 0, s.stderr);
+    assert.ok(s.stdout.startsWith("Source ") && s.stdout.includes(" in order, bytes 0-"), "the twin gives the file back in order: " + s.stdout.slice(0, 200));
+    assert.deepEqual(await handleHook("claude-code", read(S1, F), env), whole, "the bet on F was lost in S1 (whole read-back through search.mjs): the next whole Read passes whole");
+    assert.notEqual((await handleHook("claude-code", read(S1, G), env)).stdout, "", "a whole Read of another file G in S1 is still replaced");
+    assert.notEqual((await handleHook("claude-code", read(sid1466(), F), env)).stdout, "", "in a new session F is replaced again");
+  });
+
   test("#1466 the search.mjs twin with terms '' gives the whole output back in order, byte for byte, with More: lines past OUTPUT_CAP", async () => {
     for (const n of [180, 400, 1000]) {
       const text = big(n, "line");
