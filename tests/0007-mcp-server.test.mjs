@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import vm from "node:vm";
+import { DatabaseSync } from "node:sqlite";
 import { z } from "zod/v4";
 import { TOOLS, checkCall } from "../src/core/tools/registry.ts";
 import * as C from "../src/core/contracts/constants.ts";
@@ -576,6 +577,112 @@ describe("ADR-0007 call shape on every host", () => {
     assert.ok(text.split("\n").some((l) => l.startsWith("| agent claude-code/general-purpose |")), "no subagent row in the table: " + text);
     assert.ok(text.slice(text.indexOf("By agent (this project)")).includes("\n    general-purpose "), "report row under the host: " + text);
     assert.ok(text.includes("This session · 2 calls"), "each call counts once: " + text);
+    await client.close();
+  });
+
+  // #1457 follow-up 2, reported by @Lcstyle: the hooks leave a store from <= 2.2.13 at version 9 (D-1457-HOOK-DEFER-3),
+  // and the server ran the v10 step (CREATE INDEX idx_events_session_seq_state, about 30 s once on a 113k-row store) in
+  // the journal open of its first ctx_* call, on its main thread: that reply and every other request waited, and the
+  // read-only tools answered SCHEMA_STALE on that first call. The reply goes first; the server builds the index after it.
+  const STATE_IDX_1457 = "idx_events_session_seq_state";
+  // A version-9 store as 2.2.13 left it, in its own HOME: every table, no state read index, `rows` events of three
+  // sessions, one body in seven 9,000 B (an overflow page chain, as on a real store).
+  function seed1457(name, rows) {
+    const home = join(root, "h1457-" + name);
+    const dir = join(home, "repo");
+    mkdirSync(dir, { recursive: true });
+    execFileSync("git", ["init", "-q", dir]);
+    const env = { HOME: home, USERPROFILE: home, CLAUDE_PROJECT_DIR: dir, PATH: process.env.PATH ?? "" };
+    const boot = { session_id: "boot", transcript_path: join(home, "t.jsonl"), cwd: dir, permission_mode: "default", hook_event_name: "SessionStart", source: "startup" };
+    const hook = spawnSync(process.execPath, [join(bundleDir, "hook.mjs"), "--agent", "claude-code"], { cwd: dir, env, encoding: "utf8", input: JSON.stringify(boot) });
+    assert.equal(hook.status, 0, hook.stderr);
+    const base = join(home, ".context-mode", "projects");
+    const dbPath = join(base, readdirSync(base)[0], "context.db");
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec("DROP INDEX " + STATE_IDX_1457 + "; PRAGMA user_version = 9; BEGIN");
+      const ins = db.prepare("INSERT INTO events(session_id, worktree, agent, kind, tool, key, path, ok, body, turn, created_at, accessed_at) VALUES (?, ?, 'claude-code', ?, ?, NULL, NULL, ?, ?, ?, 1, 1)");
+      for (let i = 0; i < rows; i++) {
+        const prompt = i % 4 === 0;
+        ins.run("s-1457-" + (i % 3), dir, prompt ? "prompt" : "cmd", prompt ? null : "Bash", i % 5 === 0 ? 0 : 1, i % 7 === 0 ? "x".repeat(9000) : "line " + i, 1 + Math.floor(i / 12));
+      }
+      db.exec("COMMIT");
+    } finally {
+      db.close();
+    }
+    return { env, dir, dbPath };
+  }
+  const store1457 = (db) => ({
+    version: db.prepare("PRAGMA user_version").get().user_version,
+    index: db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?").get(STATE_IDX_1457) !== undefined,
+    rows: db.prepare("SELECT seq, session_id, kind, tool, ok, body FROM events ORDER BY seq").all(),
+  });
+  const read1457 = (dbPath) => {
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      return store1457(db);
+    } finally {
+      db.close();
+    }
+  };
+  const server1457 = async (t, s) => {
+    const client = spawnBundle(join(bundleDir, "server.mjs"), s.env, ["--agent", "claude-code"], { cwd: s.dir });
+    t.after(() => client.kill());
+    await client.request("server/discover", { _meta: CC_ENVELOPE });
+    return client;
+  };
+
+  test("#1457 claude-code: the first ctx_search, ctx_stats and ctx_resume on a version-9 store answer from the store, not with a schema error", { timeout: 60000 }, async (t) => {
+    for (const [name, args] of [["ctx_search", { queries: ["line"] }], ["ctx_stats", {}], ["ctx_resume", { session: "s-1457-0" }]]) {
+      const s = seed1457(name, 240);
+      const client = await server1457(t, s);
+      const r = await client.request("tools/call", { name, arguments: args, _meta: CC_ENVELOPE });
+      const text = r.content[0].text;
+      assert.notEqual(r.isError, true, name + " first call: " + text);
+      assert.ok(!text.includes("schema is version"), name + " first call: " + text);
+      await client.close();
+    }
+  });
+
+  test("#1457 claude-code: the first ctx_execute on a version-9 store replies before the index build; the server builds it after the reply, waits out a writer that holds the lock, keeps answering, and keeps every row", { timeout: 60000 }, async (t) => {
+    const s = seed1457("execute", 7000);
+    const before = read1457(s.dbPath);
+    assert.equal(before.version, 9);
+    assert.equal(before.index, false);
+    const client = await server1457(t, s);
+    // A hook that writes right after the reply: it takes the write lock first and holds it past the busy timeout.
+    const writer = new DatabaseSync(s.dbPath, { timeout: C.DB_TIMEOUT_MS });
+    t.after(() => { if (writer.isOpen) writer.close(); });
+    const r = await client.request("tools/call", { name: "ctx_execute", arguments: { language: "javascript", code: "console.log('r1457 first call')" }, _meta: CC_ENVELOPE });
+    writer.exec("BEGIN IMMEDIATE");
+    const held = performance.now();
+    assert.notEqual(r.isError, true, r.content[0].text);
+    assert.ok(r.content[0].text.includes("r1457 first call"), r.content[0].text);
+    const at = store1457(writer);
+    assert.equal(at.version, 9, "the reply came back before the v10 step: no index build inside the call");
+    assert.equal(at.index, false);
+    assert.deepEqual(at.rows.slice(0, before.rows.length), before.rows, "every row stays the same");
+    assert.deepEqual(at.rows.slice(before.rows.length).map((row) => [row.tool, row.ok]), [["ctx_execute", 1]], "the call's journal row");
+    writer.prepare("INSERT INTO events(session_id, worktree, agent, kind, tool, ok, body, turn, created_at, accessed_at) VALUES ('s-1457-0', ?, 'claude-code', 'prompt', NULL, 1, 'r1457 hook row', 99, 1, 1)").run(s.dir);
+    const asked = performance.now();
+    const list = await client.request("tools/list", { _meta: CC_ENVELOPE });
+    const waited = performance.now() - asked;
+    assert.ok(list.tools.some((tool) => tool.name === "ctx_execute"), JSON.stringify(list));
+    assert.ok(waited < 1000, "tools/list answers while the build waits for the lock, not after it: " + Math.round(waited) + " ms");
+    await new Promise((res) => setTimeout(res, Math.max(0, C.DB_TIMEOUT_MS + 500 - (performance.now() - held))));
+    writer.exec("COMMIT");
+    writer.close();
+    let done = read1457(s.dbPath);
+    for (const end = Date.now() + 4 * C.DB_TIMEOUT_MS; !(done.version === C.SCHEMA_VERSION && done.index) && Date.now() < end; ) {
+      await new Promise((res) => setTimeout(res, 50));
+      done = read1457(s.dbPath);
+    }
+    assert.equal(done.version, C.SCHEMA_VERSION, "the server builds the index after the busy writer is done");
+    assert.equal(done.index, true);
+    assert.deepEqual(done.rows.slice(0, at.rows.length), at.rows, "every row stays the same");
+    assert.deepEqual(done.rows.slice(at.rows.length).map((row) => row.body), ["r1457 hook row"], "the writer's row is kept");
+    const second = await client.request("tools/call", { name: "ctx_search", arguments: { queries: ["line"] }, _meta: CC_ENVELOPE });
+    assert.notEqual(second.isError, true, second.content[0].text);
     await client.close();
   });
 

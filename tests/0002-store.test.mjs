@@ -21,6 +21,7 @@ import { finishReserved, reserveSource } from "../src/core/store/fts.ts";
 import * as fts from "../src/core/store/fts.ts";
 import * as dispatch from "../src/core/hooks/dispatch.ts";
 import { appendEvent } from "../src/core/journal/append.ts";
+import { ownJournal } from "../src/core/journal/own-call.ts";
 import { writeOrSpool } from "../src/core/hooks/spool.ts";
 import { listLiveOwners, removeOwnerPid, writeOwnerPid } from "../src/core/store/owners.ts";
 import { cleanupProject, sweepDeadProjects } from "../src/core/store/cleanup.ts";
@@ -909,7 +910,7 @@ describe("ADR-0002: a hook open never builds an index over the existing rows (#1
     return { home, repo, dbPath };
   }
 
-  test("#1457: UserPromptSubmit on a version-9 store journals its prompt, leaves user_version 9 and builds no index; D8 says stale until the server open runs the step", async () => {
+  test("#1457: UserPromptSubmit on a version-9 store journals its prompt, leaves user_version 9 and builds no index; D8 says the state index is pending until an open outside the hook builds it", async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "cm-1457-defer-")));
     try {
       const sid = "s-1457-defer";
@@ -924,9 +925,12 @@ describe("ADR-0002: a hook open never builds an index over the existing rows (#1
       assert.deepEqual(after.rows.slice(0, before.rows.length), before.rows, "every row stays the same");
       assert.deepEqual(after.rows.slice(before.rows.length).map((r) => [r.session_id, r.kind, r.body]), [[sid, "prompt", "next step please"]]);
       const project = projectOf(dbPath, repo);
+      // #1457 follow-up 2: version 9 is a normal resting state (every read works, only slower), so D8 names the pending
+      // index and when it is built, never a FAIL with a fix to run.
       const pending = await checkDb(project);
-      assert.equal(pending.row.status, "FAIL");
-      assert.equal(pending.row.detail, "stale schema (v9, expected v11)");
+      assert.equal(pending.row.status, "PASS", pending.row.detail);
+      assert.equal(pending.row.detail, "index build pending (v9; built as v" + SCHEMA_VERSION + " after the next ctx_* reply)");
+      assert.equal(pending.row.fixCommand, undefined);
       assert.equal(pending.schemaStale, true);
       const h = await openDb(project); // the open of the MCP server, doctor and ctx_upgrade: no hook budget
       closeDb(h);
@@ -938,6 +942,76 @@ describe("ADR-0002: a hook open never builds an index over the existing rows (#1
       assert.equal(now.row.status, "PASS", now.row.detail);
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // #1457 follow-up 2, reported by @Lcstyle: the hooks leave a store from <= 2.2.13 at version 9, so the first ctx_search,
+  // ctx_stats or ctx_resume after an upgrade opened it read-only and answered "context.db schema is version 9, expected
+  // 10. Fix: run ctx_doctor." A store whose only pending step builds an index reads as it is (D-1457-LEAN-READ-2).
+  test("#1457: a read-only open of a version-9 store reads it as it is (only the index step is pending); a version-8 store stays SCHEMA_STALE", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "cm-1457-ro-")));
+    try {
+      const { repo, dbPath } = seedV9(root, "s-1457-ro");
+      const before = shape(dbPath);
+      const project = projectOf(dbPath, repo);
+      const ro = await openDb(project, { readOnly: true });
+      try {
+        assert.equal(ro.raw.prepare("SELECT count(*) AS n FROM events").get().n, before.rows.length);
+      } finally {
+        closeDb(ro);
+      }
+      const after = shape(dbPath);
+      assert.equal(after.version, 9, "a read-only open never migrates");
+      assert.equal(after.index, false);
+      assert.deepEqual(after.rows, before.rows);
+      // Version 8 has no events.call_id, which the reads name: a step other than an index is pending, so it is stale.
+      const db = new DatabaseSync(dbPath);
+      try {
+        db.exec("DROP INDEX idx_events_call_id; ALTER TABLE events DROP COLUMN call_id; PRAGMA user_version = 8");
+      } finally {
+        db.close();
+      }
+      await assert.rejects(openDb(project, { readOnly: true }), (err) => err instanceof CtxError && err.code === "SCHEMA_STALE");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // #1457 follow-up 2: the in-process entries (opencode plugin, pi extension) write the per-call row themselves, in the
+  // host process (D-HF-INPROC-JOURNAL-1). That open ran the v10 step there, so the host waited for the index build. The
+  // row is written first, the call returns, and the step runs after it, once, with every row kept; then D8 says ok.
+  test("#1457: the in-process journal on a version-9 store writes its row and returns before the index step; the step runs after it and keeps every row", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "cm-1457-own-")));
+    try {
+      const sid = "s-1457-own";
+      const { repo, dbPath } = seedV9(root, sid);
+      const before = shape(dbPath);
+      const project = { ...projectOf(dbPath, repo), agent: "pi" };
+      const ctx = { project, sessionId: sid, turn: 3, signal: new AbortController().signal, protocolVersion: "" };
+      await ownJournal()(project, ctx, "ctx_execute", { text: "r1457 own call", isError: false, sandboxBytes: 0 });
+      const at = shape(dbPath);
+      assert.equal(at.version, 9, "the call returned before the v10 step: no index build inside the host's call");
+      assert.equal(at.index, false);
+      assert.deepEqual(at.rows.slice(0, before.rows.length), before.rows, "every row stays the same");
+      assert.deepEqual(at.rows.slice(before.rows.length).map((r) => [r.session_id, r.agent, r.tool, r.body]), [[sid, "pi", "ctx_execute", "r1457 own call"]]);
+      let done = at;
+      for (const end = Date.now() + 3 * DB_TIMEOUT_MS; !(done.version === SCHEMA_VERSION && done.index) && Date.now() < end; ) {
+        await new Promise((r) => setTimeout(r, 25));
+        done = shape(dbPath);
+      }
+      assert.equal(done.version, SCHEMA_VERSION, "the step runs after the call, on the entry's own time");
+      assert.equal(done.index, true);
+      assert.deepEqual(done.rows, at.rows);
+      const d8 = await checkDb(project);
+      assert.equal(d8.row.status, "PASS", d8.row.detail);
+      assert.equal(d8.row.detail, C.DOCTOR_PASS_DETAIL);
+    } finally {
+      try {
+        rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+      } catch (err) {
+        // The in-process journal keeps its handle for the life of the host; Windows keeps that file open.
+        if (process.platform !== "win32" || err.code !== "EPERM") throw err;
+      }
     }
   });
 
