@@ -999,7 +999,9 @@ describe("ADR-0002: a hook open never builds an index over the existing rows (#1
   const eventIndexes = (db) => db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'events' AND sql IS NOT NULL ORDER BY name").all().map((x) => x.name);
 
   test("#1505: UserPromptSubmit after a compaction on a version-10 store sends the same recall block as on the newest store, leaves user_version 10 and builds no index; D8 says stale until the server open runs the step", async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "cm-1505-defer-")));
+    // .native, as resolveProject: the rows planted below carry the worktree string the hook resolves (on Windows the
+    // temp dir is an 8.3 name such as RUNNER~1, which only the native realpath expands).
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cm-1505-defer-")));
     try {
       const sid = "s-1505-recall";
       const home = join(root, "home");
