@@ -332,6 +332,8 @@ async function setup(ui: Ui): Promise<number> {
 }
 
 async function doctor(ui: Ui): Promise<number> {
+  // #1485: the same one NODE_TOO_OLD line as setup (D-NODE-OLD-1), before any agent check, report or issue hint.
+  if (nodeTooOld(process.version)) { err(`context-mode: ${formatError("NODE_TOO_OLD", { v: process.version })}`); return EXIT_FAIL; }
   const spin = spinner(ui);
   const res = await runDoctor({
     ...ui.ctx, agents: ui.f.agents,
