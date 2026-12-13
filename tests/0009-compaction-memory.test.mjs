@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDb, openDb } from "../src/core/store/db.ts";
 import { appendEvent, canonicalKey } from "../src/core/journal/append.ts";
-import { readEventBySeq, readSessionEvents, readStateRows } from "../src/core/journal/read.ts";
+import { readEventBySeq, readRecallRows, readSessionEvents, readStateRows } from "../src/core/journal/read.ts";
 import { buildCandidates } from "../src/core/compaction/candidates.ts";
 import { DECAY_X1000, MAX_CANDIDATES, OUTPUT_CAP, POINTER_MIN, RECALL_BUDGET_BYTES, RECALL_CLOSE_TAG, RECALL_MIN_SCORE, RECALL_OPEN_TAG, RESUME_CAP, RESUME_EMPTY_LINE, RESUME_NO_ROW_LINE, RESUME_NO_SESSION_LINE, RESUME_UNKNOWN_FIELD_LINE, STATE_BUDGET, WEIGHT } from "../src/core/contracts/constants.ts";
 import * as C from "../src/core/contracts/constants.ts";
@@ -1202,6 +1202,203 @@ describe("ADR-0009 section 7: memory recall", { concurrency: CONC }, () => {
     } finally {
       closeDb(db);
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("ADR-0009 section 7: recall read cost (#1505)", { concurrency: CONC }, () => {
+  // #1505 (@Lcstyle): readRecallRows runs on every prompt of a compacted session. The 2.2.18 query (OLD_SQL) walks the
+  // table back from the newest row (SCAN events) and reads every row of this session after its compaction and every row
+  // of other worktrees, bodies included, until RECALL_MAX_ROWS rows match: 4.1-7.8 s and 50-91 MB per prompt on a busy
+  // 2.3 GB store. The read takes each half (this session up to its boundary, the other sessions of this worktree) from an
+  // index and reads the table only for the rows it returns, with the same rows and the same recall block. A hook on a
+  // store that waits for the new index (D-1457-HOOK-DEFER-3: the server open builds it) reads the same rows.
+  const OLD_SQL = "SELECT * FROM events WHERE kind <> 'cost' AND ((session_id = ? AND seq <= ?) OR (worktree = ? AND session_id <> ?)) ORDER BY seq DESC LIMIT ?";
+  // The events indexes of a version-10 store (2.2.18).
+  const V10_EVENT_INDEXES = ["idx_events_call_id", "idx_events_cost_session_turn", "idx_events_session_kind_key_seq", "idx_events_session_kind_seq", "idx_events_session_seq_state"];
+  const PLANTED_OLD = "walrusbeam migration failed on shard 7 with a lock timeout";
+  const PLANTED_DECISION = "Q: what about the walrusbeam shard 7 lock? → A: pin walrusbeam to 3.2";
+  const PLANTED_LIVE = "walrusbeam shard 7 rollback finished, still in the live context";
+  const PLANTED_OTHER = "walrusbeam shard 7 migration notes of the feature worktree";
+  const ASK = "why did the walrusbeam migration fail on shard 7";
+  const WORDS = ("build test deploy cache router config schema index query table column parser lexer token stream buffer " +
+    "socket client server worker queue retry timeout logger metric trace span bundle module export import package release " +
+    "branch commit merge rebase review patch diff hunk lint format coverage fixture mock stub runner shell script docs").split(" ");
+
+  function rng(seed) {
+    let s = seed >>> 0;
+    return () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296);
+  }
+
+  // Worktree root: prior sessions p-1, p-2 (p-1 holds PLANTED_OLD), s-slow (holds PLANTED_DECISION, compacts after phase 1,
+  // then logs 1,500 more rows with PLANTED_LIVE), p-3 (a session after that compaction: still a candidate), s-none (never
+  // compacts). Worktree "-feature" of the same project: b-1 with 2-5 KB bodies (PLANTED_OTHER), s-fast (compacts near the
+  // end). s-new compacted with no row of its own. Cost rows on every sixth row. Fixed seed and times: same store each run.
+  async function store1505() {
+    const root = mkdtempSync(join(tmpdir(), "cm-1505-"));
+    const key = "q".repeat(16);
+    const project = {
+      projectKey: key, projectDir: join(root, "projects", key), dbPath: join(root, "projects", key, "context.db"),
+      worktree: root, containmentRoot: root, agent: "claude-code", source: "env:CLAUDE_PROJECT_DIR",
+    };
+    const other = root + "-feature";
+    const r = rng(1505);
+    const text = (n) => Array.from({ length: n }, () => WORDS[Math.floor(r() * WORDS.length)]).join(" ");
+    let at = 1_700_000_000_000;
+    const db = await openDb(project);
+    db.raw.exec("PRAGMA synchronous = OFF"); // setup only
+    const base = (sid, worktree, turn) => ({ session_id: sid, worktree, agent: "claude-code", tool: null, key: null, path: null,
+      ok: 1, exit_code: 0, bytes: 0, body: "", sandbox_bytes: 0, returned_bytes: 0, turn });
+    const add = (sid, worktree, i, big) => {
+      const b = base(sid, worktree, 1 + Math.floor(i / 6));
+      const w = WORDS[i % WORDS.length];
+      const k = i % 6;
+      const row = k === 0 ? { ...b, kind: "prompt", body: text(9) }
+        : k === 5 ? { ...b, kind: "cost", bytes: 100 + i }
+        : k === 3 ? { ...b, kind: "edit", tool: "Edit", path: "src/" + w + ".ts" }
+        : { ...b, kind: "cmd", tool: "Bash", key: canonicalKey("Bash", "npm run " + w), ok: i % 7 === 0 ? 0 : 1,
+          exit_code: i % 7 === 0 ? 1 : 0, body: text(big ? 300 + Math.floor(r() * 500) : 14) };
+      appendEvent(db, row, at++);
+    };
+    const put = (row) => appendEvent(db, row, at++);
+    const run = (sid, worktree, from, n, big = false) => Array.from({ length: n }, (_, i) => () => add(sid, worktree, from + i, big));
+    const spread = (...lists) => {
+      const pos = lists.map(() => 0);
+      for (let left = true; left;) {
+        left = false;
+        for (let s = 0; s < lists.length; s++) {
+          if (pos[s] >= lists[s].length) continue;
+          lists[s][pos[s]++]();
+          left = true;
+        }
+      }
+    };
+    const maxSeq = () => Number(db.raw.prepare("SELECT MAX(seq) AS m FROM events").get().m);
+    try {
+      spread(run("p-1", root, 0, 120), run("p-2", root, 0, 120), run("s-slow", root, 0, 260), run("s-slow", other, 400, 6),
+        run("s-none", root, 0, 80), run("b-1", other, 0, 200, true));
+      put({ ...base("p-1", root, 30), kind: "cmd", tool: "Bash", key: canonicalKey("Bash", "npm run migrate"), ok: 0, exit_code: 1, body: PLANTED_OLD });
+      put({ ...base("s-slow", root, 50), kind: "decision", key: "q1", body: PLANTED_DECISION });
+      const slow = maxSeq();
+      spread(run("s-slow", root, 260, 1500), run("b-1", other, 200, 2500, true), run("p-3", root, 0, 40), run("s-fast", other, 0, 300));
+      put({ ...base("s-slow", root, 400), kind: "cmd", tool: "Bash", key: canonicalKey("Bash", "npm run rollback"), body: PLANTED_LIVE });
+      put({ ...base("b-1", other, 900), kind: "cmd", tool: "Bash", key: canonicalKey("Bash", "npm run notes"), body: PLANTED_OTHER });
+      const fast = maxSeq();
+      spread(run("s-fast", other, 300, 20), run("b-1", other, 2700, 30, true));
+      const cases = [
+        { sid: "s-slow", worktree: root, boundary: slow },
+        { sid: "s-fast", worktree: other, boundary: fast },
+        { sid: "s-none", worktree: root, boundary: Number.MAX_SAFE_INTEGER }, // a marker from before #1394: no boundary
+        { sid: "s-new", worktree: root, boundary: slow },
+      ];
+      return { root, project, cases };
+    } finally {
+      closeDb(db);
+    }
+  }
+
+  // The same rows as a version-10 store: the events indexes of 2.2.18 only, user_version 10.
+  function v10Copy(project, root) {
+    const path = join(root, "v10.db");
+    const src = new DatabaseSync(project.dbPath);
+    try { src.exec("VACUUM INTO '" + path.replaceAll("'", "''") + "'"); } finally { src.close(); }
+    const db = new DatabaseSync(path);
+    try {
+      const names = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'events' AND sql IS NOT NULL").all().map((x) => x.name);
+      for (const n of names) if (!V10_EVENT_INDEXES.includes(n)) db.exec("DROP INDEX " + n);
+      db.exec("PRAGMA user_version = 10");
+      const left = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'events' AND sql IS NOT NULL ORDER BY name").all().map((x) => x.name);
+      assert.deepEqual(left, V10_EVENT_INDEXES);
+    } finally {
+      db.close();
+    }
+    return path;
+  }
+
+  let store;
+  before(async () => { store = await store1505(); });
+  after(() => { if (store !== undefined) rmSync(store.root, { recursive: true, force: true }); });
+
+  // The read cost, counted in rows and read from the plan, not ms (robust on a loaded runner). A statement whose plan on
+  // events reads only an index (COVERING INDEX) reads no table row; every row a statement that reads the table returns
+  // counts. The table rows read must not pass the rows readRecallRows returns, and no statement walks the whole table.
+  test("#1505 the recall read takes each half from an index and reads the table only for the rows it returns", async () => {
+    const db = await openDb(store.project, { readOnly: true });
+    try {
+      for (const c of store.cases) {
+        const runs = new Map(); // sql -> rows returned
+        const counted = (sql, n) => runs.set(sql, (runs.get(sql) ?? 0) + n);
+        const wrapStmt = (stmt, sql) => new Proxy(stmt, {
+          get(t, p) {
+            if (p === "all") return (...a) => { const v = t.all(...a); counted(sql, v.length); return v; };
+            if (p === "get") return (...a) => { const v = t.get(...a); counted(sql, v === undefined ? 0 : 1); return v; };
+            if (p === "iterate") return function* (...a) { for (const v of t.iterate(...a)) { counted(sql, 1); yield v; } };
+            const v = t[p];
+            return typeof v === "function" ? v.bind(t) : v;
+          },
+        });
+        const raw = new Proxy(db.raw, {
+          get(t, p) {
+            if (p === "prepare") return (sql) => wrapStmt(t.prepare(sql), sql);
+            const v = t[p];
+            return typeof v === "function" ? v.bind(t) : v;
+          },
+        });
+        const got = readRecallRows({ ...db, raw }, c.sid, c.worktree, C.RECALL_MAX_ROWS, c.boundary);
+        const want = db.raw.prepare(OLD_SQL).all(c.sid, c.boundary, c.worktree, c.sid, C.RECALL_MAX_ROWS);
+        assert.deepEqual(got.map((x) => x.seq), want.map((x) => x.seq), c.sid + ": same rows");
+        let tableRows = 0;
+        const plans = [];
+        for (const [sql, n] of runs) {
+          const detail = db.raw.prepare("EXPLAIN QUERY PLAN " + sql).all().map((p) => p.detail);
+          plans.push(sql + "\n  " + detail.join("\n  "));
+          const onEvents = detail.filter((d) => d.includes(" events"));
+          if (onEvents.some((d) => !d.includes("COVERING INDEX"))) tableRows += n;
+        }
+        const plan = plans.join("\n");
+        assert.ok(!plan.split("\n").some((d) => d.includes("SCAN events") && !d.includes("COVERING INDEX")),
+          c.sid + ": no walk over the table rows\n" + plan);
+        assert.ok(tableRows <= got.length, c.sid + ": table rows read " + tableRows + ", rows returned " + got.length + "\n" + plan);
+      }
+    } finally {
+      closeDb(db);
+    }
+  });
+
+  // Goldens: the recall block bytes on main 227719f8 (2.2.18), as sha256 prefix and byte length.
+  const GOLDEN_1505 = {
+    "s-slow": "db076de8bc9acc2f:229",
+    "s-fast": "3d7bcdf7c5fb3e3b:138",
+    "s-none": "c044bff11a92a66b:146",
+    "s-new": "c044bff11a92a66b:146",
+  };
+  const sha1505 = (text) => createHash("sha256").update(text, "utf8").digest("hex").slice(0, 16) + ":" + Buffer.byteLength(text, "utf8");
+
+  test("#1505 the recall read keeps the 2.2.18 rows and recall block, on the newest store and on a version-10 store", async () => {
+    const db = await openDb(store.project, { readOnly: true });
+    const path10 = v10Copy(store.project, store.root);
+    const raw10 = new DatabaseSync(path10, { readOnly: true });
+    const db10 = { raw: raw10, projectKey: store.project.projectKey, path: path10, readOnly: true };
+    const blocks = {};
+    try {
+      for (const c of store.cases) {
+        for (const limit of [C.RECALL_MAX_ROWS, 7, 100000]) {
+          const want = db.raw.prepare(OLD_SQL).all(c.sid, c.boundary, c.worktree, c.sid, limit);
+          assert.deepEqual(readRecallRows(db, c.sid, c.worktree, limit, c.boundary), want, c.sid + " limit " + limit + ": newest store");
+          assert.deepEqual(readRecallRows(db10, c.sid, c.worktree, limit, c.boundary), want, c.sid + " limit " + limit + ": version-10 store");
+        }
+        const block = pickRecall(readRecallRows(db, c.sid, c.worktree, C.RECALL_MAX_ROWS, c.boundary), ASK, new Set()).text;
+        assert.equal(pickRecall(readRecallRows(db10, c.sid, c.worktree, C.RECALL_MAX_ROWS, c.boundary), ASK, new Set()).text, block, c.sid + ": same block on a version-10 store");
+        if (c.sid in GOLDEN_1505) blocks[c.sid] = sha1505(block);
+        if (c.sid === "s-slow") {
+          assert.ok(block.includes(PLANTED_OLD) && block.includes("pin walrusbeam to 3.2"), block);
+          assert.ok(!block.includes(PLANTED_LIVE) && !block.includes(PLANTED_OTHER), "rows after the boundary and of other worktrees stay out\n" + block);
+        }
+      }
+      assert.deepEqual(blocks, GOLDEN_1505);
+    } finally {
+      closeDb(db);
+      raw10.close();
     }
   });
 });

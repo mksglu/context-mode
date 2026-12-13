@@ -991,6 +991,105 @@ describe("ADR-0002: a hook open never builds an index over the existing rows (#1
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  // #1505 (@Lcstyle): the recall read of UserPromptSubmit walked the whole table back from the newest row. Its index
+  // (over the existing rows) is a deferred step like v10: a hook on a version-10 store reads the rows as they are, builds
+  // no index and sends the same recall block as on the newest store; D8 names the step until the server open runs it.
+  const V10_EVENT_INDEXES = ["idx_events_call_id", "idx_events_cost_session_turn", "idx_events_session_kind_key_seq", "idx_events_session_kind_seq", "idx_events_session_seq_state"];
+  const eventIndexes = (db) => db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'events' AND sql IS NOT NULL ORDER BY name").all().map((x) => x.name);
+
+  test("#1505: UserPromptSubmit after a compaction on a version-10 store sends the same recall block as on the newest store, leaves user_version 10 and builds no index; D8 says stale until the server open runs the step", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "cm-1505-defer-")));
+    try {
+      const sid = "s-1505-recall";
+      const home = join(root, "home");
+      const repo = join(root, "repo");
+      mkdirSync(home, { recursive: true });
+      mkdirSync(repo, { recursive: true });
+      execFileSync("git", ["init", "-q", repo]);
+      hook(home, repo, { session_id: "boot", hook_event_name: "SessionStart", source: "startup" });
+      const base = join(home, ".context-mode", "projects");
+      const dbPath = join(base, readdirSync(base)[0], "context.db");
+      const words = "build test deploy cache router config schema index query table parser token stream socket client server worker queue retry logger".split(" ");
+      const fill = (db, sessions, worktree, n, from) => {
+        const ins = db.prepare("INSERT INTO events(session_id, worktree, agent, kind, tool, key, path, ok, body, turn, created_at, accessed_at) VALUES (?, ?, 'claude-code', ?, ?, ?, NULL, ?, ?, ?, 1, 1)");
+        for (let i = from; i < from + n; i++) {
+          for (const s of sessions) {
+            const text = [0, 3, 7, 11].map((k) => words[(i * 5 + k * 3 + s.length) % words.length]).join(" ");
+            if (i % 3 === 0) ins.run(s, worktree, "prompt", null, null, 1, "please " + text, 1 + i);
+            else ins.run(s, worktree, "cmd", "Bash", "Bash: npm run " + words[i % words.length], i % 5 === 0 ? 0 : 1, text + (i % 4 === 0 ? " " + "x".repeat(6000) : ""), 1 + i);
+          }
+        }
+      };
+      let db = new DatabaseSync(dbPath);
+      try {
+        fill(db, [sid, "s-prior"], repo, 60, 0);
+        db.prepare("INSERT INTO events(session_id, worktree, agent, kind, tool, key, path, ok, body, turn, created_at, accessed_at) VALUES ('s-prior', ?, 'claude-code', 'cmd', 'Bash', 'Bash: npm run migrate', NULL, 0, ?, 70, 1, 1)")
+          .run(repo, "walrusbeam migration failed on shard 7 with a lock timeout");
+      } finally {
+        db.close();
+      }
+      hook(home, repo, { session_id: sid, hook_event_name: "SessionStart", source: "compact" }); // records the boundary
+      db = new DatabaseSync(dbPath);
+      try {
+        fill(db, [sid], repo, 400, 100); // still in the live context: never recalled
+        fill(db, ["s-feature"], repo + "-feature", 600, 0); // another worktree: never recalled
+        db.prepare("INSERT INTO events(session_id, worktree, agent, kind, tool, key, path, ok, body, turn, created_at, accessed_at) VALUES (?, ?, 'claude-code', 'cmd', 'Bash', 'Bash: npm run rollback', NULL, 1, ?, 600, 1, 1)")
+          .run(sid, repo, "walrusbeam shard 7 rollback finished, still in the live context");
+        // The version-10 shape (2.2.18): its events indexes only, user_version 10.
+        for (const n of eventIndexes(db)) if (!V10_EVENT_INDEXES.includes(n)) db.exec("DROP INDEX " + n);
+        db.exec("PRAGMA user_version = 10");
+      } finally {
+        db.close();
+      }
+      // The same store at the newest version: a second HOME with the same repo resolves to the same project key.
+      const homeNew = join(root, "home-new");
+      const dbNew = join(homeNew, path.relative(home, dbPath));
+      mkdirSync(path.dirname(dbNew), { recursive: true });
+      const src = new DatabaseSync(dbPath);
+      try { src.exec("VACUUM INTO '" + dbNew.replaceAll("'", "''") + "'"); } finally { src.close(); }
+      const up = new DatabaseSync(dbNew);
+      try { applyMigrations(up, 10); } finally { up.close(); }
+      const before = shapeOf(dbPath);
+      const ev = { session_id: sid, hook_event_name: "UserPromptSubmit", prompt: "why did the walrusbeam migration fail on shard 7" };
+      const want = hook(homeNew, repo, ev);
+      assert.ok(want.includes("context_mode_recall") && want.includes("walrusbeam migration failed on shard 7"), want);
+      assert.ok(!want.includes("rollback finished"), want);
+      const got = hook(home, repo, ev);
+      assert.equal(got, want, "the recall block bytes are the same without the index");
+      const after = shapeOf(dbPath);
+      assert.equal(after.version, 10, "the prompt hook left user_version at 10: an older build keeps working on this store");
+      assert.deepEqual(after.indexes, V10_EVENT_INDEXES, "the prompt hook built no index: the build waits for an open outside the hook budget");
+      assert.deepEqual(after.rows.slice(0, before.rows.length), before.rows, "every row stays the same");
+      const project = projectOf(dbPath, repo);
+      const pending = await checkDb(project);
+      assert.equal(pending.row.status, "FAIL");
+      assert.equal(pending.row.detail, "stale schema (v10, expected v" + SCHEMA_VERSION + ")");
+      assert.equal(pending.schemaStale, true);
+      const h = await openDb(project); // the open of the MCP server, doctor and ctx_upgrade: no hook budget
+      closeDb(h);
+      const done = shapeOf(dbPath);
+      assert.equal(done.version, SCHEMA_VERSION);
+      assert.deepEqual(done.rows.slice(0, after.rows.length), after.rows, "the server open keeps every row");
+      const now = await checkDb(project);
+      assert.equal(now.row.status, "PASS", now.row.detail);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  function shapeOf(dbPath) {
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      return {
+        version: db.prepare("PRAGMA user_version").get().user_version,
+        indexes: eventIndexes(db),
+        rows: db.prepare("SELECT * FROM events ORDER BY seq").all(),
+      };
+    } finally {
+      db.close();
+    }
+  }
 });
 
 describe("ADR-0002: sha256 helper", { concurrency: CONC }, () => {
