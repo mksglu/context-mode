@@ -489,7 +489,7 @@ describe("ADR-0002: schema", { concurrency: CONC }, () => {
 
   test("SCHEMA_VERSION equals the constants.ts SCHEMA_VERSION", () => {
     assert.equal(SCHEMA_VERSION, C.SCHEMA_VERSION);
-    assert.equal(SCHEMA_VERSION, 10); // D-1457-LEAN-READ-2: v10 state read index; D-1440-CC-SUBAGENT-1: v9 events.call_id; D-1437-STATS-ROW-1: v8 events.subagent; D-1401-UNITS-SPAN-1: v7 per-source line unit rowid span; D-PATH-LABEL-1: v6 path labels use forward slashes; D-M5-arch-2: v2 adds the cost dedup index; D-SEARCH-3: v3 chunks title + porter; D-SEARCH-4: v4 trigram; r3-ledger: v5 line_units
+    assert.equal(SCHEMA_VERSION, 11); // D-1505-RECALL-READ-1: v11 recall read index; D-1457-LEAN-READ-2: v10 state read index; D-1440-CC-SUBAGENT-1: v9 events.call_id; D-1437-STATS-ROW-1: v8 events.subagent; D-1401-UNITS-SPAN-1: v7 per-source line unit rowid span; D-PATH-LABEL-1: v6 path labels use forward slashes; D-M5-arch-2: v2 adds the cost dedup index; D-SEARCH-3: v3 chunks title + porter; D-SEARCH-4: v4 trigram; r3-ledger: v5 line_units
   });
 
   test("v2 (D-M5-arch-2): a fresh DB has the partial unique index events(session_id, turn) WHERE kind = 'cost'", () => {
@@ -687,7 +687,7 @@ describe("ADR-0002: schema", { concurrency: CONC }, () => {
   const UNDO_V7 = "DROP INDEX idx_sources_session; ALTER TABLE sources DROP COLUMN unit_lo; ALTER TABLE sources DROP COLUMN unit_hi;";
   const UNDO_V8 = "ALTER TABLE events DROP COLUMN subagent;";
   const UNDO_V9 = "DROP INDEX idx_events_call_id; ALTER TABLE events DROP COLUMN call_id;";
-  const UNDO_V10 = "DROP INDEX idx_events_session_seq_state;";
+  const UNDO_V10 = "DROP INDEX idx_events_worktree_seq; DROP INDEX idx_events_session_seq_state;"; // with the v11 index: the true shape of a version-9 store
 
   // D-1457-LEAN-READ-2 (#1457): a version-9 store gets the state read index; every row stays the same, D8 names the
   // step before the open (stale v9) and passes after it, and the state read uses the index with no sort step.
@@ -714,7 +714,7 @@ describe("ADR-0002: schema", { concurrency: CONC }, () => {
       db.close();
       const stale = await checkDb(project);
       assert.equal(stale.row.status, "FAIL");
-      assert.equal(stale.row.detail, "stale schema (v9, expected v10)");
+      assert.equal(stale.row.detail, "stale schema (v9, expected v11)");
       const h = await openDb(project); // the writable open runs the v10 step
       try {
         assert.equal(h.raw.prepare("PRAGMA user_version").get().user_version, SCHEMA_VERSION);
@@ -893,7 +893,7 @@ describe("ADR-0002: a hook open never builds an index over the existing rows (#1
     const dbPath = join(base, readdirSync(base)[0], "context.db");
     const db = new DatabaseSync(dbPath);
     try {
-      db.exec("DROP INDEX " + STATE_IDX + "; PRAGMA user_version = 9");
+      db.exec("DROP INDEX idx_events_worktree_seq; DROP INDEX " + STATE_IDX + "; PRAGMA user_version = 9");
       const ins = db.prepare("INSERT INTO events(session_id, worktree, agent, kind, tool, key, path, ok, body, turn, created_at, accessed_at) VALUES (?, ?, 'claude-code', ?, ?, ?, ?, ?, ?, ?, 1, 1)");
       for (let t = 1; t <= 24; t++) {
         for (const s of [sid, "s-other"]) {
@@ -926,7 +926,7 @@ describe("ADR-0002: a hook open never builds an index over the existing rows (#1
       const project = projectOf(dbPath, repo);
       const pending = await checkDb(project);
       assert.equal(pending.row.status, "FAIL");
-      assert.equal(pending.row.detail, "stale schema (v9, expected v10)");
+      assert.equal(pending.row.detail, "stale schema (v9, expected v11)");
       assert.equal(pending.schemaStale, true);
       const h = await openDb(project); // the open of the MCP server, doctor and ctx_upgrade: no hook budget
       closeDb(h);
@@ -947,7 +947,7 @@ describe("ADR-0002: a hook open never builds an index over the existing rows (#1
     try {
       for (const db of [hookDb, plain]) {
         applyMigrations(db, 0);
-        db.exec("DROP INDEX " + STATE_IDX + "; DROP INDEX idx_events_call_id; ALTER TABLE events DROP COLUMN call_id; PRAGMA user_version = 8");
+        db.exec("DROP INDEX idx_events_worktree_seq; DROP INDEX " + STATE_IDX + "; DROP INDEX idx_events_call_id; ALTER TABLE events DROP COLUMN call_id; PRAGMA user_version = 8");
       }
       applyMigrations(hookDb, 8, { inCall: true });
       assert.equal(hookDb.prepare("PRAGMA user_version").get().user_version, 9);
@@ -1325,8 +1325,8 @@ describe("ADR-0002: cost row dedup", { concurrency: CONC }, () => {
     };
   }
 
-  test("[M5] SCHEMA_VERSION is 10 after the Usage/cost dedup migration (2), the search title + porter migration (3, D-SEARCH-3), the trigram table (4, D-SEARCH-4), line units (5, r3-ledger), path labels (6, D-PATH-LABEL-1), unit spans (7, D-1401-UNITS-SPAN-1) events.subagent (8, D-1437-STATS-ROW-1), events.call_id (9, D-1440-CC-SUBAGENT-1) and the state read index (10, D-1457-LEAN-READ-2)", () => {
-    assert.equal(SCHEMA_VERSION, 10);
+  test("[M5] SCHEMA_VERSION is 11 after the Usage/cost dedup migration (2), the search title + porter migration (3, D-SEARCH-3), the trigram table (4, D-SEARCH-4), line units (5, r3-ledger), path labels (6, D-PATH-LABEL-1), unit spans (7, D-1401-UNITS-SPAN-1) events.subagent (8, D-1437-STATS-ROW-1), events.call_id (9, D-1440-CC-SUBAGENT-1), the state read index (10, D-1457-LEAN-READ-2) and the recall read index (11, D-1505-RECALL-READ-1)", () => {
+    assert.equal(SCHEMA_VERSION, 11);
   });
 
   test("[M5] cost-dedup/usage-events-idempotent-per-turn: 3 step-finish events in one turn journal once", async (t) => {

@@ -172,6 +172,13 @@ export const DDL_V10: string = `
 CREATE INDEX IF NOT EXISTS idx_events_session_seq_state ON events(session_id, seq, kind, ok, path, turn);
 `;
 
+// Version 11 (D-1505-RECALL-READ-1, #1505): the recall read (readRecallRows) takes the newest rows of the other sessions
+// of this worktree from this index alone (session_id and kind are in it), so it reads no row body it drops. Built once
+// from the existing rows; no row is touched.
+export const DDL_V11: string = `
+CREATE INDEX IF NOT EXISTS idx_events_worktree_seq ON events(worktree, seq, session_id, kind);
+`;
+
 // Ascending by version; step N brings the DB from N-1 to N. `indexesRows`: the step builds an index over the rows already
 // in events, so its cost grows with the table (D-1457-HOOK-DEFER-3: 28-32 s on a 113k-row store). An open inside a hook or
 // a ctx_* tool call (in OpenCode and Pi that is the host's own thread, D-1457-INPROC-DEFER-4) stops before such a step;
@@ -187,6 +194,7 @@ const MIGRATIONS: ReadonlyArray<{ version: number; sql: string; indexesRows?: tr
   { version: 8, sql: DDL_V8 },
   { version: 9, sql: DDL_V9 },
   { version: 10, sql: DDL_V10, indexesRows: true },
+  { version: 11, sql: DDL_V11, indexesRows: true },
 ];
 
 /** The version this open brings the DB to: SCHEMA_VERSION, or inside a call the version before the first pending step

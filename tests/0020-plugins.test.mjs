@@ -1509,7 +1509,7 @@ describe("ADR-0020 plugins", () => {
     }
 
     // A store as 2.2.13 left it: version 9, no state read index, prompt and cmd rows of two sessions (one cmd body in three
-    // is 9,000 B), and one indexed note. keepV10 leaves the twin at version 10 with the same rows.
+    // is 9,000 B), and one indexed note. keepV10 leaves the twin at the newest version (11, D-1505-RECALL-READ-1) with the same rows.
     async function seed(kind, name, keepV10 = false) {
       const repo = join(root, name);
       mkdirSync(repo);
@@ -1520,7 +1520,7 @@ describe("ADR-0020 plugins", () => {
       assert.ok(!indexed.startsWith("context.db"), indexed);
       const db = new DatabaseSync(project.dbPath);
       try {
-        if (!keepV10) db.exec("DROP INDEX " + STATE_IDX + "; PRAGMA user_version = 9");
+        if (!keepV10) db.exec("DROP INDEX idx_events_worktree_seq; DROP INDEX " + STATE_IDX + "; PRAGMA user_version = 9");
         const ins = db.prepare("INSERT INTO events(session_id, worktree, agent, kind, tool, key, path, ok, body, turn, created_at, accessed_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 1, 1)");
         for (let t = 1; t <= 40; t++) {
           for (const s of ["s-1457-inproc", "s-other"]) {
@@ -1554,27 +1554,27 @@ describe("ADR-0020 plugins", () => {
         const h = await openDb(project); // the open of the MCP server, ctx_doctor and ctx_upgrade
         closeDb(h);
         const done = shape(project.dbPath);
-        assert.equal(done.version, 10);
+        assert.equal(done.version, 11);
         assert.equal(done.index, true);
         assert.deepEqual(done.rows, after.rows);
       });
 
-      test("#1457 " + kind + ": the first ctx_search, ctx_stats and ctx_resume on a version-9 store answer as on version 10, and the store stays at 9", async () => {
+      test("#1457 " + kind + ": the first ctx_search, ctx_stats and ctx_resume on a version-9 store answer as on the newest version, and the store stays at 9", async () => {
         const v9 = await seed(kind, kind + "-read9");
         const v10 = await seed(kind, kind + "-read10", true);
         assert.equal(shape(v9.project.dbPath).version, 9);
-        assert.equal(shape(v10.project.dbPath).version, 10);
+        assert.equal(shape(v10.project.dbPath).version, 11);
         const call9 = await host(kind, v9.repo, "s-1457-inproc");
         const call10 = await host(kind, v10.repo, "s-1457-inproc");
         const search = { queries: ["npm test inproc-1457"] };
         const want = await call10("ctx_search", search);
         assert.ok(want.includes("inproc-1457"), want);
-        assert.equal(await call9("ctx_search", search), want, "ctx_search on version 9 gives the same reply as on version 10");
+        assert.equal(await call9("ctx_search", search), want, "ctx_search on version 9 gives the same reply as on the newest version");
         const stats = await call9("ctx_stats", {});
         assert.ok(!stats.startsWith("context.db"), stats);
         assert.equal(stats.split("\n")[0], (await call10("ctx_stats", {})).split("\n")[0]);
         const resume = await call9("ctx_resume", {});
-        assert.equal(resume, await call10("ctx_resume", {}), "ctx_resume on version 9 gives the same reply as on version 10");
+        assert.equal(resume, await call10("ctx_resume", {}), "ctx_resume on version 9 gives the same reply as on the newest version");
         const after = shape(v9.project.dbPath);
         assert.equal(after.version, 9, "the in-process reads left user_version at 9");
         assert.equal(after.index, false);
@@ -1591,7 +1591,7 @@ describe("ADR-0020 plugins", () => {
         const call = await host(kind, repo, "s-1457-inproc");
         await call("ctx_upgrade", {});
         const done = shape(project.dbPath);
-        assert.equal(done.version, 10, "ctx_upgrade ran the deferred step");
+        assert.equal(done.version, 11, "ctx_upgrade ran the deferred steps");
         assert.equal(done.index, true);
         assert.deepEqual(done.rows.slice(0, before.rows.length), before.rows, "every row stays the same");
         const own = done.rows.slice(before.rows.length).filter((r) => r.tool === "ctx_upgrade");

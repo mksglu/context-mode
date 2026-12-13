@@ -120,12 +120,27 @@ export function readRecallRows(
 ): JournalRow[] {
   if (sessionId === "") return [];
   // #1394: this session's rows after the latest compaction (seq > maxSeq) are still in the model's live context.
+  if (db.raw.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_events_worktree_seq'").get() === undefined) {
+    // D-1457-HOOK-DEFER-3: a hook on a store that waits for the v11 index reads the same rows by one walk back by seq.
+    return db.raw
+      .prepare(
+        "SELECT * FROM events WHERE kind <> 'cost' AND ((session_id = ? AND seq <= ?) OR (worktree = ? AND session_id <> ?)) " +
+        "ORDER BY seq DESC LIMIT ?",
+      )
+      .all(sessionId, maxSeq, worktree, sessionId, limit) as unknown as JournalRow[];
+  }
+  // D-1505-RECALL-READ-1 (#1505, design by @Lcstyle): each half takes its newest seqs from an index alone
+  // (idx_events_session_seq_state, idx_events_worktree_seq), so rows after the boundary and rows of other worktrees
+  // are never read; the table is read by primary key only for the rows returned.
   return db.raw
     .prepare(
-      "SELECT * FROM events WHERE kind <> 'cost' AND ((session_id = ? AND seq <= ?) OR (worktree = ? AND session_id <> ?)) " +
-      "ORDER BY seq DESC LIMIT ?",
+      "SELECT * FROM events WHERE seq IN (" +
+      "SELECT seq FROM (SELECT seq FROM events WHERE session_id = ? AND seq <= ? AND kind <> 'cost' ORDER BY seq DESC LIMIT ?) " +
+      "UNION ALL " +
+      "SELECT seq FROM (SELECT seq FROM events WHERE worktree = ? AND session_id <> ? AND kind <> 'cost' ORDER BY seq DESC LIMIT ?)" +
+      ") ORDER BY seq DESC LIMIT ?",
     )
-    .all(sessionId, maxSeq, worktree, sessionId, limit) as unknown as JournalRow[];
+    .all(sessionId, maxSeq, limit, worktree, sessionId, limit, limit) as unknown as JournalRow[];
 }
 
 /** #1394: the newest journal seq (0 for an empty journal); the recall boundary a compaction records. */
