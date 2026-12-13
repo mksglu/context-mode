@@ -87,6 +87,12 @@ test("[M1] GP8/four-writers-one-db: 0 busy errors reach the tool result, integri
   checkGolden("GP8", "four-writers-one-db", normalize({ resultsCount: results.length, busyErrors: busyErrors.length, texts, integrity, eventRows: events.length }));
 });
 
+// D-1457-SWEEP-READ-5: the sweep keeps a store whose files changed inside PROJECT_DEAD_IDLE_DAYS without opening it,
+// so an idle store has old files as well as old rows. 15 days in ms, e2e literal (D-M0-4).
+function ageStoreFiles(dbPath, ts) {
+  for (const p of [dbPath, dbPath + "-wal", dbPath + "-shm"]) if (existsSync(p)) utimesSync(p, new Date(ts), new Date(ts));
+}
+
 test("[M1] GP8/cleanup-live-owner-kept (V22): a live owner PID + last access > 14 days is not deleted", async (t) => {
   const f = fixture(t);
   // Server A owns project P and stays open (live owner).
@@ -103,6 +109,7 @@ test("[M1] GP8/cleanup-live-owner-kept (V22): a live owner PID + last access > 1
   } finally {
     w.close();
   }
+  ageStoreFiles(dbPath, old);
   // A second server for a different project runs its once-per-process sweep (D-M1-11).
   const other = initRepo();
   t.after(() => rmSync(other, { recursive: true, force: true }));
@@ -124,6 +131,7 @@ test("[M1] GP8/cleanup-dead-owner-old-deleted (V22): a dead PID + last access ol
   const staleDir = path.join(f.projectsDir, "a".repeat(16));
   mkdirSync(staleDir, { recursive: true });
   writeFileSync(path.join(staleDir, "context.db"), "");
+  ageStoreFiles(path.join(staleDir, "context.db"), Date.now() - 15 * 86_400_000);
 
   const client = f.spawnOne();
   await client.request("initialize", INIT);
