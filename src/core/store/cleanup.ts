@@ -80,7 +80,9 @@ function openForSweep(dbPath: string, projectKey: string): DbHandle {
   if (sqlite === undefined) throw new CtxError("NO_SQLITE");
   const raw = new sqlite.DatabaseSync(dbPath, { timeout: DB_TIMEOUT_MS });
   try {
-    applyMigrations(raw, userVersion(raw));
+    // D-1457-AFTER-REPLY-1: the sweep runs in the server's first call; a step that indexes the rows waits for that
+    // project's own server, after a reply. The age check reads no such index.
+    applyMigrations(raw, userVersion(raw), { inCall: true });
   } catch (err) {
     raw.close();
     throw err;

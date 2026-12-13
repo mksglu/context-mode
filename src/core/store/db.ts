@@ -23,6 +23,7 @@ import { CtxError } from "../contracts/errors.ts";
 import type { DbHandle, ProjectContext } from "../contracts/types.ts";
 import { applyMigrations, readable } from "./schema.ts";
 import { openReadOnlyHandle } from "./open-read.ts";
+import { markPending, settled } from "./deferred.ts";
 
 export type { DbHandle } from "../contracts/types.ts";
 
@@ -162,8 +163,11 @@ function openReadOnly(sqlite: SqliteModule, path: string): DatabaseSync {
   }
 }
 
-// inCall: the open runs inside a hook or a ctx_* tool call, so it stops before a step that indexes the existing rows.
-export async function openDb(project: ProjectContext, opts?: { readOnly?: boolean; inCall?: boolean }): Promise<DbHandle> {
+// inCall: the open runs inside a ctx_* tool call, so it stops before a step that indexes the existing rows (D-1457-INPROC-DEFER-4).
+// D-1457-AFTER-REPLY-1: it also waits for this process's build of the store and names the store for the build that runs
+// after the reply (store/deferred.ts, buildAfterReply). inHook: a hook stops there too, but never waits for that build
+// (it spools on a busy lock, D-1401-SPOOL-1). A plain open (the owner opens, the doctor heal) runs every step.
+export async function openDb(project: ProjectContext, opts?: { readOnly?: boolean; inCall?: boolean; inHook?: boolean }): Promise<DbHandle> {
   // Step 1: Node version gate.
   if (isBelow(process.version, NODE_MIN)) throw new CtxError("NODE_TOO_OLD", { v: process.version });
   const sqlite = await loadSqlite();
@@ -171,6 +175,8 @@ export async function openDb(project: ProjectContext, opts?: { readOnly?: boolea
   // Steps 2-3: the project dir and DB path come from ProjectContext (resolve.ts built them).
   mkdirSync(project.projectDir, { recursive: true });
   const path = project.dbPath;
+  const inCall = opts?.inCall === true && opts.readOnly !== true;
+  if (inCall) await settled(path);
 
   // Step 4: main file gone but a WAL/SHM sibling left behind -> hard error, no recreate (ADR-0002 §3).
   // Siblings first, main file second (D-M3-F-2): SQLite makes a sibling only after the main file
@@ -188,7 +194,11 @@ export async function openDb(project: ProjectContext, opts?: { readOnly?: boolea
       if (!existsSync(path)) openWritable(sqlite, path, false).close();
       raw = openReadOnly(sqlite, path);
     } else {
-      raw = openWritable(sqlite, path, opts?.inCall === true);
+      raw = openWritable(sqlite, path, opts?.inHook === true || inCall);
+      if (inCall) {
+        const at = readUserVersion(raw);
+        if (at < SCHEMA_VERSION) markPending(path, at);
+      }
     }
     return { raw, projectKey: project.projectKey, path, ...(opts?.readOnly === true ? { readOnly: true } : {}) };
   } catch (err) {

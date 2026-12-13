@@ -713,9 +713,11 @@ describe("ADR-0002: schema", { concurrency: CONC }, () => {
       ins.run("cmd", "Bash", "Bash: npm test", null, 1, "ok", 2);
       const before = db.prepare("SELECT * FROM events ORDER BY seq").all();
       db.close();
+      // D-1457-AFTER-REPLY-1: only the index step is pending on v9, so D8 names it as pending (a v8 store stays FAIL stale).
       const stale = await checkDb(project);
-      assert.equal(stale.row.status, "FAIL");
-      assert.equal(stale.row.detail, "stale schema (v9, expected v11)");
+      assert.equal(stale.row.status, "PASS", stale.row.detail);
+      assert.equal(stale.row.detail, "index build pending (v9; built as v" + SCHEMA_VERSION + " after the next ctx_* reply)");
+      assert.equal(stale.schemaStale, true);
       const h = await openDb(project); // the writable open runs the v10 step
       try {
         assert.equal(h.raw.prepare("PRAGMA user_version").get().user_version, SCHEMA_VERSION);
@@ -972,6 +974,10 @@ describe("ADR-0002: a hook open never builds an index over the existing rows (#1
         db.close();
       }
       await assert.rejects(openDb(project, { readOnly: true }), (err) => err instanceof CtxError && err.code === "SCHEMA_STALE");
+      const d8 = await checkDb(project);
+      assert.equal(d8.row.status, "FAIL");
+      assert.equal(d8.row.detail, "stale schema (v8, expected v" + SCHEMA_VERSION + ")");
+      assert.equal(d8.row.fixCommand, C.DOCTOR_FIX_UPGRADE);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -1138,9 +1144,11 @@ describe("ADR-0002: a hook open never builds an index over the existing rows (#1
       assert.deepEqual(after.indexes, V10_EVENT_INDEXES, "the prompt hook built no index: the build waits for an open outside the hook budget");
       assert.deepEqual(after.rows.slice(0, before.rows.length), before.rows, "every row stays the same");
       const project = projectOf(dbPath, repo);
+      // D-1457-AFTER-REPLY-1: only an index step is pending on v10, so D8 names it as pending, with no fix to run.
       const pending = await checkDb(project);
-      assert.equal(pending.row.status, "FAIL");
-      assert.equal(pending.row.detail, "stale schema (v10, expected v" + SCHEMA_VERSION + ")");
+      assert.equal(pending.row.status, "PASS", pending.row.detail);
+      assert.equal(pending.row.detail, "index build pending (v10; built as v" + SCHEMA_VERSION + " after the next ctx_* reply)");
+      assert.equal(pending.row.fixCommand, undefined);
       assert.equal(pending.schemaStale, true);
       const h = await openDb(project); // the open of the MCP server, doctor and ctx_upgrade: no hook budget
       closeDb(h);
@@ -1552,6 +1560,38 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
       const deleted = sweepDeadProjects(configDir);
       assert.ok(deleted.includes(project.projectKey));
       assert.equal(existsSync(join(configDir, "projects", project.projectKey)), false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // #1457 follow-up 2, reported by @Lcstyle: the server sweeps every project store in its first ctx_* call, so a version-9
+  // store of another project built its state index (about 30 s on 113k rows) inside that call. The sweep reads its age
+  // without that index and leaves the step to that project's own server.
+  test("#1457: sweepDeadProjects keeps a recent version-9 store at version 9 with no index build and every row", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-sweep-"));
+    const configDir = join(root, "cm-config");
+    try {
+      const project = fakeProjectUnderConfig(configDir, "9".repeat(16));
+      const db = await openDb(project);
+      insertSource(db, { session_id: "s1", accessed_ts: Date.now() });
+      db.raw.exec("DROP INDEX idx_events_session_seq_state; PRAGMA user_version = 9");
+      closeDb(db);
+      const read = () => {
+        const r = new DatabaseSync(project.dbPath, { readOnly: true });
+        try {
+          return {
+            version: r.prepare("PRAGMA user_version").get().user_version,
+            index: r.prepare("SELECT name FROM sqlite_master WHERE name = 'idx_events_session_seq_state'").get() !== undefined,
+            sources: r.prepare("SELECT count(*) AS n FROM sources").get().n,
+          };
+        } finally {
+          r.close();
+        }
+      };
+      assert.deepEqual(read(), { version: 9, index: false, sources: 1 });
+      assert.deepEqual(sweepDeadProjects(configDir), []);
+      assert.deepEqual(read(), { version: 9, index: false, sources: 1 }, "the sweep built no index over the rows of another project");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

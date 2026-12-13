@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import type { DbHandle, ProjectContext, ToolContext, ToolReply } from "../contracts/types.ts";
 import { DOCTOR_TOOL_NAME, UPGRADE_TOOL_NAME } from "../contracts/constants.ts";
 import { closeDb, openDb } from "../store/db.ts";
+import { buildAfterReply, settled } from "../store/deferred.ts";
 import { appendEvent, ownCallRow } from "./append.ts";
 import { reportDetached } from "../hooks/fallback.ts";
 
@@ -21,19 +22,24 @@ export function ownJournal(): OwnJournal {
     let opening = handles.get(project.dbPath);
     if (opening === undefined) {
       // D-1457-INPROC-DEFER-4: this open runs on the host's thread, so it stops before a step that indexes the existing
-      // rows; ctx_doctor and ctx_upgrade (or the MCP server, on a host that has one) run that step.
+      // rows; D-1457-AFTER-REPLY-1 runs that step after the row, on a worker thread (ctx_doctor and ctx_upgrade run it here).
       opening = openDb(project, { inCall: true });
       handles.set(project.dbPath, opening);
       opening.catch(() => handles.delete(project.dbPath));
     }
     try {
-      appendEvent(await opening, ownCallRow(project, ctx, name, reply));
+      const db = await opening;
+      await settled(db.path); // D-1457-AFTER-REPLY-1: never the host thread in SQLite's busy wait on our own build
+      appendEvent(db, ownCallRow(project, ctx, name, reply));
       // A store that ctx_upgrade mode "uninstall" removed stays removed: this open never creates one.
       if (OWNER_TOOLS.has(name) && existsSync(project.dbPath)) closeDb(await openDb(project));
     } catch (err) {
       // The reply already reached the host; a lost row is reported, never turned into a tool failure.
       // D-1477-INPROC-STDERR-1: this entry runs in the host process, so the report goes to hook-errors.log, not its TUI.
       reportDetached(project.agent, "journal", err, "context-mode: no journal row: " + (err instanceof Error ? err.message : String(err)) + "\n");
+      return;
     }
+    // D-1457-AFTER-REPLY-1: a pending state index is built now, off this thread, after the row.
+    buildAfterReply(project.dbPath, (err) => reportDetached(project.agent, "journal", err, "context-mode: state index build: " + (err instanceof Error ? err.message : String(err)) + "\n"));
   };
 }

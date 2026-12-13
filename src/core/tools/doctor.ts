@@ -239,7 +239,7 @@ export async function doctorReply(ctx: ToolContext, host: DoctorHost): Promise<T
   // D-1410-DOCTOR-NO-PROJECT-1: with no project there is no store, so the whole report is the reply.
   const p = known;
   if ("missing" in p) return { text: whole, isError: false, sandboxBytes: bytes };
-  const db = await openDb(p.project);
+  const db = await openDb(p.project, { inCall: true }); // D-1457-AFTER-REPLY-1
   try {
     indexText(db, p.project, ctx.sessionId, REPORT_SOURCE_LABEL, whole, "text");
   } finally {

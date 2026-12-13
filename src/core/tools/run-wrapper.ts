@@ -139,7 +139,7 @@ export async function runWrapperMain(argv: string[], env: NodeJS.ProcessEnv): Pr
     const combined = r.stdout.toString("utf8") + (exitCode !== 0 ? r.stderr.toString("utf8") : "");
     const head = "exit " + exitCode + " · " + bytes(combined) + " B";
     // Steps 7-9.
-    const db = await openDb(project);
+    const db = await openDb(project, { inCall: true }); // D-1457-AFTER-REPLY-1: the index step is the server's, after a reply
     let text: string;
     try {
       const { sourceId } = indexText(db, project, sessionId, sourceLabel(command), combined, "text");
@@ -172,7 +172,7 @@ export async function searchWrapperMain(argv: string[], _env: NodeJS.ProcessEnv)
   }
   try {
     const projectDir = dir !== "" ? dir : process.cwd();
-    const db = await openDb(projectOf(argv, projectDir));
+    const db = await openDb(projectOf(argv, projectDir), { inCall: true }); // D-1457-AFTER-REPLY-1
     let text: string;
     try {
       const searchPath = join(dirname(argv[1] ?? ""), SEARCH_WRAPPER_FILE);

@@ -850,11 +850,13 @@ describe("ADR-0010 doctor D8, D9: database and index checks", { concurrency: CON
     const p = project(t);
     await freshDb(p);
     const raw = new DatabaseSync(p.dbPath);
-    raw.exec(`PRAGMA user_version = ${SCHEMA_VERSION - 1}`);
+    // D-1457-AFTER-REPLY-1: above v9 every step only builds an index (D8 PASS "index build pending"); v8 lacks the v9
+    // call_id column, so it is stale.
+    raw.exec("PRAGMA user_version = 8");
     raw.close();
     const r = await checkDb(p);
     assert.equal(r.row.status, "FAIL");
-    assert.equal(r.row.detail, `stale schema (v${SCHEMA_VERSION - 1}, expected v${SCHEMA_VERSION})`);
+    assert.equal(r.row.detail, `stale schema (v8, expected v${SCHEMA_VERSION})`);
     assert.equal(r.row.fixCommand, "run ctx_upgrade");
     assert.equal(r.schemaStale, true);
     assert.equal(r.integrityFailed, false);
@@ -2317,7 +2319,9 @@ describe("ADR-0010 ctx_doctor tool: all checks and order", { concurrency: CONC }
     const { ctx } = await doctor(home);
     mkdirSync(ctx.project.projectDir, { recursive: true });
     const db = new DatabaseSync(ctx.project.dbPath);
-    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION - 1};`); // stale schema: an older db; a higher one is D-1425-D8-NEWER-1
+    // stale schema: an older db; a higher one is D-1425-D8-NEWER-1. Above v9 every step only builds an index, which D8
+    // passes as "index build pending" (D-1457-AFTER-REPLY-1); v8 lacks the v9 call_id column, so it is stale.
+    db.exec("PRAGMA user_version = 8;");
     db.close();
     const stale = (await doctor(home)).rows.find((r) => r.id === "D8");
     assert.equal(stale.status, "FAIL");

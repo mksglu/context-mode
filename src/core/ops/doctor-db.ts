@@ -6,13 +6,14 @@
 import { existsSync, statSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import {
-  D2_SQLITE_DETAIL, D8_INTEGRITY_DETAIL, D8_ORPHAN_DETAIL, D8_ORPHAN_FIX, DB_SHM_SUFFIX, DB_WAL_SUFFIX, D8_INTEGRITY_FIX, D8_NEWER_SCHEMA_DETAIL, D8_NEWER_SCHEMA_FIX, D8_STALE_SCHEMA_DETAIL, D9_INDEX_DETAIL,
+  D2_SQLITE_DETAIL, D8_INTEGRITY_DETAIL, D8_ORPHAN_DETAIL, D8_ORPHAN_FIX, DB_SHM_SUFFIX, DB_WAL_SUFFIX, D8_INTEGRITY_FIX, D8_NEWER_SCHEMA_DETAIL, D8_NEWER_SCHEMA_FIX, D8_INDEX_PENDING_DETAIL, D8_STALE_SCHEMA_DETAIL, D9_INDEX_DETAIL,
   DB_TIMEOUT_MS, DOCTOR_FIX_UPGRADE, DOCTOR_LABEL, DOCTOR_PASS_DETAIL, INTEGRITY_OK, PRAGMA_INTEGRITY_CHECK,
   SCHEMA_VERSION, SQLITE_CORRUPT_CODE, SQLITE_MODULE, SQLITE_NOTADB_CODE, SQLITE_PRIMARY_CODE_MASK,
 } from "../contracts/constants.ts";
 import type { DbSelf, OrphanFile } from "../contracts/constants.ts";
 import type { DoctorRow, ProjectContext } from "../contracts/types.ts";
 import { openReadOnlyHandle } from "../store/open-read.ts";
+import { readable } from "../store/schema.ts";
 
 type SqliteModule = typeof import("node:sqlite");
 
@@ -105,6 +106,8 @@ export async function checkDb(project: ProjectContext, self?: DbSelf): Promise<D
     // Both failed: the integrity cause shows, because the heal runs first; stale shows next run (D-M5-D4-3).
     if (integrityFailed) return { row: fail(D8_INTEGRITY_DETAIL, D8_INTEGRITY_FIX), schemaStale, integrityFailed, orphan: [] };
     if (schemaStale && got !== null && got > SCHEMA_VERSION) return { row: fail(D8_NEWER_SCHEMA_DETAIL(got, SCHEMA_VERSION, self), D8_NEWER_SCHEMA_FIX(self)), schemaStale, integrityFailed, orphan: [] };
+    // D-1457-AFTER-REPLY-1: only the state index is pending; every read works, the next ctx_* reply builds it.
+    if (schemaStale && got !== null && readable(got)) return { row: pass("D8", D8_INDEX_PENDING_DETAIL(got, SCHEMA_VERSION)), schemaStale, integrityFailed, orphan: [] };
     if (schemaStale && got !== null) return { row: fail(D8_STALE_SCHEMA_DETAIL(got, SCHEMA_VERSION), DOCTOR_FIX_UPGRADE), schemaStale, integrityFailed, orphan: [] };
     return { row: pass("D8", DOCTOR_PASS_DETAIL), ...clean };
   } catch (err) {

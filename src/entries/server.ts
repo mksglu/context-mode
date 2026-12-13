@@ -21,6 +21,7 @@ import { resolveProject, resolveProjectFrom } from "../core/project/resolve.ts";
 import { unsupportedHostOf } from "../core/ops/unsupported-host.ts";
 import { cleanupProject, sweepDeadProjects } from "../core/store/cleanup.ts";
 import { closeDb, openDb } from "../core/store/db.ts";
+import { buildAfterReply, settled } from "../core/store/deferred.ts";
 import { removeOwnerPid, writeOwnerPid } from "../core/store/owners.ts";
 import { z } from "zod/v4";
 import { TOOLS, checkCall, type RegisteredTool } from "../core/tools/registry.ts";
@@ -288,7 +289,7 @@ export async function startServer(argv: string[], env: NodeJS.ProcessEnv): Promi
   // §5 step 6b, D-M1-11, D-M1-T7-1: openDb, then cleanupProject (before our own owner file, else
   // its live-owner check always sees us), then writeOwnerPid, then sweepDeadProjects.
   async function openOwn(project: ProjectContext): Promise<DbHandle> {
-    const db = await openDb(project);
+    const db = await openDb(project, { inCall: true }); // D-1457-AFTER-REPLY-1
     // D-M1-T3-5: the config dir comes from the process env, the same one resolveProject used.
     const configDir = resolveConfigDir(process.env);
     try {
@@ -333,6 +334,7 @@ export async function startServer(argv: string[], env: NodeJS.ProcessEnv): Promi
   // impl/00 §5.2 step 5, ADR-0009 §0: one journal row per own call (D-M1-10).
   async function journal(project: ProjectContext, ctx: ToolContext, name: string, reply: ToolReply): Promise<void> {
     const db = await ownDb(project);
+    await settled(db.path); // D-1457-AFTER-REPLY-1: never the main thread in SQLite's busy wait on our own build
     appendEvent(db, ownCallRow(project, ctx, name, reply));
   }
 
@@ -418,6 +420,8 @@ export async function startServer(argv: string[], env: NodeJS.ProcessEnv): Promi
         if (resolved !== undefined) {
           try {
             await journal(resolved, ctx, tool.name, reply);
+            // D-1457-AFTER-REPLY-1: a pending state index is built after this reply, on a worker thread.
+            buildAfterReply(resolved.dbPath, (err) => console.error("context-mode: state index build: " + (err instanceof Error ? err.message : String(err))));
           } catch (err) {
             // D-ORPHAN-WAL-1, ADR-0010 "doctor always answers": a doctor reply that cannot be journaled stays the
             // reply, with one line that says the row was skipped. Every other tool returns the failure.

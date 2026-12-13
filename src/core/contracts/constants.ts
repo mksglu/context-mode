@@ -159,6 +159,11 @@ export const DB_TIMEOUT_MS = 5000; // ADR-0002, PRD §4
 // D-1401-SPOOL-1 (#1401): a hook process waits at most this long for the write lock, then puts the write in the
 // project spool. The host kills a hook at HOOK_TIMEOUT_MS, so a hook never waits DB_TIMEOUT_MS.
 export const HOOK_BUSY_MS = 250;
+// D-1457-AFTER-REPLY-1 (#1457): the wait after a ctx_* reply before the deferred index step starts, so the PostToolUse hook
+// of the same call writes first; and how many times the step's BEGIN IMMEDIATE waits DB_TIMEOUT_MS on a busy lock before
+// it leaves the step to the next reply.
+export const DEFERRED_STEP_DELAY_MS = 1000;
+export const DEFERRED_STEP_TRIES = 3;
 export const HOOK_SPOOL_DIR = "pending"; // D-1401-SPOOL-1: <projectDir>/pending, one JSON file per waiting write
 // D-1401-SPOOL-1: a claimed spool file older than this has no live drainer (the host killed it); another hook takes it.
 export const SPOOL_CLAIM_STALE_MS = 30000;
@@ -661,6 +666,9 @@ export const D7_FIX = "restart the agent in the correct directory";
 export function D7_NO_PROJECT_DETAIL(kind: string): string { return `Project source ${kind} is missing`; } // D-1410-DOCTOR-NO-PROJECT-1
 export const DOCTOR_NEEDS_PROJECT_DETAIL = "runs once the project resolves; D7 names the project source"; // D-1410-DOCTOR-NO-PROJECT-1
 export function D8_STALE_SCHEMA_DETAIL(got: number, want: number): string { return `stale schema (v${got}, expected v${want})`; }
+// D-1457-AFTER-REPLY-1 (#1457): only steps that index the existing rows are pending (v9 or v10 below v11). Every read works on that
+// version, and the server (or the in-process journal) runs the step after its next ctx_* reply, so D8 is PASS with this line.
+export function D8_INDEX_PENDING_DETAIL(got: number, want: number): string { return `index build pending (v${got}; built as v${want} after the next ctx_* reply)`; }
 // D-1425-D8-NEWER-1 (#1425): user_version above SCHEMA_VERSION means a newer context-mode wrote the db and this copy is
 // the older one (e.g. an npm global install next to the Codex plugin). The store never downgrades (impl/02 §184), so
 // D8 names this copy; its own update or remove brings both copies to one version. The db stays as it is.
