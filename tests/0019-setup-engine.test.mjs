@@ -1384,6 +1384,43 @@ exit 0`);
     assert.match(doc.agents[0].reason, /mcp\.servers\.context-mode.*\/elsewhere\/opencode/);
   });
 
+  // #1515 (OpenCode 2.5.1, linux-arm64, 2.2.18 and 2.2.20, 2 of 2): OpenCode 2 loads mcp.servers.context-mode (opencode
+  // debug config --standalone lists it), but doctor said "not set up, run context-mode setup" and `setup --dry-run`
+  // proposed a second entry at mcp.context-mode. Setup owns the V1 key only. On a V2 map setup checks and updates
+  // mcp.servers.context-mode: only the command of a local server, the user's other options stay.
+  test("[#1515] setup and doctor: an OpenCode 2 entry in the mcp.servers map is set up: dry run proposes nothing, doctor passes, a stale command is updated in place and the other options stay", SKIP_SH_1413, async (t) => {
+    const s = sandbox(t);
+    const file = path.join(s.home, ".config", "opencode", "opencode.json");
+    const norm = path.join(s.root, "norm.mjs");
+    writeFileSync(norm, `import { readFileSync } from "node:fs"; const f = ${JSON.stringify(file)}; let d = {}; try { d = JSON.parse(readFileSync(f, "utf8")); } catch {}
+const servers = { ...(d.mcp?.servers ?? {}) }; for (const [k, v] of Object.entries(d.mcp ?? {})) if (k !== "servers") servers[k] = v;
+process.stdout.write(JSON.stringify([{ type: "document", path: f, info: { mcp: { servers } } }, { type: "directory", path: ${JSON.stringify(path.dirname(file))} }], null, 2));\n`);
+    fakeBin(s.root, "opencode", `case "$1 $2" in
+  "--version ") echo "opencode v2.5.1" ;;
+  "debug config") "${NODE}" "${norm}" ;;
+esac
+exit 0`);
+    const opts = { home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["opencode"] };
+    assert.equal((await runSetup({ ...opts, runId: "r1" })).agents[0].status, "PASS");
+    // The reporter's step 2: move the entry setup wrote to the V2 map, same command.
+    const config = JSON.parse(readFileSync(file, "utf8"));
+    const { type, command } = config.mcp["context-mode"];
+    config.mcp = { servers: { "context-mode": { type, command, disabled: false, pool: true } } };
+    writeFileSync(file, JSON.stringify(config, null, 2));
+    const dry = (await runSetup({ ...opts, runId: "d", dryRun: true })).agents[0];
+    assert.deepEqual(dry.changes, [], JSON.stringify(dry, null, 2));
+    const doc = (await runDoctor(opts)).agents[0];
+    assert.equal(doc.status, "PASS", JSON.stringify(doc, null, 2));
+    // A stale command (an older package path) is updated in the V2 entry; disabled and pool stay, no V1 key is added.
+    config.mcp.servers["context-mode"].command = [command[0], path.join(s.root, "old", "context-mode", "server.mjs"), "--agent", "opencode"];
+    writeFileSync(file, JSON.stringify(config, null, 2));
+    assert.notEqual((await runDoctor(opts)).agents[0].status, "PASS", "a stale command is no PASS");
+    const res = (await runSetup({ ...opts, runId: "r2" })).agents[0];
+    assert.equal(res.status, "PASS", JSON.stringify(res, null, 2));
+    const after = JSON.parse(readFileSync(file, "utf8"));
+    assert.deepEqual(after.mcp, { servers: { "context-mode": { type, command, disabled: false, pool: true } } });
+  });
+
   // #1386 (Android arm64, Termux, OpenCode 2): "list: opencode debug config --standalone exited 1: ERROR" (rolled back),
   // while parse, mcp, hook-registered, hook-runs and skills passed. Real opencode 2.2.6 exits 1 with "ERROR" on the first
   // stderr line and the reason after it (an XDG data dir it cannot write: PermissionDenied FileSystem.makeDirectory .../log).
