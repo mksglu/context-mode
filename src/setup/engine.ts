@@ -567,6 +567,9 @@ const HOST_BROKEN: Partial<Record<string, readonly { text: string; prefix: strin
   copilot: [
     { text: "no platform package found", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @github/copilot" },
     { text: "GitHub Copilot CLI was not found", prefix: "copilot not installed: run ", fix: "npm install -g @github/copilot" },
+    // #1514 D-1514-COPILOT-NO-MCP-1: Copilot CLI 0.0.353 has no `mcp` subcommand; `copilot mcp list` exits 1 with "error:
+    // Invalid command format." Setup installs through `copilot mcp add` (ADR-0023), so the host's own update comes first.
+    { text: "Invalid command format", prefix: "copilot needs an update for copilot mcp add: run ", fix: "npm install -g @github/copilot" },
   ],
   // #1467 D-1467-OMP-BUN-1: OMP 19.4.9 checks its Bun runtime before any command (plugin list, --version, plugin install):
   // "error: Bun runtime must be >= 1.4.4 (found v1.3.12). Please upgrade: bun upgrade", exit 1, nothing written.
