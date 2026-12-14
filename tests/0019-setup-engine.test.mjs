@@ -1258,6 +1258,105 @@ exit 0`);
     assert.equal(gone.status, "FAIL", JSON.stringify(gone, null, 2));
   });
 
+  // #1519 (real Claude Code 2.1.346, temp HOME, 2.2.20 and main): a setup that rolled back left the context-mode
+  // marketplace behind: settings.json kept extraKnownMarketplaces.context-mode and known_marketplaces.json kept it.
+  // `claude plugin marketplace add <dir>` writes both; over a context-mode marketplace with another source it points it at
+  // the new one ("To undo, add the previous source again"); `claude plugin marketplace remove context-mode` clears both.
+  // ADR-0019 s3 step 7: a failed agent is rolled back, with the host's own commands (D-1476-PI-UNDO-1). Each install
+  // command gets its own undo, so a rollback after `marketplace add` puts the marketplace back as the user had it.
+  const CC_KNOWN_1519 = (s) => path.join(s.home, ".claude", "plugins", "known_marketplaces.json");
+  /** Claude Code's plugin and marketplace commands as 2.1.346 keeps them on disk; `install` exits 1 when `failInstall`. */
+  function fakeClaude1519(s, log, failInstall) {
+    const st = CC_SETTINGS_1508(s);
+    const ip = CC_PLUGINS_1508(s);
+    const js = path.join(s.root, "claude1519.mjs");
+    writeFileSync(js, `import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+const a = process.argv.slice(2);
+appendFileSync(${JSON.stringify(log)}, a.join(" ") + "\\n");
+const read = (f, d) => { try { return JSON.parse(readFileSync(f, "utf8")); } catch { return d; } };
+const put = (f, v) => { mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f, JSON.stringify(v, null, 2)); };
+const st = ${JSON.stringify(st)}, ip = ${JSON.stringify(ip)}, km = ${JSON.stringify(CC_KNOWN_1519(s))};
+const cmd = a.slice(0, 3).join(" ");
+if (a[0] === "plugin" && a[1] === "list") {
+  if (existsSync(ip) && JSON.stringify(read(ip, {})).includes("context-mode@context-mode")) console.log(["Installed plugins:", "", "  ❯ context-mode@context-mode", "    Version: 2.0.0", "    Scope: user", "    Status: ✔ enabled"].join("\\n"));
+} else if (cmd === "plugin marketplace add") {
+  const s = read(st, {}); const k = read(km, {});
+  s.extraKnownMarketplaces = { ...(s.extraKnownMarketplaces ?? {}), "context-mode": { source: { source: "directory", path: a[3] } } };
+  k["context-mode"] = { source: { source: "directory", path: a[3] }, installLocation: a[3], lastUpdated: "2026-01-01T00:00:00.000Z" };
+  put(st, s); put(km, k);
+} else if (cmd === "plugin marketplace remove") {
+  const s = read(st, {}); const k = read(km, {});
+  if (s.extraKnownMarketplaces) delete s.extraKnownMarketplaces[a[3]];
+  delete k[a[3]];
+  put(st, s); put(km, k);
+} else if (a[0] === "plugin" && a[1] === "install") {
+  if (${failInstall ? "true" : "false"}) { console.error("Failed to install plugin"); process.exit(1); }
+  mkdirSync(${JSON.stringify(CC_CACHE_1508(s))}, { recursive: true });
+  put(ip, JSON.parse(${JSON.stringify(ccRecord1508(s))}));
+  const s = read(st, {}); s.enabledPlugins = { ...(s.enabledPlugins ?? {}), "context-mode@context-mode": true }; put(st, s);
+} else if (a[0] === "plugin" && a[1] === "uninstall") {
+  put(ip, { version: 2, plugins: {} });
+  const s = read(st, {}); if (s.enabledPlugins) delete s.enabledPlugins["context-mode@context-mode"]; put(st, s);
+}
+`);
+    fakeClaude(s.root, s.bin, `exec "${process.execPath}" "${js}" "$@"`);
+    return st;
+  }
+  const ccMarket1519 = (file) => JSON.parse(readFileSync(file, "utf8")).extraKnownMarketplaces?.["context-mode"];
+
+  test("[#1519] setup: a claude plugin install that fails rolls back the context-mode marketplace setup added; the user's own settings stay (ADR-0019 s3 step 7, D-1476-PI-UNDO-1)", SKIP_SH_1413, async (t) => {
+    const s = sandbox(t);
+    const log = path.join(s.root, "claude.log");
+    const st = fakeClaude1519(s, log, true);
+    put(st, JSON.stringify({ theme: "dark" }, null, 2));
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["claude-code"], runId: "r1519" });
+    const a = res.agents[0];
+    assert.equal(a.status, "FAIL", JSON.stringify(a, null, 2));
+    assert.ok(a.rolledBack, JSON.stringify(a, null, 2));
+    const ran = readFileSync(log, "utf8");
+    assert.ok(ran.includes(`plugin marketplace add ${s.pkgDir}`), ran);
+    assert.ok(ran.includes("plugin marketplace remove context-mode"), ran);
+    assert.equal(ccMarket1519(st), undefined, readFileSync(st, "utf8"));
+    assert.equal(JSON.parse(readFileSync(st, "utf8")).theme, "dark");
+    assert.equal(JSON.parse(readFileSync(CC_KNOWN_1519(s), "utf8"))["context-mode"], undefined);
+  });
+
+  test("[#1519] setup: a rollback puts back the context-mode marketplace the user had before; one that already had our source is left as it was (ADR-0019 s3 step 7)", SKIP_SH_1413, async (t) => {
+    for (const which of ["other", "same"]) {
+      const s = sandbox(t);
+      const log = path.join(s.root, "claude.log");
+      const st = fakeClaude1519(s, log, true);
+      const before = which === "same" ? s.pkgDir : path.join(s.root, "my-checkout");
+      mkdirSync(before, { recursive: true });
+      const entry = { source: { source: "directory", path: before } };
+      put(st, JSON.stringify({ extraKnownMarketplaces: { "context-mode": entry } }, null, 2));
+      const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["claude-code"], runId: "r1519b" });
+      const a = res.agents[0];
+      assert.equal(a.status, "FAIL", `${which} ${JSON.stringify(a, null, 2)}`);
+      assert.ok(a.rolledBack, `${which} ${JSON.stringify(a, null, 2)}`);
+      assert.deepEqual(ccMarket1519(st), entry, `${which} ${readFileSync(st, "utf8")}`);
+      const ran = readFileSync(log, "utf8");
+      assert.ok(!ran.includes("plugin marketplace remove"), `${which} ${ran}`);
+      if (which === "other") assert.ok(ran.trimEnd().endsWith(`plugin marketplace add ${before}`), ran);
+    }
+  });
+
+  test("[#1519] setup --remove after a good setup removes the context-mode marketplace setup added and keeps the user's own settings", SKIP_SH_1413, async (t) => {
+    const s = sandbox(t);
+    const log = path.join(s.root, "claude.log");
+    const st = fakeClaude1519(s, log, false);
+    put(st, JSON.stringify({ theme: "dark" }, null, 2));
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["claude-code"], runId: "r1519c" });
+    assert.equal(res.agents[0].status, "PASS", JSON.stringify(res.agents[0], null, 2));
+    assert.deepEqual(ccMarket1519(st), { source: { source: "directory", path: s.pkgDir } });
+    assert.equal(runRemove({ home: s.home, env: s.env }).exitCode, 0);
+    const ran = readFileSync(log, "utf8");
+    assert.ok(ran.includes("plugin uninstall context-mode@context-mode") && ran.includes("plugin marketplace remove context-mode"), ran);
+    assert.equal(ccMarket1519(st), undefined, readFileSync(st, "utf8"));
+    assert.equal(JSON.parse(readFileSync(st, "utf8")).theme, "dark");
+  });
+
   // D-OC2-LIST-1 (#1308, Raidan-Ai, Windows, OpenCode 2): "list: opencode mcp list --standalone does not list
   // context-mode" (rolled back). OpenCode 2.2.5 --standalone prints the list before its private server has connected
   // the MCP servers, so it says "No MCP servers configured" for a correct entry. The list check on OpenCode 2 reads

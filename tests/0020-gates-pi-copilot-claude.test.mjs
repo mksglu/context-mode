@@ -168,6 +168,50 @@ createInterface({ input: process.stdin }).on("line", (l) => {
     assert.equal(d.fix, "pi update npm:context-mode", JSON.stringify(d, null, 2));
   });
 
+  // #1520 (real pi 1.10.0, temp HOME, 2.2.20 and main): pi reads PI_CODING_AGENT_DIR (D-WIN-PIDIR-1), and doctor, upgrade
+  // and the hook gate follow it, but setup's v1 scan read <home>/.pi/agent. A 1.x npm:context-mode in the custom dir: setup
+  // and doctor PASSed while pi still loaded 1.0.169. The reverse (the 1.x entry in ~/.pi/agent, the custom dir in use):
+  // setup ran `pi update npm:context-mode`, pi answered "No matching package found" and exited 1, and that command came back
+  // as the fix. Setup scans the dir pi uses, as doctor does.
+  function piCustom1520(t, v1In) {
+    const s = sandbox(t);
+    const log = path.join(s.root, "pi.log");
+    const custom = path.join(s.root, "pi-custom");
+    const v1Dir = v1In === "custom" ? custom : s.agent;
+    const npmPkg = path.join(v1Dir, "npm", "node_modules", "context-mode", "package.json");
+    put(npmPkg, { name: "context-mode", version: "1.0.169" });
+    put(path.join(v1Dir, "settings.json"), { packages: ["npm:context-mode"] });
+    if (v1In !== "custom") put(path.join(custom, "settings.json"), { packages: [s.pkgDir] });
+    // pi updates the package in the dir it uses (PI_CODING_AGENT_DIR); one that is not there is "No matching package found".
+    const update = v1In === "custom"
+      ? `printf '%s' '{"name":"context-mode","version":"2.2.18"}' > "${npmPkg}"`
+      : `echo "Error: No matching package found for npm:context-mode" >&2; exit 1`;
+    writeFileSync(path.join(s.root, "bin", "pi"), `#!/bin/sh\necho "$*" >> "${log}"\ncase "$1" in\n  list) echo "User packages:"; echo "  context-mode" ;;\n  install) exit 7 ;;\n  update) ${update} ;;\nesac\nexit 0\n`);
+    const updates = () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter((l) => l.startsWith("update")) : []);
+    return { ...s, env: { ...s.env, PI_CODING_AGENT_DIR: custom }, npmPkg, updates };
+  }
+
+  test("[#1520] setup reads PI_CODING_AGENT_DIR: a 1.x npm:context-mode there gets pi's own `pi update npm:context-mode`; doctor then PASSes (D-WIN-PIDIR-1, #1506)", SKIP_SH, async (t) => {
+    const s = piCustom1520(t, "custom");
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["pi"], runId: "p1520" });
+    const a = res.agents[0];
+    assert.equal(a.status, "PASS", JSON.stringify(a, null, 2));
+    assert.deepEqual(s.updates(), ["update npm:context-mode"], "setup runs pi's own update for the dir pi uses");
+    assert.equal(JSON.parse(readFileSync(s.npmPkg, "utf8")).version, "2.2.18");
+    const d = await doctor(s);
+    assert.equal(d.status, "PASS", JSON.stringify(d, null, 2));
+  });
+
+  test("[#1520] setup with PI_CODING_AGENT_DIR set runs no `pi update` for a 1.x entry in ~/.pi/agent, a dir pi does not read; setup and doctor PASS (D-WIN-PIDIR-1)", SKIP_SH, async (t) => {
+    const s = piCustom1520(t, "home");
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["pi"], runId: "p1520r" });
+    const a = res.agents[0];
+    assert.equal(a.status, "PASS", JSON.stringify(a, null, 2));
+    assert.deepEqual(s.updates(), []);
+    const d = await doctor(s);
+    assert.equal(d.status, "PASS", JSON.stringify(d, null, 2));
+  });
+
   test("[D-NI-PI-GATE-1] doctor: a filter on another package is not ours -> PASS", SKIP_SH, async (t) => {
     const s = sandbox(t);
     put(s.user, { packages: [s.pkgDir, { source: "npm:other-pkg", extensions: [] }] });
