@@ -8,10 +8,13 @@
 // user_version again under the lock, so a store another process already built stays as it is. A lock still busy after
 // DB_TIMEOUT_MS is tried again, DEFERRED_STEP_TRIES times in all; then the path stays pending for the next reply.
 // The writes of this process wait for the build (settled), so the main thread never sits in SQLite's busy wait.
+// D-1524-RETENTION-SET-1 (#1524): the MCP server's retention runs here too, after the schema steps in the same
+// transaction (markRetention): the first reply never waits for it.
 import type { Worker as WorkerType } from "node:worker_threads";
 import {
   DB_TIMEOUT_MS, DEFERRED_STEP_DELAY_MS, DEFERRED_STEP_TRIES, SQLITE_BUSY_CODE, SQLITE_PRIMARY_CODE_MASK,
 } from "../contracts/constants.ts";
+import type { RetentionStatement } from "./cleanup.ts";
 import { stepsAfter } from "./schema.ts";
 
 // The worker: plain CommonJS for `eval: true`, which Node and Bun both run without a separate file in the bundle.
@@ -36,6 +39,7 @@ if (db !== null) try {
       for (const step of w.steps) if (step.version > at) db.exec(step.sql);
       db.exec("PRAGMA user_version = " + w.to);
     }
+    for (const s of w.retention) db.prepare(s.sql).run(...s.args);
     db.exec("COMMIT");
   } catch (err) {
     if (db.isTransaction) db.exec("ROLLBACK");
@@ -47,6 +51,7 @@ if (db !== null) try {
 `;
 
 const pending = new Map<string, number>(); // db path -> the version an open inside a call left it at
+const retention = new Map<string, RetentionStatement[]>(); // db path -> the retention its first open planned
 const timers = new Map<string, ReturnType<typeof setTimeout>>(); // waiting for a quiet DEFERRED_STEP_DELAY_MS
 const running = new Map<string, Promise<void>>();
 
@@ -55,41 +60,48 @@ export function markPending(path: string, version: number): void {
   pending.set(path, version);
 }
 
+/** D-1524-RETENTION-SET-1: the server's first open of `path` planned this retention; it runs after a reply. */
+export function markRetention(path: string, statements: RetentionStatement[]): void {
+  retention.set(path, statements);
+}
+
 /** The build of `path` in this process, while it runs; it never rejects. A writer awaits it before its write. */
 export function settled(path: string): Promise<void> | undefined {
   return running.get(path);
 }
 
-function build(path: string, version: number): Promise<void> {
-  const steps = stepsAfter(version);
-  const to = steps[steps.length - 1].version;
+function build(path: string, version: number | undefined, statements: RetentionStatement[]): Promise<void> {
+  const steps = version === undefined ? [] : stepsAfter(version);
+  const to = steps.at(-1)?.version ?? 0; // 0: no schema step, user_version stays as it is
   return new Promise((resolve, reject) => {
     // D-CI-PERF-3: loaded only when a build runs, never on a plain open.
     const { Worker } = process.getBuiltinModule("node:worker_threads") as typeof import("node:worker_threads");
     const worker: WorkerType = new Worker(BUILD_SOURCE, {
       eval: true,
-      workerData: { path, steps, to, timeoutMs: DB_TIMEOUT_MS, tries: DEFERRED_STEP_TRIES, waitMs: DEFERRED_STEP_DELAY_MS, busy: SQLITE_BUSY_CODE, mask: SQLITE_PRIMARY_CODE_MASK },
+      workerData: { path, steps, to, retention: statements, timeoutMs: DB_TIMEOUT_MS, tries: DEFERRED_STEP_TRIES, waitMs: DEFERRED_STEP_DELAY_MS, busy: SQLITE_BUSY_CODE, mask: SQLITE_PRIMARY_CODE_MASK },
     });
     worker.unref(); // never keeps the process alive; an exit mid-build rolls the step back, no row is touched
     worker.once("error", reject);
-    worker.once("exit", (code) => (code === 0 ? resolve() : reject(new Error("state index build ended with exit code " + code))));
+    worker.once("exit", (code) => (code === 0 ? resolve() : reject(new Error("after-reply store step ended with exit code " + code))));
   });
 }
 
-/** After a ctx_* reply: run the pending step of `path` on this process's own time. `report` gets a failed build. */
+/** After a ctx_* reply: run the pending step and retention of `path` on this process's own time. `report` gets a failed build. */
 export function buildAfterReply(path: string, report: (err: unknown) => void): void {
-  if (!pending.has(path) || running.has(path)) return;
+  if ((!pending.has(path) && !retention.has(path)) || running.has(path)) return;
   clearTimeout(timers.get(path)); // each reply starts the quiet wait again
   const timer = setTimeout(() => {
     timers.delete(path);
     const version = pending.get(path);
-    if (version === undefined) return;
-    const done = build(path, version).then(
+    const statements = retention.get(path);
+    if (version === undefined && statements === undefined) return;
+    const done = build(path, version, statements ?? []).then(
       () => {
         pending.delete(path); // an open during the build saw the old version
+        retention.delete(path);
       },
       (err: unknown) => {
-        report(err); // the path stays pending: the next reply tries again
+        report(err); // the path and its retention stay pending: the next reply tries again
       },
     );
     running.set(path, done.finally(() => running.delete(path)));

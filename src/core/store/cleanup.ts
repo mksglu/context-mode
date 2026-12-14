@@ -22,47 +22,57 @@ import {
 import { CtxError } from "../contracts/errors.ts";
 import type { DbHandle } from "../contracts/types.ts";
 import { closeDb, withWrite } from "./db.ts";
-import { deleteChunkRows } from "./fts.ts";
+import { setChunkDeletes } from "./fts.ts";
 import { listLiveOwners } from "./owners.ts";
 import { applyMigrations } from "./schema.ts";
 
-// §8.1 step 3: a source and its chunks go together.
-function deleteSource(raw: DatabaseSync, id: number): void {
-  raw.prepare("DELETE FROM sources WHERE id = ?").run(id);
-  deleteChunkRows(raw, { sourceId: id });
+/** One retention statement and its bound values; the after-reply worker runs the same list (store/deferred.ts). */
+export interface RetentionStatement { sql: string; args: number[] }
+
+const GONE = "temp.retention_gone";
+const DELETE_SOURCES = "DELETE FROM sources WHERE id IN (SELECT id FROM " + GONE + ")";
+// Step 4 (D-R4-RETENTION-1: the source bytes and the line units' bytes): after the step 2 ids, the oldest accessed_ts
+// first while the bytes left are over the cap, the same sources the one-by-one loop took.
+// b: the bytes of each id left (a line unit whose source is gone still counts in the total, as before).
+const SIZE_CAP = `WITH b AS (SELECT id, SUM(n) AS n FROM (
+    SELECT id, bytes_total AS n FROM sources UNION ALL SELECT source_id, LENGTH(CAST(body AS BLOB)) FROM line_units
+  ) WHERE id NOT IN (SELECT id FROM ${GONE}) GROUP BY id),
+t AS (SELECT COALESCE(SUM(n), 0) AS total FROM b)
+INSERT INTO ${GONE} SELECT id FROM (
+  SELECT s.id AS id, t.total - COALESCE(SUM(b.n)
+    OVER (ORDER BY s.accessed_ts, s.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS left_bytes
+  FROM b JOIN sources s ON s.id = b.id CROSS JOIN t
+) WHERE left_bytes > ?`;
+
+// D-1524-RETENTION-SET-1 (#1524, reported by @Lcstyle): impl/02 §8.1 as set passes. Steps 2 and 4 put the ids in a temp
+// table; step 3 deletes their chunks, trigram rows and line units with one pass per table, then the source rows.
+// The one-by-one form scanned each FTS table once per expired source (12-18 minutes on a large store).
+export function retentionStatements(now: number): RetentionStatement[] {
+  return [
+    { sql: "CREATE TEMP TABLE IF NOT EXISTS retention_gone(id INTEGER PRIMARY KEY)", args: [] },
+    { sql: "DELETE FROM " + GONE, args: [] },
+    { sql: "INSERT INTO " + GONE + " SELECT id FROM sources WHERE accessed_ts < ?", args: [now - RETENTION_IDLE_DAYS * MS_PER_DAY] },
+    { sql: SIZE_CAP, args: [RETENTION_SIZE_CAP_BYTES] },
+    ...setChunkDeletes(GONE).map((sql) => ({ sql, args: [] })),
+    { sql: DELETE_SOURCES, args: [] },
+    { sql: "DROP TABLE " + GONE, args: [] },
+  ];
 }
 
-/** impl/02 §8.1: row-level retention, all inside one withWrite. */
+/** D-M1-11, D-M1-T7-1: the retention of the open project, or none while it has a live owner (a live owner keeps every
+ *  session warm: no row maps a session to a server). The server asks before it writes its own owner file. */
+export function retentionPlan(configDir: string, projectKey: string): RetentionStatement[] | undefined {
+  return listLiveOwners(configDir, projectKey).length > 0 ? undefined : retentionStatements(Date.now());
+}
+
+/** impl/02 §8.1: row-level retention, all inside one withWrite. The MCP server runs the same statements after its
+ *  first reply (D-1524-RETENTION-SET-1). */
 export function cleanupProject(db: DbHandle, configDir: string): { deletedSources: number; deletedProject: boolean } {
   return withWrite(db, (h) => {
-    // D-M1-T7-1: no row maps a session to a server, so a live owner keeps every session warm.
-    if (listLiveOwners(configDir, h.projectKey).length > 0) return { deletedSources: 0, deletedProject: false };
     let deletedSources = 0;
-
-    // Steps 1-3: age since last access.
-    const cutoff = Date.now() - RETENTION_IDLE_DAYS * MS_PER_DAY;
-    const old = h.raw.prepare("SELECT id FROM sources WHERE accessed_ts < ?").all(cutoff) as Array<{ id: number }>;
-    for (const row of old) {
-      deleteSource(h.raw, row.id);
-      deletedSources += 1;
-    }
-
-    // Step 4: size cap, oldest accessed_ts first.
-    // D-R4-RETENTION-1: the cap counts the source bytes and the line units' bytes (the units are stored text too).
-    const sum = h.raw.prepare("SELECT SUM(bytes_total) AS n FROM sources").get() as { n: number | null };
-    const units = h.raw.prepare("SELECT source_id, SUM(LENGTH(CAST(body AS BLOB))) AS n FROM line_units GROUP BY source_id").all() as Array<{ source_id: number; n: number }>;
-    const unitBytes = new Map(units.map((u) => [Number(u.source_id), Number(u.n)]));
-    let totalBytes = (sum.n ?? 0) + [...unitBytes.values()].reduce((a, b) => a + b, 0);
-    if (totalBytes > RETENTION_SIZE_CAP_BYTES) {
-      const byAge = h.raw
-        .prepare("SELECT id, bytes_total FROM sources ORDER BY accessed_ts ASC, id ASC")
-        .all() as Array<{ id: number; bytes_total: number }>;
-      for (const row of byAge) {
-        if (totalBytes <= RETENTION_SIZE_CAP_BYTES) break;
-        deleteSource(h.raw, row.id);
-        totalBytes -= row.bytes_total + (unitBytes.get(Number(row.id)) ?? 0);
-        deletedSources += 1;
-      }
+    for (const s of retentionPlan(configDir, h.projectKey) ?? []) {
+      const changes = Number(h.raw.prepare(s.sql).run(...s.args).changes);
+      if (s.sql === DELETE_SOURCES) deletedSources = changes;
     }
     // A-S7: the open project itself is never deleted here; sweepDeadProjects owns that.
     return { deletedSources, deletedProject: false };

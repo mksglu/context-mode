@@ -199,6 +199,14 @@ export function deleteChunkRows(raw: DatabaseSync, scope: ChunkScope): number {
   return Number(raw.prepare("DELETE FROM chunks WHERE " + where).run(arg).changes);
 }
 
+// D-1524-RETENTION-SET-1 (#1524): the same three deletes for every source whose id is in the temp table `gone`, one
+// pass per table. The { sourceId } form scans each table once per source (source_id is UNINDEXED), so a store with many
+// expired sources paid that scan many times. Retention runs these on its own connection (store/cleanup.ts, deferred.ts).
+export function setChunkDeletes(gone: string): string[] {
+  const where = " WHERE source_id IN (SELECT id FROM " + gone + ")";
+  return [TRI_DELETE + where, "DELETE FROM line_units" + where, "DELETE FROM chunks" + where];
+}
+
 // One source's chunks leave both tables (porter and trigram). Returns the chunk rows deleted.
 export function deleteSourceChunks(raw: DatabaseSync, sourceId: number): number {
   return deleteChunkRows(raw, { sourceId });
