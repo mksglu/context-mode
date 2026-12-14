@@ -9,6 +9,7 @@
 import "./e2e/_parity-net-shim.mjs";
 import { test, before, after, describe } from "node:test";
 import { CONC } from "./_lib/concurrency.mjs";
+import { quietMs, spin } from "./_lib/timing.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, readFileSync, realpathSync, existsSync, unlinkSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -680,6 +681,18 @@ describe("PRD-v2 section 8: stage 1 (concurrent)", { concurrency: CONC }, () => 
         const ms = Number(process.hrtime.bigint() - t0) / 1e6;
         assert.equal(units.length, 2000);
         assert.ok(ms < 50, String(ms));
+      });
+
+      // The one CI red of the test above (Windows node 26: 74.7 ms; green Windows runs p50 3.6-5.2 ms, local 0.33 ms) was CPU
+      // preemption or GC on a loaded 4-core runner during its one pass. Seam: the time measure (tests/_lib/timing.mjs
+      // quietMs), with a pass of a known cost (1 ms) and a runner burst of 60 ms on one of the first 3 passes. A linear pass
+      // stays under 50 ms wherever the burst lands; a quadratic one (hundreds of ms on every pass) still fails.
+      test("[r3] units/222KB measure: a load burst on one pass does not decide the 50 ms bound", async () => {
+        for (let at = 0; at < 3; at++) {
+          let k = 0;
+          const { ms } = await quietMs(() => { spin(1 + (k++ === at ? 60 : 0)); });
+          assert.ok(ms < 50, `burst on pass ${at}: ${ms.toFixed(1)} ms`);
+        }
       });
 
       test("D-UNITS-BOUND-1: units stay linear when one long line parents many short ones", () => {
@@ -2195,6 +2208,24 @@ describe("PRD-v2 section 8: stage 1 (concurrent)", { concurrency: CONC }, () => 
           assert.equal(snippet, highlight(row, "needle", C.SNIPPET_MAX_BYTES));
         } finally {
           rmSync(root, { recursive: true, force: true });
+        }
+      });
+
+      // The 3 CI reds of the test above (macOS node 26: 1016.7, 1011.7 and 1699.4 ms; ctx_search on this row 22.7-23.4 ms
+      // on 4 builds) were sibling blocks of this file: with CONC=true their sync work ran inside the awaits of
+      // ctxSearch.handler (openDb, the journal write), and the timer counted it. Windows (CONC=1) was never red. Seam: the
+      // time measure (tests/_lib/timing.mjs quietMs), with an async call of a known cost (2 ms after one await) and a
+      // sibling burst of 60 ms inside the await of one of the first 3 calls, against a 50 ms bound (the same shape as
+      // 1000 ms against 1.7 s).
+      test("[M2] GP5/fts-highlight-bytecap measure: sibling work inside one call's await does not decide the bound", async () => {
+        for (let at = 0; at < 3; at++) {
+          let k = 0;
+          const { ms } = await quietMs(async () => {
+            const i = k++;
+            await new Promise((r) => setImmediate(r));
+            spin(2 + (i === at ? 60 : 0));
+          });
+          assert.ok(ms < 50, `sibling burst in call ${at}: ${ms.toFixed(1)} ms`);
         }
       });
 
