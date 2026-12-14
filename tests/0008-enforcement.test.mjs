@@ -962,6 +962,19 @@ describe("ADR-0008 decide rule table and golden rows", () => {
     assert.notEqual(bash("cat big.log", CC).kind, "deny"); // host with a Read tool: no shell-dump rule
     assert.notEqual(decide(ev("Read", { file_path: small }), CC, []).kind, "deny");
   });
+  // #1517 (codex, 2.2.20): on a 405264 B file `cat big.txt` is denied, but `head -c 500000 big.txt` and
+  // `tail -c 500000 big.txt` were allowed and put the whole file in context; so were `tail -c +1` and `head -c -1`.
+  // A byte count is a bound only as an unsigned integer <= OUTPUT_CAP, as headBounded and D-M3-E1-5 say for a pipe sink.
+  test("[#1517] Read-deny case 5: a head/tail byte count over OUTPUT_CAP, or a signed one, is a whole-file dump and is denied as cat is", () => {
+    const want = { kind: "deny", reason: READ_DENY_MESSAGE(big, 300 * 1024, CODEX.toolNamePrefix) };
+    for (const cmd of ["head -c 500000 big.log", "tail -c 500000 big.log", "tail -c +1 big.log", "head -c -1 big.log",
+      "head --bytes=999999 big.log", "head -c500000 big.log", `tail -c ${OUTPUT_CAP + 1} big.log`, `head --bytes ${OUTPUT_CAP + 1} big.log`]) {
+      assert.deepEqual(bash(cmd, CODEX), want, cmd);
+    }
+    for (const cmd of [`head -c ${OUTPUT_CAP} big.log`, "tail -c 200 big.log", "head -c200 big.log", "head --bytes=100 big.log", "tail --bytes 100 big.log"]) {
+      assert.notEqual(bash(cmd, CODEX).kind, "deny", cmd);
+    }
+  });
   test("Read path keys: Gemini/Qwen absolute_path", () => {
     assert.equal(decide(ev("Read", { absolute_path: big }), getAdapter("qwen"), []).kind, "deny");
   });
