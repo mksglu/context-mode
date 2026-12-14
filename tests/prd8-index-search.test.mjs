@@ -674,11 +674,10 @@ describe("PRD-v2 section 8: stage 1 (concurrent)", { concurrency: CONC }, () => 
         assert.deepEqual(units, [{ ord: 0, body: "a 1" }, { ord: 2, body: "b 2" }, { ord: 3, body: "c 3" }]);
       });
 
-      test("[r3] units/222KB: one pass stays linear (2000-line log under 50 ms)", () => {
+      test("[r3] units/222KB: one pass stays linear (2000-line log under 50 ms)", async () => {
         const text = Array.from({ length: 2000 }, (_, i) => `2026-10-04T03:03:${i} INFO svc=gateway req=${i.toString(16)} latency=${i}ms GET /v1/users 200 ` + "x".repeat(80)).join("\n");
-        const t0 = process.hrtime.bigint();
-        const units = buildUnits(text);
-        const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+        // D-CI-TIMING-QUIET-1: the lowest of 3 passes, so one runner burst does not decide the bound.
+        const { ms, value: units } = await quietMs(() => buildUnits(text));
         assert.equal(units.length, 2000);
         assert.ok(ms < 50, String(ms));
       });

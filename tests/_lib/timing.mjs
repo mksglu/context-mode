@@ -8,12 +8,21 @@ export function spin(ms) {
   while (performance.now() < end);
 }
 
-/** Wall ms of `fn` (sync, or async: its awaits count) and the value it gave. */
+/**
+ * Wall ms of `fn` (sync, or async: its awaits count): the lowest of 3 calls, and the value of the first call. A burst adds
+ * time only to the calls it lands on; a slower product is slower on every call, so its lowest call is slower too.
+ */
 export async function quietMs(fn) {
-  const t0 = performance.now();
-  const r = fn();
-  const value = r instanceof Promise ? await r : r;
-  return { ms: performance.now() - t0, value };
+  let ms = Infinity;
+  let value;
+  for (let i = 0; i < 3; i++) {
+    const t0 = performance.now();
+    const r = fn();
+    const v = r instanceof Promise ? await r : r;
+    ms = Math.min(ms, performance.now() - t0);
+    if (i === 0) value = v;
+  }
+  return { ms, value };
 }
 
 /**
