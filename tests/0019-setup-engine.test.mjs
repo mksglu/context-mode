@@ -2381,6 +2381,36 @@ exit 0`);
     assert.ok(!readFileSync(log, "utf8").includes("extensions uninstall"), readFileSync(log, "utf8"));
   });
 
+  // #1512 (dup #1513; android-arm64, 2.2.20): "gemini FAIL (rolled back) | list: gemini extensions list did not answer in
+  // 10 s (timeout); run it in a terminal; hook-registered: gemini extensions list did not answer in 10 s (timeout)". The
+  // link ran, then the list ran past the budget and setup removed a good link. As D-R129-QWEN-LIST-DISK-1 (qwen) and
+  // D-1428-GEMINI-LINK-LIST-1: `gemini extensions link` writes <gemini dir>/extensions/context-mode/
+  // .gemini-extension-install.json { source: <pkgDir>, type: "link" }, the record gemini loads. A list killed at the
+  // budget reads it: with our link the list check is a WARN that names the timeout and that file; without it, red.
+  test("[#1512] setup and doctor: a gemini extensions list killed at the budget keeps the link setup made; the list check is a WARN that names the timeout and the link record (D-R129-QWEN-LIST-DISK-1)", geminiDiskSkip, async (t) => {
+    const s = sandbox(t);
+    const rec = path.join(s.home, ".gemini", "extensions", "context-mode", ".gemini-extension-install.json");
+    const { log } = geminiLinkFake(s, `sleep 12; if [ -f "${rec}" ]; then printf '\\342\\234\\223 context-mode (2.0.0)\\n Enabled (User): true\\n Enabled (Workspace): true\\n' >&2; else echo "No extensions installed." >&2; fi`);
+    const before = (await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["gemini"] })).agents[0];
+    assert.equal(before.status, "FAIL", JSON.stringify(before, null, 2));
+    assert.ok(before.reason.startsWith("not set up, run context-mode setup"), before.reason);
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["gemini"], runId: "r" });
+    const a = res.agents[0];
+    assert.equal(a.status, "PASS", JSON.stringify(a, null, 2));
+    assert.equal(a.rolledBack, undefined, JSON.stringify(a, null, 2));
+    assert.ok(readFileSync(log, "utf8").includes(`extensions link ${s.pkgDir}`), readFileSync(log, "utf8"));
+    assert.ok(!readFileSync(log, "utf8").includes("extensions uninstall"), readFileSync(log, "utf8"));
+    assert.ok(existsSync(rec), "the link setup made stays on disk");
+    const list = a.checks.find((c) => c.name === "list");
+    assert.ok(list && list.ok && list.warn, JSON.stringify(a.checks, null, 2));
+    assert.ok(list.detail.includes("gemini extensions list did not answer in 10 s") && list.detail.includes(rec), list.detail);
+    assert.ok(a.checks.find((c) => c.name === "hook-registered")?.ok, JSON.stringify(a.checks, null, 2));
+    const after = (await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["gemini"] })).agents[0];
+    assert.equal(after.status, "PASS", JSON.stringify(after, null, 2));
+    const docList = after.checks.find((c) => c.name === "list");
+    assert.ok(docList && docList.ok && docList.warn && docList.detail.includes(rec), JSON.stringify(after.checks, null, 2));
+  });
+
   // D-R44-ZCODE-NATIVE-1 (host audit zcode-1/2): `zcode plugins install` lists as JSON; setup writes nothing, doctor passes.
   const ZC_LIST = (enabled, agent) => JSON.stringify([{ id: "context-mode@context-mode", enabled, hookDetails: [{ event: "PreToolUse", command: `node "\${CLAUDE_PLUGIN_ROOT}/hook.mjs" --agent ${agent}` }] }]);
   const ZC_FAKE = (json, log) => `echo "$@" >> "${log}"\ncase "$1 $2" in\n  "plugins list") printf '%s' '${json}' ;;\nesac\nexit 0`;
