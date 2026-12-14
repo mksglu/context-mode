@@ -404,6 +404,8 @@ export const INLINE_HTTP_CALLS = Object.freeze(["requests.get(", "requests.post(
 export const SHELL_DUMP_COMMANDS = Object.freeze(["cat", "head", "tail", "sed", "less", "jq", "bat", "more"] as const);
 export const DUMP_COUNT_COMMANDS = Object.freeze(["head", "tail"] as const); // bound by a count flag
 export const DUMP_COUNT_FLAGS = Object.freeze(["-n", "-c", "--lines", "--bytes"] as const); // also "-n20", "--lines=20", "-20"
+// #1517 D-1517-BYTE-COUNT-1: a byte count bounds a dump only as an unsigned integer <= OUTPUT_CAP (as headBounded for a pipe sink).
+export const DUMP_BYTE_FLAGS = Object.freeze(["-c", "--bytes"] as const);
 export const SED_COMMAND = "sed";
 export const SED_QUIET_FLAGS = Object.freeze(["-n", "--quiet", "--silent"] as const); // "sed -n" only
 export const JQ_COMMAND = "jq"; // a dump only with the identity filter (D-M3-E4-7)
