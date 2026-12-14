@@ -37,6 +37,7 @@ import { ctxPurge } from "../src/core/tools/purge.ts";
 import { buildReport, buildReportHead } from "../src/core/ops/report.ts";
 import http, { createServer } from "node:http";
 import https from "node:https";
+import { createServer as createTcpServer } from "node:net";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { safeFetch } from "../src/core/sandbox/fetch.ts";
@@ -3869,6 +3870,49 @@ describe("PRD-v2 section 8 / safeFetch", () => {
         assert.ok(!err.message.includes("127.0.0.1"), err.message);
         return true;
       }));
+  });
+
+  // #1518: NO_PROXY=* and NO_PROXY=example.com:443 still sent the request to the proxy; so did a CIDR entry for an IP
+  // literal. The common NO_PROXY forms (curl, Node's own env proxy): "*" matches every host, "host:port" matches that
+  // host on that port only, a "*." or "." prefix matches the subdomains, an a.b.c.d/n entry matches an IP literal in
+  // that range. The target's SSRF check runs on the direct path as on every hop (D-1403-PROXY-NOT-TARGET-1).
+  test("[#1518] NO_PROXY *, host:port, *.suffix and CIDR skip the proxy; a host:port entry for another port does not", async () => {
+    const direct = createServer((req, res) => { res.writeHead(200, { "content-type": "text/plain" }); res.end("direct"); });
+    await new Promise((r) => direct.listen(0, "127.0.0.1", r));
+    const port = direct.address().port;
+    const p = await recordingProxy();
+    try {
+      const page = `http://docs.parity.test:${port}/page`;
+      const literal = `http://203.0.113.7:${port}/page`; // _parity-net-shim: 203.0.113.7 (TEST-NET-3) connects to 127.0.0.1
+      for (const [no, url] of [["*", page], [` *, other.example`, page], [`docs.parity.test:${port}`, page], ["*.parity.test", page], ["203.0.113.0/24", literal]]) {
+        const out = await withEnv({ HTTP_PROXY: `http://127.0.0.1:${p.port}`, NO_PROXY: no }, () => safeFetch(url, AbortSignal.timeout(5000)));
+        assert.equal(out.body.toString("utf8"), "direct", `NO_PROXY=${no} ${url}`);
+      }
+      assert.deepEqual(p.seen, [], "no request reached the proxy");
+      const out = await withEnv({ HTTP_PROXY: `http://127.0.0.1:${p.port}`, NO_PROXY: "docs.parity.test:1" }, () => safeFetch(page, AbortSignal.timeout(5000)));
+      assert.equal(out.body.toString("utf8"), "proxied");
+      assert.deepEqual(p.seen, [{ method: "GET", url: page }]);
+    } finally {
+      await p.close();
+      direct.closeAllConnections();
+      await new Promise((r) => direct.close(r));
+    }
+  });
+
+  // #1518: HTTPS_PROXY=https://proxy:8443 failed at once with FETCH_FAILED ERR_INVALID_PROTOCOL. An https:// proxy URL
+  // means TLS to the proxy: the first bytes on the proxy socket are a TLS handshake record (content type 0x16).
+  test("[#1518] an https:// proxy URL opens TLS to the proxy, never ERR_INVALID_PROTOCOL", async () => {
+    let first;
+    const tlsProxy = createTcpServer((sock) => sock.once("data", (b) => { first ??= b[0]; sock.destroy(); }));
+    await new Promise((r) => tlsProxy.listen(0, "127.0.0.1", r));
+    try {
+      await withEnv({ HTTPS_PROXY: `https://127.0.0.1:${tlsProxy.address().port}` }, () =>
+        assert.rejects(safeFetch("https://docs.parity.test/page", AbortSignal.timeout(5000)), (err) => {
+          assert.ok(!err.message.includes("ERR_INVALID_PROTOCOL"), err.message);
+          return true;
+        }));
+      assert.equal(first, 0x16, "the proxy got a TLS handshake record");
+    } finally { await new Promise((r) => tlsProxy.close(r)); }
   });
 
   test("SSRF covers private, IPv6 and IPv4-mapped targets", async () => {
