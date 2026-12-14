@@ -142,6 +142,7 @@ const CODEX_PLUGIN_SUBDIR = ".codex-plugin";
 const CODEX_PLUGIN_MCP_FILE = "mcp.json";
 const CODEX_PLUGIN_HOOKS_FILE = "hooks.json";
 const MCP_SERVERS_FIELD = "mcpServers";
+const COPILOT_MCP_CONFIG_FILE = "mcp-config.json"; // Copilot CLI's user MCP file under its config dir (`copilot mcp add`)
 
 /** The .codex-plugin dir of the newest cached version of our plugin, when config.toml switches the plugin on. */
 function codexNativeDir(env: NodeJS.ProcessEnv, home: string): string | null {
@@ -167,14 +168,16 @@ function codexNativeDir(env: NodeJS.ProcessEnv, home: string): string | null {
   return found.length === 0 ? null : found[found.length - 1];
 }
 
-/** The plugin's MCP entry: node, the bundle, --agent codex. cwd "." is the plugin dir; the server finds the workspace in _meta. */
-function nativeMcpWrong(dir: string, row: AdapterRow): boolean {
+/** The plugin's MCP entry: node, the bundle, --agent codex. cwd "." is the plugin dir; the server finds the workspace in _meta.
+ *  D-1509-COPILOT-D3-1: Copilot CLI's own mcp-config.json has the same mcpServers shape; setup's `copilot mcp add` writes
+ *  the absolute node it runs, so `node` there is any node command. */
+function nativeMcpWrong(file: string, row: AdapterRow, isNode: (command: unknown) => boolean = (c) => c === HOST_NODE_COMMAND): boolean {
   try {
-    const entry = hostConfigValueAt(readParsed(row.id, join(dir, CODEX_PLUGIN_MCP_FILE)).value, [MCP_SERVERS_FIELD, SERVER_KEY]);
+    const entry = hostConfigValueAt(readParsed(row.id, file).value, [MCP_SERVERS_FIELD, SERVER_KEY]);
     if (!isObject(entry)) return true;
     const args = list(entry[MCP_ARGS_FIELD]);
     const script = args[0];
-    return entry.command !== HOST_NODE_COMMAND || typeof script !== "string" || !script.endsWith(SERVER_ENTRY_FILE)
+    return !isNode(entry.command) || typeof script !== "string" || !script.endsWith(SERVER_ENTRY_FILE)
       || args[1] !== AGENT_ARG || args[2] !== row.id || args.length !== 3;
   } catch {
     return true;
@@ -360,7 +363,10 @@ function opencodeJsoncHidesPlugin(dir: string, cacheDir: string, seen: Map<strin
 
 function mcpWrong(row: AdapterRow, home: string, env: NodeJS.ProcessEnv, worktree: string, seen?: Map<string, unknown>): boolean {
   const native = row.id === "codex" ? codexNativeDir(env, home) : null;
-  if (native !== null) return nativeMcpWrong(native, row);
+  if (native !== null) return nativeMcpWrong(join(native, CODEX_PLUGIN_MCP_FILE), row);
+  // D-1509-COPILOT-D3-1 (#1509): setup installs through Copilot CLI's own `copilot mcp add` (ADR-0023), which writes
+  // <COPILOT_HOME or ~/.copilot>/mcp-config.json; D3 reads the entry Copilot CLI loads there.
+  if (row.id === "copilot-cli") return nativeMcpWrong(join(copilotDirOf(env, home), COPILOT_MCP_CONFIG_FILE), row, isNodeCommand);
   const file = mcpFile(row, home, env);
   try {
     if (file === null) {
