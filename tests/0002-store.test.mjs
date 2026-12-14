@@ -1820,6 +1820,95 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  // #1524, reported by @Lcstyle: the first ctx_* call took 12-18 minutes. Retention deleted each expired source on its
+  // own, and each delete scanned the whole chunks, trigram and line_units tables (source_id has no index), so the cost
+  // grew with (expired sources) x (store size). A store with many small expired sources must cost about what one
+  // expired source with the same rows costs: one pass per table, never one table scan per source.
+  // Each template: LIVE_1524 recent sources with ROWS_1524 chunks and line units each, and expired rows that add up to
+  // ROWS_1524 chunks and units: "many" is ROWS_1524 sources of one row each, "one" is one source of ROWS_1524 rows.
+  const LIVE_1524 = 40;
+  const ROWS_1524 = 250;
+  function seed1524(root, name, expiredSources) {
+    const project = fakeProject(root, name.padEnd(16, "0"));
+    mkdirSync(project.projectDir, { recursive: true });
+    const db = new DatabaseSync(project.dbPath);
+    applyMigrations(db, 0);
+    const now = Date.now();
+    const old = now - (C.RETENTION_IDLE_DAYS + 10) * C.MS_PER_DAY;
+    const src = db.prepare("INSERT INTO sources(session_id, worktree, agent, kind, label, bytes_total, chunk_count, created_ts, created_at, accessed_ts) VALUES ('s1', 'w', 'claude-code', 'content', ?, ?, ?, ?, '1970-01-01T00:00:00Z', ?)");
+    const chunk = db.prepare("INSERT INTO chunks(source_id, session_id, worktree, agent, ord, body, title) VALUES (?, 's1', 'w', 'claude-code', ?, ?, ?)");
+    const tri = db.prepare("INSERT INTO chunks_tri(rowid, body, title) VALUES (?, ?, ?)");
+    const unit = db.prepare("INSERT INTO line_units(body, source_id, session_id, ord) VALUES (?, ?, 's1', ?)");
+    const span = db.prepare("UPDATE sources SET unit_lo = ?, unit_hi = ? WHERE id = ?");
+    const add = (label, rows, ts, word) => {
+      const id = Number(src.run(label, rows * 400, rows, ts, ts).lastInsertRowid);
+      let lo = null;
+      let hi = null;
+      for (let k = 0; k < rows; k++) {
+        const body = (word + " " + label + " row " + k + " ").padEnd(400, "lorem ipsum dolor sit amet ");
+        const rid = Number(chunk.run(id, k, body, "Heading " + k).lastInsertRowid);
+        tri.run(rid, body, "Heading " + k);
+        hi = Number(unit.run(body.slice(0, 120), id, k).lastInsertRowid);
+        lo ??= hi;
+      }
+      span.run(lo, hi, id);
+    };
+    db.exec("BEGIN");
+    // Expired sources sit between the recent ones, as real retention finds them.
+    for (let i = 0, live = 0, gone = 0; live < LIVE_1524 || gone < expiredSources; i++) {
+      if (gone < expiredSources && (i % 2 === 0 || live === LIVE_1524)) add("gone-" + gone++, ROWS_1524 / expiredSources, old - i, "expiredword");
+      else add("live-" + live++, ROWS_1524, now - i, "keptword");
+    }
+    db.exec("COMMIT");
+    db.close();
+    return project;
+  }
+  const store1524 = (raw) => {
+    const n = (sql) => raw.prepare(sql).get().n;
+    return {
+      sources: n("SELECT COUNT(*) AS n FROM sources"),
+      expired: n("SELECT COUNT(*) AS n FROM sources WHERE label LIKE 'gone-%'"),
+      chunks: n("SELECT COUNT(*) AS n FROM chunks"),
+      units: n("SELECT COUNT(*) AS n FROM line_units"),
+      orphanChunks: n("SELECT COUNT(*) AS n FROM chunks WHERE source_id NOT IN (SELECT id FROM sources)"),
+      orphanUnits: n("SELECT COUNT(*) AS n FROM line_units WHERE source_id NOT IN (SELECT id FROM sources)"),
+      triGone: n("SELECT COUNT(*) AS n FROM chunks_tri WHERE chunks_tri MATCH 'expiredword'"),
+      triKept: n("SELECT COUNT(*) AS n FROM chunks_tri WHERE chunks_tri MATCH 'keptword'"),
+      porterKept: n("SELECT COUNT(*) AS n FROM chunks WHERE chunks MATCH 'keptword'"),
+    };
+  };
+
+  test("#1524: cleanupProject deletes many small expired sources in about the time of one expired source with the same rows (one pass per table), and keeps every recent row", { timeout: 120000 }, async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-cleanup-1524-"));
+    const configDir = join(root, "cm-config");
+    try {
+      const templates = { many: seed1524(root, "many", ROWS_1524), one: seed1524(root, "one", 1) };
+      const kept = { sources: LIVE_1524, expired: 0, chunks: LIVE_1524 * ROWS_1524, units: LIVE_1524 * ROWS_1524, orphanChunks: 0, orphanUnits: 0, triGone: 0, triKept: LIVE_1524 * ROWS_1524, porterKept: LIVE_1524 * ROWS_1524 };
+      const ms = { many: Infinity, one: Infinity };
+      // Lowest of 3 runs each, in turns, each on a fresh copy of its template (a load burst only adds time to one run).
+      for (let run = 0; run < 3; run++) {
+        for (const name of ["many", "one"]) {
+          const project = fakeProject(root, name + "-" + run);
+          mkdirSync(project.projectDir, { recursive: true });
+          for (const s of ["", "-wal"]) if (existsSync(templates[name].dbPath + s)) writeFileSync(project.dbPath + s, readFileSync(templates[name].dbPath + s));
+          const db = await openDb(project);
+          try {
+            const t0 = performance.now();
+            const result = cleanupProject(db, configDir);
+            ms[name] = Math.min(ms[name], performance.now() - t0);
+            assert.equal(result.deletedSources, name === "many" ? ROWS_1524 : 1);
+            assert.deepEqual(store1524(db.raw), kept, name + ": the expired sources and all their rows go, every recent row stays");
+          } finally {
+            closeDb(db);
+          }
+        }
+      }
+      assert.ok(ms.many < 3 * ms.one + 50, "retention cost grows with the count of expired sources: " + ROWS_1524 + " sources " + Math.round(ms.many) + " ms, one source with the same rows " + Math.round(ms.one) + " ms");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 // Serial on purpose: its spy patches DatabaseSync.prototype for the whole process.

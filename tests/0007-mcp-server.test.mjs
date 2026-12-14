@@ -686,6 +686,98 @@ describe("ADR-0007 call shape on every host", () => {
     await client.close();
   });
 
+  // #1524, reported by @Lcstyle: the first ctx_* call took 12-18 minutes, all of it retention (one scan of the chunks,
+  // trigram and line_units tables per expired source, inside the first call's store open). Retention is heavy store work,
+  // so it runs after the reply (D-1457-AFTER-REPLY-1), and it still deletes the same sources: the expired ones, no row of
+  // a recent source, and no chunk, trigram row or line unit left without its source.
+  function seed1524(live, expired, rows) {
+    const home = join(root, "h1524");
+    const dir = join(home, "repo");
+    mkdirSync(dir, { recursive: true });
+    execFileSync("git", ["init", "-q", dir]);
+    const env = { HOME: home, USERPROFILE: home, CLAUDE_PROJECT_DIR: dir, PATH: process.env.PATH ?? "" };
+    const boot = { session_id: "boot", transcript_path: join(home, "t.jsonl"), cwd: dir, permission_mode: "default", hook_event_name: "SessionStart", source: "startup" };
+    const hook = spawnSync(process.execPath, [join(bundleDir, "hook.mjs"), "--agent", "claude-code"], { cwd: dir, env, encoding: "utf8", input: JSON.stringify(boot) });
+    assert.equal(hook.status, 0, hook.stderr);
+    const base = join(home, ".context-mode", "projects");
+    const dbPath = join(base, readdirSync(base)[0], "context.db");
+    const db = new DatabaseSync(dbPath);
+    try {
+      const now = Date.now();
+      const old = now - (C.RETENTION_IDLE_DAYS + 10) * C.MS_PER_DAY;
+      const src = db.prepare("INSERT INTO sources(session_id, worktree, agent, kind, label, bytes_total, chunk_count, created_ts, created_at, accessed_ts) VALUES ('s-1524', ?, 'claude-code', 'content', ?, ?, ?, ?, '1970-01-01T00:00:00Z', ?)");
+      const chunk = db.prepare("INSERT INTO chunks(source_id, session_id, worktree, agent, ord, body, title) VALUES (?, 's-1524', ?, 'claude-code', ?, ?, ?)");
+      const tri = db.prepare("INSERT INTO chunks_tri(rowid, body, title) VALUES (?, ?, ?)");
+      const unit = db.prepare("INSERT INTO line_units(body, source_id, session_id, ord) VALUES (?, ?, 's-1524', ?)");
+      const span = db.prepare("UPDATE sources SET unit_lo = ?, unit_hi = ? WHERE id = ?");
+      db.exec("BEGIN");
+      for (let i = 0; i < live + expired; i++) {
+        // Expired sources sit between the recent ones, as real retention finds them.
+        const gone = i < 2 * Math.min(live, expired) ? i % 2 === 0 : expired > live;
+        const label = (gone ? "gone-" : "live-") + i;
+        const word = gone ? "expiredword" : "keptword";
+        const ts = gone ? old - i : now - i;
+        const id = Number(src.run(dir, label, rows * 300, rows, ts, ts).lastInsertRowid);
+        let lo = null;
+        let hi = null;
+        for (let k = 0; k < rows; k++) {
+          const body = (word + " " + label + " row " + k + " ").padEnd(300, "lorem ipsum dolor sit amet ");
+          const rid = Number(chunk.run(id, dir, k, body, "Heading " + k).lastInsertRowid);
+          tri.run(rid, body, "Heading " + k);
+          hi = Number(unit.run(body.slice(0, 120), id, k).lastInsertRowid);
+          lo ??= hi;
+        }
+        span.run(lo, hi, id);
+      }
+      db.exec("COMMIT");
+    } finally {
+      db.close();
+    }
+    return { env, dir, dbPath };
+  }
+  const read1524 = (dbPath) => {
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const n = (sql) => db.prepare(sql).get().n;
+      return {
+        expired: n("SELECT COUNT(*) AS n FROM sources WHERE label LIKE 'gone-%'"),
+        live: n("SELECT COUNT(*) AS n FROM sources WHERE label LIKE 'live-%'"),
+        liveChunks: n("SELECT COUNT(*) AS n FROM chunks WHERE chunks MATCH 'keptword'"),
+        liveUnits: n("SELECT COUNT(*) AS n FROM line_units WHERE line_units MATCH 'keptword'"),
+        liveTri: n("SELECT COUNT(*) AS n FROM chunks_tri WHERE chunks_tri MATCH 'keptword'"),
+        orphanChunks: n("SELECT COUNT(*) AS n FROM chunks WHERE source_id NOT IN (SELECT id FROM sources)"),
+        orphanUnits: n("SELECT COUNT(*) AS n FROM line_units WHERE source_id NOT IN (SELECT id FROM sources)"),
+        goneTri: n("SELECT COUNT(*) AS n FROM chunks_tri WHERE chunks_tri MATCH 'expiredword'"),
+      };
+    } finally {
+      db.close();
+    }
+  };
+
+  test("#1524 claude-code: the first ctx_execute on a store with many expired sources replies before retention; the server deletes the same expired sources after the reply and keeps every recent row", { timeout: 60000 }, async (t) => {
+    const [live, expired, rows] = [40, 60, 20];
+    const s = seed1524(live, expired, rows);
+    const kept = { live, liveChunks: live * rows, liveUnits: live * rows, liveTri: live * rows, orphanChunks: 0, orphanUnits: 0 };
+    assert.deepEqual(read1524(s.dbPath), { expired, ...kept, goneTri: expired * rows });
+    const client = spawnBundle(join(bundleDir, "server.mjs"), s.env, ["--agent", "claude-code"], { cwd: s.dir });
+    t.after(() => client.kill());
+    await client.request("server/discover", { _meta: CC_ENVELOPE });
+    const r = await client.request("tools/call", { name: "ctx_execute", arguments: { language: "javascript", code: "console.log('r1524 first call')" }, _meta: CC_ENVELOPE });
+    assert.notEqual(r.isError, true, r.content[0].text);
+    assert.ok(r.content[0].text.includes("r1524 first call"), r.content[0].text);
+    assert.equal(read1524(s.dbPath).expired, expired, "the first reply came back before retention: no expired source is deleted inside the call");
+    let done = read1524(s.dbPath);
+    for (const end = Date.now() + 4 * C.DB_TIMEOUT_MS; done.expired > 0 && Date.now() < end; ) {
+      await new Promise((res) => setTimeout(res, 50));
+      done = read1524(s.dbPath);
+    }
+    assert.deepEqual(done, { expired: 0, ...kept, goneTri: 0 }, "after the reply the expired sources and all their rows go, every recent row stays");
+    const found = await client.request("tools/call", { name: "ctx_search", arguments: { queries: ["keptword"] }, _meta: CC_ENVELOPE });
+    assert.notEqual(found.isError, true, found.content[0].text);
+    assert.ok(found.content[0].text.includes("keptword"), found.content[0].text);
+    await client.close();
+  });
+
   test("#1398 claude-code: a call inside the project completes in one round (no roots round trip)", async (t) => {
     writeFileSync(join(repo, "r1398-in.md"), "# In project\n");
     const client = await ccClient(t);
