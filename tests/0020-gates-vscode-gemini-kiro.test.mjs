@@ -4,7 +4,6 @@
 // vscode-gate and gemini-gate are serial because their tests call process.chdir; kiro-gate runs concurrently.
 
 import { describe, test } from "node:test";
-import { CONC } from "./_lib/concurrency.mjs";
 import assert from "node:assert/strict";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -347,9 +346,12 @@ rl.on("line", (l) => {
   });
 });
 
-// Independent blocks (own temp dirs, no process-wide state): they run at the same time.
-describe("ADR-0020 gates (concurrent blocks)", { concurrency: CONC }, () => {
-  describe("ADR-0020 Kiro gate", { concurrency: CONC }, () => {
+// Independent blocks (own temp dirs, no process-wide state) that run one after another, and so do their tests
+// (D-CI-TIMING-GATES-1): a setup or doctor call waits on its MCP server with the 10 s verify timeout of src/setup/engine.ts
+// on this process's event loop, and the sync hook rounds of a call that ran beside it held that loop past the timeout on
+// a loaded runner. The CLI runs one agent after another too.
+describe("ADR-0020 gates (blocks in order)", { concurrency: 1 }, () => {
+  describe("ADR-0020 Kiro gate", { concurrency: 1 }, () => {
     // D-NI-KIRO-GATE-1: kiro-cli 2.35.2 (V3 engine, real binary, temp HOME) logs `hooks.reload.loaded {read, registered}` and counts a
     // hook with "enabled": false as registered. The docs (kiro.dev/docs/cli/v3/hooks-migration, hooks[].enabled: "Set false to skip
     // the hook without deleting it") say it does not run. A disabled own entry looks installed but never fires: doctor must FAIL
