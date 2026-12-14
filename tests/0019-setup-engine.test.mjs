@@ -2411,6 +2411,55 @@ exit 0`);
     assert.ok(doc.agents[0].reason.includes("zcode plugins update context-mode@context-mode"), doc.agents[0].reason);
   });
 
+  // #1510 (linux-x64, 2.2.20): "zcode FAIL | zcode plugins list --json did not answer in 10 s (timeout); run it in a
+  // terminal", and the fix line ran setup again. ZCode's `plugins list` also prepares its builtin plugins, so it can run
+  // past the budget. ZCode keeps its own install record on disk: <zcode dir>/cli/plugins/installed_plugins.json
+  // { plugins: [{ id, installPath, marketplace }] } (zai-org/ZCode packages/services/src/plugins/installedPluginRoots.ts:
+  // a record counts only with all three strings and an absolute installPath). As D-1508-CC-LIST-DISK-1 and
+  // D-R129-QWEN-LIST-DISK-1: a list killed at the budget reads that record. No record of ours: nothing native to hide,
+  // setup takes the setup path. Our record with installPath on disk: the list check is a WARN that names the timeout and
+  // the file, and setup writes nothing over the native install. A timeout alone is never a PASS.
+  const ZC_RECORD_1510 = (s) => path.join(s.home, ".zcode", "cli", "plugins", "installed_plugins.json");
+  const ZC_SLOW_1510 = (log) => `echo "$@" >> "${log}"\ncase "$1 $2" in\n  "plugins list") sleep 12; printf '%s' '${ZC_LIST(true, "zcode")}' ;;\nesac\nexit 0`;
+  function zcodeInstalled1510(s) {
+    const installPath = path.join(s.home, ".zcode", "cli", "plugins", "cache", "context-mode", "context-mode", "2.0.0");
+    cpSync(s.pkgDir, installPath, { recursive: true });
+    generateManifests(installPath);
+    put(ZC_RECORD_1510(s), JSON.stringify({ plugins: [{ id: "context-mode@context-mode", installPath, marketplace: "context-mode" }] }, null, 2));
+    return installPath;
+  }
+
+  test("[#1510] setup: a fresh HOME whose zcode plugins list is killed at the budget takes the setup path and passes; no FAIL whose fix is setup again", SKIP_SH_1413, async (t) => {
+    const s = sandbox(t);
+    const log = path.join(s.root, "zcode.log");
+    fakeBin(s.root, "zcode", ZC_SLOW_1510(log));
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["zcode"], runId: "r" });
+    const a = res.agents[0];
+    assert.equal(a.status, "PASS", JSON.stringify(a, null, 2));
+    assert.equal(res.exitCode, 0);
+    assert.ok(existsSync(path.join(s.home, ".zcode", "cli", "config.json")), "setup wrote the zcode config");
+  });
+
+  test("[#1510] doctor and setup: a zcode plugins list killed at the budget over ZCode's own install record: list WARN names the timeout and installed_plugins.json, setup writes nothing; a record whose installPath is gone stays red", SKIP_SH_1413, async (t) => {
+    const s = sandbox(t);
+    const log = path.join(s.root, "zcode.log");
+    fakeBin(s.root, "zcode", ZC_SLOW_1510(log));
+    const installPath = zcodeInstalled1510(s);
+    const opts = { home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["zcode"] };
+    const doc = (await runDoctor(opts)).agents[0];
+    assert.equal(doc.status, "PASS", JSON.stringify(doc, null, 2));
+    const list = doc.checks.find((c) => c.name === "list");
+    assert.ok(list && list.ok && list.warn, JSON.stringify(doc.checks, null, 2));
+    assert.ok(list.detail.includes("zcode plugins list --json did not answer in 10 s") && list.detail.includes(ZC_RECORD_1510(s)), list.detail);
+    const res = await runSetup({ ...opts, runId: "r" });
+    assert.equal(res.agents[0].status, "PASS", JSON.stringify(res.agents[0], null, 2));
+    assert.deepEqual(res.agents[0].changes, []);
+    assert.equal(existsSync(path.join(s.home, ".zcode", "cli", "config.json")), false, "no second hook copy over the native install");
+    rmSync(installPath, { recursive: true, force: true });
+    const gone = (await runDoctor(opts)).agents[0];
+    assert.equal(gone.status, "FAIL", JSON.stringify(gone, null, 2));
+  });
+
   // D-R44-OVERHEAD-WARN-1 (host audit zcode-3): a hook slower than the 15 ms budget is a warning, not a failed install.
   test("[D-R44-OVERHEAD-WARN-1] doctor: hook overhead over the budget is a warning (ok stays true) and the agent still passes", async (t) => {
     const s = sandbox(t);
