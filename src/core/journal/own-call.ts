@@ -14,11 +14,17 @@ import { reportDetached } from "../hooks/fallback.ts";
 // ctx_upgrade), so their row open runs every step, as the MCP server's journal open does.
 const OWNER_TOOLS: ReadonlySet<string> = new Set([DOCTOR_TOOL_NAME, UPGRADE_TOOL_NAME]);
 
-export type OwnJournal = (project: ProjectContext, ctx: ToolContext, name: string, reply: ToolReply) => Promise<void>;
+/** close: #1516 D-1516-INPROC-HOOKDB-1, the host instance ends (Pi session_shutdown, OpenCode 2 dispose); a later call opens again. */
+export type OwnJournal = ((project: ProjectContext, ctx: ToolContext, name: string, reply: ToolReply) => Promise<void>) & { close(): Promise<void> };
 
 export function ownJournal(): OwnJournal {
   const handles = new Map<string, Promise<DbHandle>>();
-  return async (project, ctx, name, reply) => {
+  const close = async (): Promise<void> => {
+    const all = [...handles.values()];
+    handles.clear();
+    for (const p of all) await p.then(closeDb, () => undefined);
+  };
+  return Object.assign(async (project: ProjectContext, ctx: ToolContext, name: string, reply: ToolReply): Promise<void> => {
     let opening = handles.get(project.dbPath);
     if (opening === undefined) {
       // D-1457-INPROC-DEFER-4: this open runs on the host's thread, so it stops before a step that indexes the existing
@@ -41,5 +47,5 @@ export function ownJournal(): OwnJournal {
     }
     // D-1457-AFTER-REPLY-1: a pending state index is built now, off this thread, after the row.
     buildAfterReply(project.dbPath, (err) => reportDetached(project.agent, "journal", err, "context-mode: state index build: " + (err instanceof Error ? err.message : String(err)) + "\n"));
-  };
+  }, { close });
 }

@@ -8,6 +8,7 @@ import { READ_TOOL_NAME, SHELL_TOOL_NAMES } from "../adapters/opencode.ts";
 import { CtxError } from "../core/contracts/errors.ts";
 import type { HookOutput, HostPermission, ProjectContext, ToolContext, ToolReply } from "../core/contracts/types.ts";
 import { handleHook } from "../core/hooks/dispatch.ts";
+import { closeHookDbs, hookDbs, withHookDbs } from "../core/hooks/spool.ts";
 import { isShellLanguage } from "../core/policy/decide.ts";
 import { parseShell } from "../core/policy/parse.ts";
 import { ownJournal } from "../core/journal/own-call.ts";
@@ -30,6 +31,8 @@ export interface OpenCodeApp {
   client?: OpenCodeClient;
   /** D-1482-OC1-UPDATE-1: the loader that called the entry, `server` = 1 (1.19), `setup` = 2; ctx_upgrade and doctor D1 name its update line. */
   hostMajor?: number;
+  /** #1516 D-1516-INPROC-HOOKDB-1: OpenCode 2's dispose runs this, which closes the store handles of this load. */
+  onDispose?(close: () => Promise<unknown>): void;
 }
 
 /** The SDK client part this file uses (D-1477-INPROC-STDERR-1). */
@@ -131,8 +134,10 @@ export async function setupLegacy(app: OpenCodeApp) {
   // D-1477-INPROC-STDERR-1 (#1477): a hook failure line goes to the OpenCode log once per error label per session, never to
   // process.stderr (the OpenCode TUI). OpenCode 2 has no log channel on ctx; hook-errors.log holds every failure (D5).
   const logged = new Set<string>();
+  const dbs = hookDbs(); // #1516 D-1516-INPROC-HOOKDB-1: this plugin load's hook handles, one per store
+  app.onDispose?.(() => Promise.all([closeHookDbs(dbs), journal.close()]));
   const call = async (raw: Record<string, unknown>): Promise<HookOutput> => {
-    const out = await handleHook(AGENT, { ...raw, directory: cwd }, env);
+    const out = await withHookDbs(dbs, () => handleHook(AGENT, { ...raw, directory: cwd }, env));
     const api = app.client?.app;
     if (out.label === undefined || out.stderr === undefined || api?.log === undefined) return out;
     const key = String(raw.sessionID ?? "") + "\0" + out.label;
@@ -376,9 +381,11 @@ function agentResolver(ctx: OpenCode2Context, ownTools: string[]): (agent: strin
 export async function setup(ctx: OpenCode2Context): Promise<() => void> {
   const tools = new Map<string, Oc2Tool>();
   const assert = ctx.permission?.assert;
+  let closeStores: (() => Promise<unknown>) | undefined;
   const hooks = await setupLegacy({
     directory: ctx.location.directory,
     hostMajor: 2,
+    onDispose: (close) => { closeStores = close; },
     // D-1331-OC-PERM-1: ctx.permission.assert is the 2.x plugin check (anomalyco/opencode#50652); "missing" feeds D10.
     permission: typeof assert === "function" ? "wired" : "missing",
     assert: async (req, t) => {
@@ -453,7 +460,10 @@ export async function setup(ctx: OpenCode2Context): Promise<() => void> {
       await hooks.event({ event: { type: "message.part.updated", properties: { part: { type: "step-finish", sessionID: e.data?.sessionID } } } });
     }
   })().catch(() => { /* a hook never errors (ADR-0001); an ended stream is the dispose path */ });
-  return () => stop.abort();
+  return () => {
+    stop.abort();
+    void closeStores?.().catch(() => undefined); // #1516 D-1516-INPROC-HOOKDB-1
+  };
 }
 
 /** ADR-0020, D-HA-6: the OpenCode 1.19.4 loader takes `export default { id, server }`; `server(input)` returns the

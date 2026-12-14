@@ -9,7 +9,7 @@ import {
   HOOK_BUSY_MS, HOOK_SPOOL_DIR, INDEX_WRITE_CHUNK, SPOOL_CLAIM_STALE_MS, SPOOL_DRAIN_MS, SQLITE_BUSY_CODE, SQLITE_PRIMARY_CODE_MASK,
 } from "../contracts/constants.ts";
 import type { Chunk, DbHandle, NewJournalRow, ProjectContext } from "../contracts/types.ts";
-import { metaGet, metaSet, openDb, withWrite } from "../store/db.ts";
+import { closeDb, metaGet, metaSet, openDb, withWrite } from "../store/db.ts";
 import { appendEvent, tagSubagent } from "../journal/append.ts";
 import { deleteChunkRows, insertChunks, insertUnits, reserveSource, type SourceDraft } from "../store/fts.ts";
 import { chunkText } from "../index/chunk.ts";
@@ -45,12 +45,59 @@ function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** The project store with the hook's short lock wait. D-1457-HOOK-DEFER-3: the open skips a migration step that indexes
- *  the existing rows; the store keeps its version and every read works on it. */
-export async function hookDb(project: ProjectContext): Promise<DbHandle> {
+/** #1516 D-1516-INPROC-HOOKDB-1: the hook handles of one in-process host instance (Pi, OMP, OpenCode), one per store. */
+export interface HookDbs { open: Map<string, Promise<{ db: DbHandle; ino: number }>>; closed: boolean }
+type Scope = { run<T>(store: HookDbs, fn: () => T): T; getStore(): HookDbs | undefined };
+let scope: Scope | undefined; // made by the first in-process host; the hook process never loads node:async_hooks
+
+/** An in-process host runs each hook call in its instance's scope, so the calls share one handle per store. */
+export function withHookDbs<T>(dbs: HookDbs, fn: () => T): T {
+  if (scope === undefined) {
+    const { AsyncLocalStorage } = process.getBuiltinModule("node:async_hooks") as typeof import("node:async_hooks");
+    scope = new AsyncLocalStorage<HookDbs>();
+  }
+  return scope.run(dbs, fn);
+}
+
+export function hookDbs(): HookDbs {
+  return { open: new Map(), closed: false };
+}
+
+/** Session end of the host instance: close each handle it opened (PASSIVE checkpoint, closeDb). */
+export async function closeHookDbs(dbs: HookDbs): Promise<void> {
+  dbs.closed = true;
+  const all = [...dbs.open.values()];
+  dbs.open.clear();
+  for (const p of all) await p.then(({ db }) => closeDb(db), () => undefined);
+}
+
+async function openHookDb(project: ProjectContext): Promise<DbHandle> {
   const db = await openDb(project, { inHook: true }); // D-1457-AFTER-REPLY-1: never waits for this process's index build
   db.raw.exec("PRAGMA busy_timeout = " + String(HOOK_BUSY_MS));
   return db;
+}
+
+const inoOf = (path: string): number => { try { return statSync(path).ino; } catch { return -1; } };
+
+/** The project store with the hook's short lock wait. D-1457-HOOK-DEFER-3: the open skips a migration step that indexes
+ *  the existing rows; the store keeps its version and every read works on it. The hook process opens one per call and
+ *  exits (A21). #1516 D-1516-INPROC-HOOKDB-1: an in-process host keeps one per store for its instance, and opens again
+ *  when that file is gone or replaced (ctx_purge, a store set aside), so a row never lands in a removed file. */
+export async function hookDb(project: ProjectContext): Promise<DbHandle> {
+  const dbs = scope?.getStore();
+  if (dbs === undefined || dbs.closed) return openHookDb(project);
+  const key = project.dbPath;
+  const kept = dbs.open.get(key);
+  if (kept !== undefined) {
+    const got = await kept.catch(() => undefined);
+    if (got !== undefined && got.db.raw.isOpen && got.ino === inoOf(key)) return got.db;
+    if (dbs.open.get(key) === kept) dbs.open.delete(key);
+    if (got !== undefined) closeDb(got.db);
+  }
+  const opening = openHookDb(project).then((db) => ({ db, ino: inoOf(key) }));
+  dbs.open.set(key, opening);
+  opening.catch(() => { if (dbs.open.get(key) === opening) dbs.open.delete(key); });
+  return (await opening).db;
 }
 
 function spoolDir(project: ProjectContext): string {

@@ -11,6 +11,7 @@ import { CtxError } from "../core/contracts/errors.ts";
 import type { AgentId } from "../core/contracts/agents.ts";
 import type { HookOutput, ProjectContext, ToolContext, ToolReply } from "../core/contracts/types.ts";
 import { handleHook } from "../core/hooks/dispatch.ts";
+import { closeHookDbs, hookDbs, withHookDbs } from "../core/hooks/spool.ts";
 import { ownJournal } from "../core/journal/own-call.ts";
 import { resolveProject } from "../core/project/resolve.ts";
 import { TOOLS, checkCall, type RegisteredTool } from "../core/tools/registry.ts";
@@ -159,6 +160,7 @@ export function hostExtension(pi: PiApi, host: PiHostId = "pi"): void {
   // base + payload, byte-identical between compactions. "" until a successful delivery (§3.3 step 8).
   let payload = "";
   const journal = ownJournal(); // D-HF-INPROC-JOURNAL-1
+  let dbs = hookDbs(); // #1516 D-1516-INPROC-HOOKDB-1: this instance's hook handles, one per store
   let toolsRegistered = false; // #1098: a failed registration at load retries on the next before_agent_start
   // D-OMP-TURN-1 (O2c): the prompt of the open agent run. OMP re-runs before_agent_start in one prompt when its
   // base changed during the call (agent-session.ts:9413-9432); the same event.prompt with no input, agent_end or
@@ -174,7 +176,7 @@ export function hostExtension(pi: PiApi, host: PiHostId = "pi"): void {
   // UI (print, json mode) hook-errors.log holds it, as it does every failure (doctor D5).
   const noticed = new Set<string>();
   async function hook(raw: PiEvent, atTurn: number, ctx: PiContext | undefined): Promise<HookOutput> {
-    const out = await handleHook(agent, { ...raw, sessionId, cwd, turn: atTurn }, env);
+    const out = await withHookDbs(dbs, () => handleHook(agent, { ...raw, sessionId, cwd, turn: atTurn }, env));
     if (out.label !== undefined && out.stderr !== undefined && ctx?.hasUI === true && !noticed.has(out.label)) {
       noticed.add(out.label);
       try { ctx.ui?.notify?.(out.stderr.split("\n", 1)[0] ?? "", "warning"); } catch { /* the log line holds it */ }
@@ -317,6 +319,15 @@ export function hostExtension(pi: PiApi, host: PiHostId = "pi"): void {
   // D-OMP-TURN-1: the agent run ends, so the next before_agent_start starts a new prompt (print mode has no input).
   pi.on("agent_end", () => {
     openPrompt = undefined;
+    return undefined;
+  });
+
+  // #1516 D-1516-INPROC-HOOKDB-1: Pi's own event when a session ends or reloads. The host process lives on, so this
+  // instance closes the store handles it opened (hooks and the journal); a later call opens them again.
+  pi.on("session_shutdown", async () => {
+    const done = dbs;
+    dbs = hookDbs();
+    await Promise.all([closeHookDbs(done), journal.close()]);
     return undefined;
   });
 
