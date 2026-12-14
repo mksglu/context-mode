@@ -133,18 +133,54 @@ function envValue(upper: string): string | undefined {
   return v === undefined || v.trim() === "" ? undefined : v.trim();
 }
 
-// Step 1: per-scheme proxy env, upper case first; NO_PROXY exact host or "."-suffix match.
+// #1518 D-1518-NO-PROXY-1: a CIDR entry (a.b.c.d/n, v6/n) holds an IP literal host of the same family in its range.
+function inCidr(host: string, family: number, net: string, bits: string): boolean {
+  if (isIP(net) !== family || bits === "" || ![...bits].every((c) => c >= "0" && c <= "9")) return false;
+  const type = family === 4 ? "ipv4" : "ipv6";
+  const range = new BlockList();
+  try { range.addSubnet(net, Number(bits), type); } catch { return false; }
+  return range.check(host, type);
+}
+
+// #1518 D-1518-NO-PROXY-1: one NO_PROXY entry split into host and optional port: "host:port", "[v6]:port", or a bare v6.
+function entryHostPort(entry: string): { name: string; port?: string } {
+  if (entry.startsWith("[")) {
+    const close = entry.indexOf("]");
+    const rest = close < 0 ? "" : entry.slice(close + 1);
+    return { name: entry.slice(1, close < 0 ? undefined : close), ...(rest.startsWith(":") ? { port: rest.slice(1) } : {}) };
+  }
+  const colon = entry.indexOf(":");
+  return colon >= 0 && colon === entry.lastIndexOf(":") ? { name: entry.slice(0, colon), port: entry.slice(colon + 1) } : { name: entry };
+}
+
+// Step 1 (#1518 D-1518-NO-PROXY-1): NO_PROXY in the forms curl and Node read: "*" is every host; "host", ".host" and
+// "*.host" are that host and its subdomains; "host:port" is that host on that port only; a CIDR entry is an IP literal
+// host in that range. The SSRF check runs on the direct path as on every hop.
+function noProxy(u: URL): boolean {
+  const host = bare(u.hostname).toLowerCase();
+  const family = isIP(host);
+  const port = (): number => (u.port === "" ? defaultPort(u.protocol) : Number(u.port));
+  for (const item of (envValue("NO_PROXY") ?? "").split(",")) {
+    const entry = item.trim().toLowerCase();
+    if (entry === "*") return true;
+    const slash = entry.indexOf("/");
+    if (slash >= 0) {
+      if (family !== 0 && inCidr(host, family, entry.slice(0, slash), entry.slice(slash + 1))) return true;
+      continue;
+    }
+    const at = entryHostPort(entry);
+    const name = at.name.startsWith("*.") ? at.name.slice(2) : at.name.startsWith(".") ? at.name.slice(1) : at.name;
+    if (name === "" || (host !== name && !host.endsWith("." + name))) continue;
+    if (at.port === undefined || Number(at.port) === port()) return true;
+  }
+  return false;
+}
+
+// Step 1: per-scheme proxy env, upper case first; an http:// or https:// proxy (https: TLS to the proxy, #1518).
 function pickProxy(u: URL): Proxy | undefined {
   const raw = envValue(u.protocol === "https:" ? "HTTPS_PROXY" : "HTTP_PROXY");
-  if (raw === undefined) return undefined;
-  const host = bare(u.hostname).toLowerCase();
-  for (const item of (envValue("NO_PROXY") ?? "").split(",")) {
-    let entry = item.trim().toLowerCase();
-    if (entry.startsWith(".")) entry = entry.slice(1);
-    if (entry !== "" && (host === entry || host.endsWith("." + entry))) return undefined;
-  }
+  if (raw === undefined || noProxy(u)) return undefined;
   const p = parseUrl(raw.includes("://") ? raw : "http://" + raw);
-  if (p.protocol !== "http:") throw fail("ERR_INVALID_PROTOCOL");
   const auth = p.username === "" ? undefined
     : "Basic " + Buffer.from(decodeURIComponent(p.username) + ":" + decodeURIComponent(p.password)).toString("base64");
   return { url: p, auth };
@@ -260,13 +296,16 @@ function request(u: URL, conn: Target, proxy: Proxy | undefined, signal: AbortSi
     }
     const proxyHeaders: Record<string, string> = proxy.auth === undefined ? { ...baseHeaders() }
       : { ...baseHeaders(), "proxy-authorization": proxy.auth };
+    // #1518 D-1518-HTTPS-PROXY-1: an https:// proxy is reached over TLS, checked against the proxy's own name.
+    const toProxy = proxy.url.protocol === "https:" ? https : http;
+    const proxyTls = proxy.url.protocol === "https:" ? { servername: tlsName(bare(proxy.url.hostname)) } : {};
     if (u.protocol === "http:") {
-      const req = http.request({ host: conn.address, port: conn.port, path: u.href, signal, headers: { host: u.host, ...proxyHeaders } });
+      const req = toProxy.request({ host: conn.address, port: conn.port, path: u.href, signal, ...proxyTls, headers: { host: u.host, ...proxyHeaders } });
       req.on("response", resolve).on("error", onErr).end();
       return;
     }
     const authority = (isIP(host) === 6 ? "[" + host + "]" : host) + ":" + port;
-    const tunnel = http.request({ host: conn.address, port: conn.port, method: "CONNECT", path: authority, signal, headers: { host: authority, ...proxyHeaders } });
+    const tunnel = toProxy.request({ host: conn.address, port: conn.port, method: "CONNECT", path: authority, signal, ...proxyTls, headers: { host: authority, ...proxyHeaders } });
     tunnel.on("error", onErr);
     tunnel.on("connect", (res: http.IncomingMessage, socket: Socket) => {
       if (res.statusCode !== STATUS_OK_FIRST) {
