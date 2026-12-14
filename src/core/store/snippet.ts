@@ -16,6 +16,8 @@ const B = 0.75; // BM25 length normalisation (standard value)
 const MAX_POSITIONS = 4096; // per term; bounds work on a huge single row
 
 interface Term { text: string; weight: number; symbol: boolean; }
+// For each term, the indexes of the words the store tokenizer matches (porter, remove_diacritics 2).
+export type TokenMatch = (words: readonly string[], terms: readonly string[]) => number[][];
 interface Block { first: number; last: number; code: boolean; }
 
 function isAlnum(c: number): boolean {
@@ -73,7 +75,13 @@ export function snippetTerms(words: readonly string[]): Term[] {
 
 function byteLen(s: string): number { return Buffer.byteLength(s, "utf8"); }
 
-export function buildSnippet(row: string, given: readonly Term[], maxBytes: number, codeMaxBytes: number = SNIPPET_CODE_MAX_BYTES): string {
+export function buildSnippet(
+  row: string,
+  given: readonly Term[],
+  maxBytes: number,
+  codeMaxBytes: number = SNIPPET_CODE_MAX_BYTES,
+  tokenMatch?: TokenMatch,
+): string {
   if (row === "") return "";
   const codeCap = Math.max(maxBytes, codeMaxBytes);
 
@@ -150,6 +158,30 @@ export function buildSnippet(row: string, given: readonly Term[], maxBytes: numb
   };
   let terms: readonly Term[] = given;
   let pos: number[][] = terms.map(find);
+  // #1523: the store matched a term with no position as typed by its stem or without accents (failing finds
+  // failed, deploiement finds déploiement). The store tokenizer reads each distinct row word once; the
+  // term's positions are the starts of the words it matches.
+  const miss = tokenMatch === undefined ? [] : pos.flatMap((p, ti) => (p.length === 0 ? [ti] : []));
+  if (miss.length > 0 && tokenMatch !== undefined) {
+    const starts = new Map<string, number[]>();
+    for (let p = 0; p < row.length; ) {
+      if (!isAlnum(row.charCodeAt(p))) { p++; continue; }
+      let e = p + 1;
+      while (e < row.length && isAlnum(row.charCodeAt(e))) e++;
+      const w = hay.slice(p, e);
+      const at = starts.get(w);
+      if (at === undefined) starts.set(w, [p]);
+      else if (at.length < MAX_POSITIONS) at.push(p);
+      p = e;
+    }
+    const words = [...starts.keys()];
+    const hits = tokenMatch(words, miss.map((ti) => terms[ti].text));
+    miss.forEach((ti, k) => {
+      if (hits[k].length === 0) return;
+      const ps = hits[k].flatMap((wi) => starts.get(words[wi]) as number[]).sort((a, b) => a - b);
+      pos[ti] = ps.length > MAX_POSITIONS ? ps.slice(0, MAX_POSITIONS) : ps;
+    });
+  }
   // Typo fallback: the chunk came back by trigram or edit distance, so no query word is in it as typed.
   // Each word of 5+ characters then matches by its first max(4, length - 2) characters.
   if (pos.every((p) => p.length === 0)) {

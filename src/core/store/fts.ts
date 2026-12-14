@@ -6,7 +6,7 @@
 // M2: ftsInsert returns the new id (D-M2-1); ftsQueryTimeline (ADR-0009 §8.1, DECISIONS-r9 M14-M18,
 // D-M2-3, D-M2-T3-1); rankTexts, the in-memory BM25 form selectChunksInMemory calls (impl/05 §5 step 2).
 import { CtxError } from "../contracts/errors.ts";
-import { DECISION_SOURCE, ECHO_MAX_BYTES, INDEX_WRITE_CHUNK, LABEL_PREVIEW_BYTES, MEMORY_LABEL_PREFIX, RECALL_QUERY_MAX_TERMS, RRF_K, SNIPPET_MAX_BYTES, SOURCE_HANDLE_MAX_DIGITS } from "../contracts/constants.ts";
+import { DECISION_SOURCE, ECHO_MAX_BYTES, INDEX_WRITE_CHUNK, LABEL_PREVIEW_BYTES, MEMORY_LABEL_PREFIX, RECALL_QUERY_MAX_TERMS, RRF_K, SNIPPET_CODE_MAX_BYTES, SNIPPET_MAX_BYTES, SOURCE_HANDLE_MAX_DIGITS } from "../contracts/constants.ts";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import type { Chunk, DbHandle, Hit, ProjectContext, SearchScope, SourceRow, TimelineRow, UnitCandidate } from "../contracts/types.ts";
 import { withWrite } from "./db.ts";
@@ -477,7 +477,41 @@ export function ftsListSource(
 export function highlight(row: string, terms: string, maxBytes: number = SNIPPET_MAX_BYTES): string {
   const words = blankTokens(terms);
   const kept = words.filter((w) => !STOPWORDS.has(w.toLowerCase()));
-  return buildSnippet(row, snippetTerms(kept.length > 0 ? kept : words), maxBytes);
+  return buildSnippet(row, snippetTerms(kept.length > 0 ? kept : words), maxBytes, SNIPPET_CODE_MAX_BYTES, tokenMatches);
+}
+
+// #1523 (D-SEARCH-7): which words the store tokenizer matches for each term. A private in-memory table that the
+// process keeps holds the words as one row, one word per line; highlight() marks each token a term matches, and
+// the line of a mark is the word's index. A term is one quoted phrase. The FTS table reads its text from table c
+// (external content), so 'delete-all' empties it without a second tokenizer pass.
+let wordTable: { clear: StatementSync[]; ins: StatementSync[]; mark: StatementSync } | null = null;
+function tokenMatches(words: readonly string[], terms: readonly string[]): number[][] {
+  if (wordTable === null) {
+    const sqlite = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite") | undefined;
+    if (sqlite === undefined) throw new CtxError("NO_SQLITE");
+    const db = new sqlite.DatabaseSync(":memory:");
+    db.exec(`CREATE TABLE c(body); CREATE VIRTUAL TABLE w USING fts5(body, content='c', ${FTS_TOKENIZE})`);
+    wordTable = {
+      clear: [db.prepare("INSERT INTO w(w) VALUES ('delete-all')"), db.prepare("DELETE FROM c")],
+      ins: [db.prepare("INSERT INTO c(rowid, body) VALUES (1, ?)"), db.prepare("INSERT INTO w(rowid, body) VALUES (1, ?)")],
+      mark: db.prepare("SELECT highlight(w, 0, char(2), '') AS h FROM w WHERE w MATCH ?"),
+    };
+  }
+  const { clear, ins, mark } = wordTable;
+  const doc = words.join("\n");
+  for (const st of clear) st.run();
+  for (const st of ins) st.run(doc);
+  return terms.map((t) => {
+    const out: number[] = [];
+    const r = mark.get('"' + t.replaceAll('"', '""') + '"') as { h: string } | undefined;
+    if (r === undefined) return out;
+    for (let i = 0, line = 0; i < r.h.length; i++) {
+      const c = r.h.charCodeAt(i);
+      if (c === 10) line++;
+      else if (c === 2 && out[out.length - 1] !== line) out.push(line);
+    }
+    return out;
+  });
 }
 
 // ---- ctx_search sort:"timeline" (ADR-0009 §8.1 rules 2-6, DECISIONS-r9 M14-M18, D-M2-3, D-M2-T3-1) ----
