@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { claudeDirOf, codexDirOf, codexPluginHomeOf, copilotDirOf, dataRootOf, geminiDirOf, kiroDirOf, opencodeCacheDirOf, opencodeDirOf, piAgentDirOf } from "../core/project/config-dir.ts";
-import { AGENT_HOME_DIR, D2_NODE_DETAIL, D2_NODE_FIX, D2_SQLITE_DETAIL, D2_SQLITE_FIX, DB_FILE_NAME, MCP_ENV_FIELD, MCP_ENV_VARS_FIELD, MCP_TOOLS_FIELD, SETUP_MANIFEST_FILE, NATIVE_INSTALL, OPENCODE_CONFIG_FILES, OPENCODE_PLUGIN_KEY, OPENCODE_PLUGINS_KEY, OPENCODE_PLUGIN_PATH, PI_NPM_UPDATE_ARGS, PROJECTS_DIR_NAME, SERVER_KEY, HOST_SEP_TOKEN, TOOL_ORDER, UPGRADE_KEEP_ASIDE_REASONS, UPGRADE_REPORT_ONLY_REASONS, V1_REASON } from "../core/contracts/constants.ts";
+import { AGENT_HOME_DIR, HOST_PLUGINS_DIR_NAME, INSTALLED_PLUGINS_FILE, D2_NODE_DETAIL, D2_NODE_FIX, D2_SQLITE_DETAIL, D2_SQLITE_FIX, DB_FILE_NAME, MCP_ENV_FIELD, MCP_ENV_VARS_FIELD, MCP_TOOLS_FIELD, SETUP_MANIFEST_FILE, NATIVE_INSTALL, OPENCODE_CONFIG_FILES, OPENCODE_PLUGIN_KEY, OPENCODE_PLUGINS_KEY, OPENCODE_PLUGIN_PATH, PI_NPM_UPDATE_ARGS, PROJECTS_DIR_NAME, SERVER_KEY, HOST_SEP_TOKEN, TOOL_ORDER, UPGRADE_KEEP_ASIDE_REASONS, UPGRADE_REPORT_ONLY_REASONS, V1_REASON } from "../core/contracts/constants.ts";
 import { CtxError, formatError } from "../core/contracts/errors.ts";
 import { nodeTooOld } from "../core/hooks/fallback.ts";
 import { ADAPTERS, getAdapter } from "../adapters/table.ts";
@@ -692,7 +692,8 @@ function listState(row: CheckRow, ctx: SetupContext): ListState {
     // r129 (as #1476): a loaded runner kept qwen's list (about 1 s) past the budget. The link record `qwen extensions link`
     // wrote is what qwen loads: with it the list check is a WARN that names the timeout and the file, and hook-registered
     // reads the package hook file (noList, D-1428-GEMINI-LINK-LIST-1); without it the check stays red.
-    const rec = row.id === "qwen" ? extensionRecord(row.id, env, ctx.home) : undefined;
+    // #1512 D-1512-GEMINI-LIST-DISK-1: `gemini extensions link` writes the same record, so gemini takes the same read.
+    const rec = extensionRecord(row.id, env, ctx.home);
     if (rec) {
       return linksHere(rec, ctx.pkgDir)
         ? { check: { name: "list", ok: true, warn: true, detail: `${late}; context-mode checked the link in ${rec.file} on disk` }, status: undefined, noList: true }
@@ -1033,7 +1034,20 @@ type NativeState = "enabled" | "disabled" | undefined;
 /** stopped: the list command ended early (signal or spawn error) after it named the plugin (D-1322-LIST-SIZE-1), or a gemini
  *  extension on disk is missing from a list that answered with an error (D-1378-GEMINI-LIST-ERR-1). */
 /** disk: #1378 D-1378-GEMINI-DISK-1, the list did not answer but the extension is on disk; doctor checks it there. */
-interface NativeStatus { state: NativeState; workspaceOff: boolean; hookGate?: string; stopped?: string; disk?: DiskExtension }
+/** listed: the list check read from the host's own record when its list missed the budget (D-1510-ZCODE-LIST-DISK-1). */
+interface NativeStatus { state: NativeState; workspaceOff: boolean; hookGate?: string; stopped?: string; disk?: DiskExtension; listed?: Check }
+
+/** #1510 D-1510-ZCODE-LIST-DISK-1: ZCode's install record <home>/.zcode/cli/plugins/installed_plugins.json { plugins: [{ id,
+ *  installPath, marketplace }] } (zai-org/ZCode installedPluginRoots.ts: an entry counts with all three strings and an absolute
+ *  installPath). Our entry, and whether its installPath is on disk; undefined: no entry of ours. */
+function zcodeInstall(home: string, plugin: string): { file: string; live: boolean } | undefined {
+  const file = path.join(home, ...AGENT_HOME_DIR.zcode, "cli", HOST_PLUGINS_DIR_NAME, INSTALLED_PLUGINS_FILE);
+  let doc: unknown;
+  try { doc = JSON.parse(readOr(file) ?? ""); } catch { return undefined; }
+  const mine = isObj(doc) && Array.isArray(doc.plugins) ? doc.plugins.find((p) => isObj(p) && p.id === plugin
+    && typeof p.installPath === "string" && path.isAbsolute(p.installPath) && typeof p.marketplace === "string") : undefined;
+  return isObj(mine) ? { file, live: existsSync(mine.installPath as string) } : undefined;
+}
 interface DiskExtension { dir: string; note: string; enablement: string }
 
 /** D-1322-LIST-SIZE-1, codex plugin list --json (codex-rs/cli/src/plugin_cmd.rs JsonPluginListOutput): { installed: [{ pluginId,
@@ -1168,7 +1182,16 @@ function nativeState(row: CheckRow, env: SetupContext["env"], home: string, pkgD
     // there is no native install to hide: the setup path links or verifies it, and its list check names the timeout.
     const rec = n.format === "extension" ? extensionRecord(row.id, env, home) : undefined;
     if (rec && (!existsSync(rec.dir) || linksHere(rec, pkgDir))) return none;
-    return { ...none, stopped: `${[n.bin, ...n.args].join(" ")} did not answer in ${VERIFY_TIMEOUT_MS / 1000} s (${r.signal ?? "timeout"}); run it in a terminal` };
+    const late = `${[n.bin, ...n.args].join(" ")} did not answer in ${VERIFY_TIMEOUT_MS / 1000} s (${r.signal ?? "timeout"})`;
+    // #1510 D-1510-ZCODE-LIST-DISK-1 (as D-1508-CC-LIST-DISK-1): `zcode plugins list` also prepares ZCode's builtin plugins,
+    // so it can miss the budget. ZCode's own install record is what it loads: no entry of ours, nothing native to hide (the
+    // setup path); our entry with its installPath on disk, the list check is a WARN that names the timeout and the file.
+    if (n.format === "json") {
+      const z = zcodeInstall(home, n.plugin);
+      if (z === undefined) return none;
+      if (z.live) return { state: "enabled", workspaceOff: false, listed: { name: "list", ok: true, warn: true, detail: `${late}; context-mode checked the ${n.plugin} entry in ${z.file} on disk` } };
+    }
+    return { ...none, stopped: `${late}; run it in a terminal` };
   }
   if (n.format === "extension") {
     // Gemini 0.65.0 writes the extension list to stderr (D-INST-2).
@@ -1196,7 +1219,7 @@ function nativeRow(row: CheckRow, n: NativePlugin): CheckRow {
  *  disabled extension is a FAIL that names the host's enable command: setup cannot link over it (D-NI-EXT-DOCTOR-1). */
 async function nativeResult(row: CheckRow, ctx: SetupContext, apply?: { run: Run; dryRun: boolean }): Promise<AgentResult | undefined> {
   const n = row.nativePlugin;
-  const { state, workspaceOff, hookGate, stopped, disk } = nativeState(row, ctx.env, ctx.home, ctx.pkgDir);
+  const { state, workspaceOff, hookGate, stopped, disk, listed } = nativeState(row, ctx.env, ctx.home, ctx.pkgDir);
   const bin = n ? hostBin(n.bin, ctx.env).file : undefined;
   if (stopped) return { id: row.id, status: "FAIL", v1: [], changes: [], checks: [], bin, reason: stopped };
   if (n?.format === "codex-json" && !bin && codexPluginHomeOf(ctx.pkgDir) !== null) return codexCacheResult(row, ctx, apply);
@@ -1224,7 +1247,7 @@ async function nativeResult(row: CheckRow, ctx: SetupContext, apply?: { run: Run
     res.checks = (await verifyRow(diskRow(row, n, disk.dir), { ...ctx, pkgDir: disk.dir }))
       .map((c) => c.name === "hook-registered" ? diskHookCheck(row, n, disk.dir) : c);
     res.checks.push({ name: "list", ok: true, warn: true, detail: `${disk.note}; doctor checked the extension files on disk` });
-  } else res.checks = await verifyRow(nativeRow(row, n), ctx);
+  } else res.checks = await verifyRow(nativeRow(row, n), ctx, listed && (() => ({ check: listed, status: undefined })));
   if (n.hookTrust) res.checks = withHookTrust(res.checks, hooks, !!apply?.dryRun);
   if (n.format === "extension") res.checks = withHookGate(res.checks, geminiGate(n, ctx, workspaceOff));
   if (n.format === "json") res.checks = withHookGate(res.checks, hookGate);
