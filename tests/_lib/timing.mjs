@@ -16,15 +16,23 @@ export async function quietMs(fn) {
   return { ms: performance.now() - t0, value };
 }
 
-/** Wall ms of the sync calls `a` and `b`, `n` calls each, for a ratio of the two: the median of each series. */
+/**
+ * Wall ms of the sync calls `a` and `b`, `n` calls each, for a ratio of the two. The calls alternate (a, b, a, b, ...), so a
+ * burst over a few calls in a row lands on both series, and each series gives its lowest call: a call no burst hit. A
+ * slower product is slower on every call, so its lowest call is slower too.
+ */
 export function pairMs(a, b, n) {
-  const median = (f) => {
-    const t = [];
-    for (let i = 0; i < n; i++) { const s = performance.now(); f(); t.push(performance.now() - s); }
-    return t.sort((x, y) => x - y)[n >> 1];
-  };
-  const ma = median(a);
-  return { a: ma, b: median(b) };
+  let ma = Infinity;
+  let mb = Infinity;
+  for (let i = 0; i < n; i++) {
+    let s = performance.now();
+    a();
+    ma = Math.min(ma, performance.now() - s);
+    s = performance.now();
+    b();
+    mb = Math.min(mb, performance.now() - s);
+  }
+  return { a: ma, b: mb };
 }
 
 /** Counts the calls of the wrapped async functions that are in flight at the same time. */

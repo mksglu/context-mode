@@ -1113,13 +1113,13 @@ describe("ADR-0009 section 7: memory recall", { concurrency: CONC }, () => {
       const alone = median(() => queryUnits(db, "mine", ASK, 64));
       for (let k = 0; k < 40; k++) store("other" + k, "Bash:cat other" + k + ".log#toolu_o" + k, 1000);
       const after = queryUnits(db, "mine", ASK, 64);
-      const withOthers = median(() => queryUnits(db, "mine", ASK, 64));
       const noUnits = median(() => queryUnits(db, "nobody", ASK, 64));
       // The store-wide form (2.2.2): MATCH over every session's units, then the session filter on each match.
       const match = ASK.split(" ").filter((w) => !["did", "the", "on"].includes(w)).map((w) => '"' + w + '"*').join(" OR "); // ASK minus its stopwords
       const storeWideSql = "SELECT u.source_id AS sourceId, u.ord AS ord, -bm25(line_units) AS score FROM line_units u JOIN sources s ON s.id = u.source_id " +
         "WHERE line_units MATCH ? AND u.session_id = ? ORDER BY bm25(line_units) LIMIT 64";
-      const storeWide = median(() => db.raw.prepare(storeWideSql).all(match, "mine"));
+      // D-CI-TIMING-PAIR-1: the two forms alternate and each gives its lowest call, so a runner burst lands on both.
+      const { a: withOthers, b: storeWide } = pairMs(() => queryUnits(db, "mine", ASK, 64), () => db.raw.prepare(storeWideSql).all(match, "mine"), 15);
       // Recall quality holds: the asked-for line is first, the result is full, holds only this session's units, and is
       // the store-wide result row for row (bm25 keeps its whole-table statistics).
       assert.equal(after[0].body, PLANTED);
@@ -1292,13 +1292,15 @@ describe("ADR-0009 section 7: memory recall", { concurrency: CONC }, () => {
       const want = queryUnits(db, "long", ASK, 64);
       assert.equal(want.length, 64);
       assert.equal(want[0].body, PLANTED);
-      const full = median(() => queryUnits(db, "long", ASK, 64));
+      // The deadline below is a tenth of this estimate; the ratio check measures the full ranking again, next to the bounded one.
+      const estimate = median(() => queryUnits(db, "long", ASK, 64));
       // Golden: a deadline that is not reached changes nothing.
       assert.deepEqual(queryUnits(db, "long", ASK, 64, ALL, { deadline: performance.now() + 60_000 }), want);
       assert.deepEqual(queryUnits(db, "long", ASK, 64, ALL, { room: RECALL_BUDGET_BYTES, deadline: performance.now() + 60_000 }), want);
       // A deadline a tenth of the way into the ranking: no units, and the call returns well before a full ranking would.
       const got = [];
-      const bounded = median(() => { got.push(queryUnits(db, "long", ASK, 64, ALL, { deadline: performance.now() + full / 10 })); });
+      // D-CI-TIMING-PAIR-1: the two rankings alternate and each gives its lowest call, so a runner burst lands on both.
+      const { a: full, b: bounded } = pairMs(() => queryUnits(db, "long", ASK, 64), () => { got.push(queryUnits(db, "long", ASK, 64, ALL, { deadline: performance.now() + estimate / 10 })); }, 5);
       assert.ok(got.every((g) => Array.isArray(g) && g.length === 0), "a ranking past its deadline gave units: " + got.map((g) => g.length).join(","));
       assert.ok(bounded < full / 2, `bounded ${bounded.toFixed(1)} ms, full ranking ${full.toFixed(1)} ms`);
       assert.deepEqual(queryUnits(db, "long", ASK, 64, ALL, { deadline: performance.now() - 1 }), []);
