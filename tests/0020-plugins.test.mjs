@@ -5,7 +5,7 @@ import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import * as opencodePlugin from "../src/entries/opencode.ts";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, readlinkSync, rmSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import piExtension from "../src/entries/pi.ts";
@@ -776,6 +776,46 @@ describe("ADR-0020 plugins", () => {
       await handlers.get("tool_call")({}, ctxFor("s5"));
       await handlers.get("tool_result")({}, ctxFor("s5"));
       await handlers.get("tool_result")({ toolName: "bash", toolCallId: "t3", input: { command: "ls" }, content: [{ type: "text", text: "a b" }], isError: true }, ctxFor("s5"));
+    });
+
+    // #1516 (pi, 2.2.20, long-lived host process): every hookDb() call (before_agent_start, input, tool_call, tool_result)
+    // left one context.db handle open, and ownJournal kept its handle with no close on session_shutdown (Pi's own event
+    // when a session ends or reloads). 1,000 rounds left 270 open context.db fds; gc() closed none. The hook process
+    // exits (09-hooks A21), an in-process host does not: the open handles must not grow with calls, and
+    // session_shutdown closes every handle this instance opened.
+    function openDbFds(dbPath) {
+      if (process.platform === "linux") {
+        let n = 0;
+        for (const fd of readdirSync("/proc/self/fd")) {
+          try { if (readlinkSync(join("/proc/self/fd", fd)) === dbPath) n += 1; } catch { /* closed while read */ }
+        }
+        return n;
+      }
+      const out = execFileSync("lsof", ["-n", "-P", "-p", String(process.pid), "-Fn"], { encoding: "utf8" });
+      return out.split("\n").filter((l) => l === "n" + dbPath).length;
+    }
+    test("[#1516] in-process pi: open context.db handles do not grow with hook calls, and session_shutdown closes them all", { skip: process.platform === "win32" && "counts fds with /proc or lsof" }, async () => {
+      const own = join(root, "repo-1516");
+      mkdirSync(own);
+      execFileSync("git", ["init", "-q", own]);
+      const dbPath = resolveProject("pi", { env: process.env, argv: process.argv, cwd: own, piCwd: own }).dbPath;
+      const { pi, handlers, tools } = fakePi();
+      piExtension(pi);
+      const ctx = ctxFor("s-1516", own);
+      const round = async (i) => {
+        await handlers.get("input")({ text: "go " + i }, ctx);
+        await handlers.get("tool_call")({ toolName: "bash", toolCallId: "t" + i, input: { command: "ls" } }, ctx);
+        await handlers.get("tool_result")({ toolName: "bash", toolCallId: "t" + i, input: { command: "ls" }, content: [{ type: "text", text: "a b" }], isError: false }, ctx);
+      };
+      await handlers.get("before_agent_start")({ systemPrompt: "base" }, ctx);
+      await round(0);
+      await tools.get("ctx_execute").execute("x1", { language: "shell", code: "echo hi" });
+      const warm = openDbFds(realpathSync(dbPath));
+      for (let i = 1; i <= 300; i++) await round(i);
+      const later = openDbFds(realpathSync(dbPath));
+      assert.ok(later <= Math.max(warm, 2), `open context.db fds after 300 more rounds: ${later} (after 1 round: ${warm})`);
+      await handlers.get("session_shutdown")?.({ type: "session_shutdown" }, ctx);
+      assert.equal(openDbFds(realpathSync(dbPath)), 0, "session_shutdown closes every context.db handle of this instance");
     });
 
     test("tool_result: a small result is journaled and nothing is replaced", async () => {
