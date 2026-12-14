@@ -9,11 +9,17 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { TOOL_ORDER } from "../src/core/contracts/constants.ts";
-import { buildRegistry, isOwnHookCommand, runDoctor, runRemove, runSetup } from "../src/setup/index.ts";
+import { buildRegistry, isOwnHookCommand, runDoctor as doctorCall, runRemove, runSetup as setupCall } from "../src/setup/index.ts";
+import { inFlight } from "./_lib/timing.mjs";
 import { createHash } from "node:crypto";
 import { generateManifests } from "../build/manifests.ts";
 import { renderSkill, SETUP_NODE } from "../src/setup/registry.ts";
 import { askCodexHome, codexHomeFromReply, codexKeyDir, codexTrustEntries } from "../src/setup/codex-trust.ts";
+
+// Every setup and doctor call of this file, counted while in flight (see the last block).
+const verifies = inFlight();
+const runSetup = verifies.wrap(setupCall);
+const runDoctor = verifies.wrap(doctorCall);
 
 describe("ADR-0020 pi gate (D-NI-PI-GATE-1)", () => {
   // serial: tests call process.chdir.
@@ -1176,5 +1182,17 @@ createInterface({ input: process.stdin }).on("line", (l) => {
       assert.equal(isOwnHookCommand("context-mode hook zcode PreToolUse", "zcode"), false, "v1 command is not this marker");
       assert.equal(isOwnHookCommand(5, "zcode"), false);
     });
+  });
+});
+
+// D-HF-COPILOT-ENABLED-1 CI reds (macOS node 24 and 26: "mcp: no MCP answer before timeout" at the Copilot baseline). A
+// setup or doctor call waits on its MCP server with a 10 s timer on this process's event loop (src/setup/engine.ts
+// mcpCheck, VERIFY_TIMEOUT_MS), and runs its hook rounds as a sync spawnSync chain. Repro (kiro setup, fake server, temp
+// HOME): alone PASS in 1.5 s; with an 11 s sync hold on the same loop FAIL "no MCP answer before timeout" in 11.8 s.
+// The CLI runs one agent after another; two calls in flight in one test process share the loop, so the hook rounds of
+// one run out the MCP timer of the other on a loaded runner. Runs after every block above (top-level blocks run in order).
+describe("ADR-0020 gates: one setup verify at a time", () => {
+  test("no two setup or doctor calls of this file are in flight at once, so no hook round holds another call's MCP timer", () => {
+    assert.equal(verifies.most, 1, `${verifies.most} setup or doctor calls were in flight at once`);
   });
 });

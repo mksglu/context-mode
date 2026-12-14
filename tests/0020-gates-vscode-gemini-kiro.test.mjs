@@ -11,8 +11,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { TOOL_ORDER } from "../src/core/contracts/constants.ts";
 import { vscodeUserDirOf } from "../src/core/project/config-dir.ts";
-import { runDoctor, runSetup } from "../src/setup/index.ts";
+import { runDoctor as doctorCall, runSetup as setupCall } from "../src/setup/index.ts";
+import { inFlight } from "./_lib/timing.mjs";
 import { vscodeSettingsGate } from "../src/setup/vscode-gate.ts";
+
+// Every setup and doctor call of this file, counted while in flight (see the last block).
+const verifies = inFlight();
+const runSetup = verifies.wrap(setupCall);
+const runDoctor = verifies.wrap(doctorCall);
 
 describe("ADR-0020 VS Code gate (D-NI-VSCODE-GATE-1)", () => {
   // serial: tests call process.chdir.
@@ -434,5 +440,17 @@ rl.on("line", (l) => {
       assert.equal(after.find((e) => e.name === "context-mode-SessionStart").enabled, true);
       assert.deepEqual(after.find((e) => e.name === "my-lint"), mine);
     });
+  });
+});
+
+// D-NI-KIRO-GATE-1 CI red (macOS node 26: the baseline test, "mcp: no MCP answer before timeout", test wall 14.7 s; green
+// p50 6.4 s). A setup or doctor call waits on its MCP server with a 10 s timer on this process's event loop
+// (src/setup/engine.ts mcpCheck, VERIFY_TIMEOUT_MS), and runs its hook rounds as a sync spawnSync chain. Repro (kiro
+// setup, fake server, temp HOME): alone PASS in 1.5 s; with an 11 s sync hold on the same loop FAIL "no MCP answer
+// before timeout" in 11.8 s. The CLI runs one agent after another; two calls in flight in one test process share the
+// loop, so the hook rounds of one run out the MCP timer of the other on a loaded runner. Runs after every block above.
+describe("ADR-0020 gates: one setup verify at a time", () => {
+  test("no two setup or doctor calls of this file are in flight at once, so no hook round holds another call's MCP timer", () => {
+    assert.equal(verifies.most, 1, `${verifies.most} setup or doctor calls were in flight at once`);
   });
 });
