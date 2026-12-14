@@ -909,11 +909,20 @@ function hookCheck(row: CheckRow, env: SetupContext["env"]): Check {
   return best as Check;
 }
 
+const OPENCODE_SERVERS_KEY: readonly string[] = Object.freeze(["mcp", "servers", SERVER_KEY]);
+const OPENCODE_SERVERS_WORD = `"${OPENCODE_SERVERS_KEY[1]}"`;
 /** #1327 D-1327-CODEX-ENV-1: the config edits for a row, with the env table and env_vars list the user keeps on the codex
  *  MCP entry (other vars, Codex forwards these to the server) merged in; setup sets only its own CODEX_HOME key.
  *  #1359 D-1359-CODEX-TOOLS-1: the user's tools table (per-tool approval_mode) is kept as it is. */
 function ownConfigEdits(row: CheckRow, c: NonNullable<CheckRow["config"]>, text: string): [readonly string[], unknown][] {
   const edits = configEdits(c);
+  if (row.id === "opencode" && isObj(c.value) && text.includes(OPENCODE_SERVERS_WORD)) { // no V2 map named: no second parse
+    // #1515 D-1515-OC2-MCP-SERVERS-1: OpenCode 2 loads mcp.servers.<name> too. A local entry of ours there is the one setup
+    // checks and keeps: only its command is set, the user's other options stay, and no second entry goes to mcp.<name>.
+    let v2: unknown;
+    try { v2 = hostConfigValueAt(parseHostConfig(row.id, c.file, text, c.format), OPENCODE_SERVERS_KEY); } catch { return edits; }
+    return isObj(v2) && v2.type === c.value.type ? [[OPENCODE_SERVERS_KEY, { ...v2, command: c.value.command }], ...edits.slice(1)] : edits;
+  }
   if (row.id !== "codex" || !isObj(c.value)) return edits;
   let cur: unknown;
   try { cur = hostConfigValueAt(parseHostConfig(row.id, c.file, text, c.format), c.key); } catch { return edits; }
