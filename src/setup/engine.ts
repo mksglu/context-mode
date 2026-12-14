@@ -1734,8 +1734,10 @@ async function setupRow(row: CheckRow, ctx: SetupContext, run: Run, dryRun: bool
       run.write(row.id, e.file, raw, e.plain || raw === undefined ? e.after : withLayout(e.after, hostLayout(raw)), e);
     }
     for (const args of plan.cli) {
+      const back = row.cli!.undoOf?.(args); // #1519 D-1519-CC-MARKET-UNDO-1: read before the command changes what it reads
       const r = runBin(row.cli!.bin, args, ctx.env, row.cli!.input ?? "", INSTALL_TIMEOUT_MS);
       if (!installExitOk(r.status, r.status === WIN_EXIT_CRASH && listCheck(row, ctx)?.ok === true)) throw new Error(installExitLine(row.cli!.bin, res.bin, args, r, ctx.env));
+      if (back) run.record({ agent: row.id, undo: { bin: row.cli!.bin, args: back } });
     }
     if (plan.cli.length) for (const args of row.cli!.remove) run.record({ agent: row.id, undo: { bin: row.cli!.bin, args } });
     const refreshNotes: string[] = [];

@@ -59,7 +59,7 @@ claude plugin marketplace remove context-mode
 context-mode setup --remove --agents claude-code
 ```
 
-It puts each touched file back. To remove the package too, see [Uninstall](./README.md#uninstall).
+It puts each touched file back and puts the context-mode marketplace back as it was before setup. To remove the package too, see [Uninstall](./README.md#uninstall).
 
 ## Known limits
 

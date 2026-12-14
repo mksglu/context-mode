@@ -1,11 +1,11 @@
 // src/setup/registry.ts
 // ADR-0019 section 3: one check registry, built from src/adapters/table.ts, shared by setup, doctor and upgrade.
 // Every write path is absolute and listed; every command is absolute node + absolute bundle file (never npx).
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 
 import { ADAPTERS, getAdapter } from "../adapters/table.ts";
-import { AGENT_HOME_DIR, PLUGIN_MARKETPLACE_NAME, HOST_NODE_COMMAND, HOST_PLUGINS_DIR_NAME, INSTALLED_PLUGINS_FILE, MCP_ENV_FIELD, OPENCODE_BASE_CONFIG_FILE, OWN_MCP_ENTRY, SERVER_KEY, SETUP_BACKUP_DIR_NAME, TOOL_ORDER } from "../core/contracts/constants.ts";
+import { AGENT_HOME_DIR, CLAUDE_MARKETPLACES_KEY, KNOWN_MARKETPLACES_FILE, SETTINGS_FILE, PLUGIN_MARKETPLACE_NAME, HOST_NODE_COMMAND, HOST_PLUGINS_DIR_NAME, INSTALLED_PLUGINS_FILE, MCP_ENV_FIELD, OPENCODE_BASE_CONFIG_FILE, OWN_MCP_ENTRY, SERVER_KEY, SETUP_BACKUP_DIR_NAME, TOOL_ORDER } from "../core/contracts/constants.ts";
 import type { AgentId, AdapterRow, HostConfigFormat } from "../core/contracts/types.ts";
 import { claudeDirOf, claudeProfileEnv, copilotDirOf, geminiDirOf, kiroDirOf, opencodeCacheDirOf, opencodeDirOf, ownMcpFileOf } from "../core/project/config-dir.ts";
 import { opencodeConfigFile, ownMcpValue } from "../core/ops/host-config.ts";
@@ -104,7 +104,10 @@ function skillDirPrefixes(dirPath: string): string[] {
 
 export interface HostCopy { host: string; bin: string; plugin: string; file: string; refresh: string[]; /** #1338: the host command that fetches the marketplace's newest listing; `plugin update` reads that listing, so it runs first. */ marketplace: string[]; /** #1338: env words (CLAUDE_CONFIG_DIR=...) that point a copied command at the profile setup found; "" for the default profile. */ profile: string; /** D-CC-HOOKS-RUN-1: the host command that enables a listed but disabled plugin (its hooks run only when enabled). */ enable: string[]; }
 
-export interface CliPlan { bin: string; install: string[][]; remove: string[][]; input?: string; }
+export interface CliPlan { bin: string; install: string[][]; remove: string[][]; input?: string;
+  /** #1519 D-1519-CC-MARKET-UNDO-1: the host command that undoes one install command, read just before that command runs
+   *  and recorded right after it passes; none: that command leaves nothing to undo. */
+  undoOf?: (args: readonly string[]) => string[] | undefined; }
 
 export interface CheckRow {
   id: AgentId;
@@ -246,7 +249,8 @@ function cliFor(ctx: SetupContext, id: AgentId): CliPlan | undefined {
   const s = serverCmd(ctx, id);
   switch (id) {
     case "claude-code":
-      return { bin: "claude", install: [["plugin", "marketplace", "add", ctx.pkgDir], ["plugin", "install", PLUGIN_ID]], remove: [["plugin", "uninstall", PLUGIN_ID]] };
+      return { bin: "claude", install: [["plugin", "marketplace", "add", ctx.pkgDir], ["plugin", "install", PLUGIN_ID]], remove: [["plugin", "uninstall", PLUGIN_ID]],
+        undoOf: (args) => (args[1] === "marketplace" ? claudeMarketplaceUndo(ctx) : undefined) };
     // D-INST-1: `extensions install <dir>` waits on a trust prompt even with --consent; `link` does not (ADR-0019 section 3).
     // Qwen has no consent flag, so its risk prompt gets `y` on stdin.
     case "gemini": return { bin: "gemini", install: [["extensions", "link", ctx.pkgDir, "--consent"]], remove: [["extensions", "uninstall", SERVER_KEY]] };
@@ -257,6 +261,31 @@ function cliFor(ctx: SetupContext, id: AgentId): CliPlan | undefined {
     case "omp": return { bin: "omp", install: [["plugin", "install", SERVER_KEY]], remove: [["plugin", "uninstall", SERVER_KEY]] };
     default: return undefined;
   }
+}
+
+/** #1519 D-1519-CC-MARKET-UNDO-1: `claude plugin marketplace add <pkgDir>` adds the context-mode marketplace, or points the
+ *  user's one at pkgDir ("To undo, add the previous source again"). Its undo, read before it runs, with the host's own
+ *  commands: no context-mode marketplace -> remove it; another source -> add that source again; the same source, or one
+ *  setup cannot name as an add argument -> nothing (the user's marketplace is never removed). */
+function claudeMarketplaceUndo(ctx: SetupContext): string[] | undefined {
+  const dir = claudeDirOf(ctx.env, ctx.home);
+  const read = (file: string): Record<string, unknown> | null | undefined => { // undefined: no file; null: a file setup cannot read
+    if (!existsSync(file)) return undefined;
+    try { const v = JSON.parse(readFileSync(file, "utf8")) as unknown; return v !== null && typeof v === "object" ? v as Record<string, unknown> : null; } catch { return null; }
+  };
+  const settings = read(path.join(dir, SETTINGS_FILE));
+  const known = read(path.join(dir, HOST_PLUGINS_DIR_NAME, KNOWN_MARKETPLACES_FILE));
+  if (settings === null || known === null) return undefined;
+  const extra = settings?.[CLAUDE_MARKETPLACES_KEY] as Record<string, unknown> | undefined;
+  const had = (extra?.[PLUGIN_MARKETPLACE_NAME] ?? known?.[PLUGIN_MARKETPLACE_NAME]) as { source?: Record<string, unknown> } | undefined;
+  if (had === undefined) return ["plugin", "marketplace", "remove", PLUGIN_MARKETPLACE_NAME];
+  const src = had?.source ?? {};
+  if (src.ref !== undefined || (src.source === "github" && src.path !== undefined)) return undefined; // no add argument holds these
+  const arg = src.source === "directory" || src.source === "file" ? src.path : src.source === "github" ? src.repo : src.source === "git" || src.source === "url" ? src.url : undefined;
+  if (typeof arg !== "string" || arg === "") return undefined;
+  const real = (p: string): string => { try { return realpathSync(p); } catch { return p; } };
+  if (arg === ctx.pkgDir || real(arg) === real(ctx.pkgDir)) return undefined;
+  return ["plugin", "marketplace", "add", arg];
 }
 
 /** D-US-1: Claude Code copies the plugin to ~/.claude/plugins/cache/<marketplace>/context-mode/<version> and records the
