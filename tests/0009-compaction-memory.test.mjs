@@ -26,6 +26,7 @@ import { ftsInsert, insertUnits, queryUnits } from "../src/core/store/fts.ts";
 import { indexText } from "../src/core/index/text.ts";
 import { createHash } from "node:crypto";
 import { getAdapter } from "../src/adapters/table.ts";
+import { pairMs, spin } from "./_lib/timing.mjs";
 
 describe("ADR-0009 section 1: journal, ported v1 session-journal cases", { concurrency: CONC }, () => {
   // [W1-session-journal] Ported from tests/session/{extract-git-commit,parse-git-invocation}.test.ts.
@@ -1140,6 +1141,22 @@ describe("ADR-0009 section 7: memory recall", { concurrency: CONC }, () => {
     }
   });
 
+  // The two CI reds of the test above (ubuntu node 26: 82.07 / 47.79 ms = 1.72, and 25.18 / 35.73 ms = 0.705; CI ratio
+  // 0.52-0.58, local 0.29-0.31) were load bursts on the withOthers calls alone: the two series of 15 ran one after the
+  // other. Seam: the ratio measure (tests/_lib/timing.mjs pairMs), with calls of a known cost (this session 1 ms,
+  // store-wide 2 ms: ratio 0.5, the CI ratio) and a runner burst of 8 ms on 8 calls in a row, at every place in the run.
+  // A session-scoped query keeps its ratio under 0.7 wherever the burst lands; a store-wide scan (1.0) still fails.
+  test("#1401 recall/session-scoped-units measure: a load burst on 8 calls in a row does not decide the this-session/store-wide ratio", () => {
+    const red = [];
+    for (let from = 0; from <= 22; from += 4) {
+      let k = 0;
+      const call = (ms) => () => { const i = k++; spin(ms + (i >= from && i < from + 8 ? 8 : 0)); };
+      const { a: withOthers, b: storeWide } = pairMs(call(1), call(2), 15);
+      if (!(withOthers < storeWide * 0.7)) red.push(`burst on calls ${from}-${from + 7}: this session ${withOthers.toFixed(2)} ms, store-wide ${storeWide.toFixed(2)} ms`);
+    }
+    assert.deepEqual(red, []);
+  });
+
   // #1455 (@Lcstyle): a long session on a large store (700k-940k units of one session) waited 4-15 s per prompt for the
   // UserPromptSubmit recall. queryUnits tested session_id (an UNINDEXED column) and the compaction boundary (the sources
   // row) in the WHERE clause, so SQLite read the content row of every match before it ranked: the cost grew with the
@@ -1291,6 +1308,22 @@ describe("ADR-0009 section 7: memory recall", { concurrency: CONC }, () => {
       closeDb(db);
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  // The one CI red of the test above (macOS node 24: bounded 234.9 ms, full ranking 118.4 ms; local ratio 0.18-0.22) was a
+  // load burst on the bounded calls alone: the two series ran one after the other, so a burst over a few calls in a row
+  // moved one median and not the other. Seam: the ratio measure (tests/_lib/timing.mjs pairMs), with calls of a known
+  // cost (full 6 ms, bounded 1.5 ms: ratio 0.25, the local ratio) and a runner burst of 30 ms on 4 calls in a row, at
+  // every place in the run. A correct ranking keeps its ratio under 1/2 wherever the burst lands.
+  test("#1504 recall/rank-deadline measure: a load burst on 4 calls in a row does not decide the bounded/full ratio", () => {
+    const red = [];
+    for (let from = 0; from <= 6; from += 2) {
+      let k = 0;
+      const call = (ms) => () => { const i = k++; spin(ms + (i >= from && i < from + 4 ? 30 : 0)); };
+      const { a: full, b: bounded } = pairMs(call(6), call(1.5), 5);
+      if (!(bounded < full / 2)) red.push(`burst on calls ${from}-${from + 3}: bounded ${bounded.toFixed(1)} ms, full ranking ${full.toFixed(1)} ms`);
+    }
+    assert.deepEqual(red, []);
   });
 });
 
