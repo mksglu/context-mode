@@ -931,6 +931,55 @@ describe("ADR-0007 call shape on every host", () => {
     }
   });
 
+  // D-WIN-EXIT-1 open item, T-F5 (CI probe run 49312616594: 1 in 350 Windows closes over 2000 ms). The trace of all 4 slow
+  // closes: the own-call journal row of a cancelled ctx_execute was in its COMMIT (one WAL fsync, synchronous FULL) when
+  // stdin EOF came; that COMMIT took 1.6-4.6 s on the main thread, so 'end' and SIGTERM waited for it. The preload stands
+  // in for that disk on every OS: the COMMIT of the ctx_execute journal row sleeps 3 s. GP9 holds with the write in
+  // flight, and a row committed before it survives (ADR-0002 transaction model: a COMMIT that has not ended leaves no row).
+  test("[D-WIN-EXIT-1] GP9: a journal COMMIT in flight at stdin EOF on a 3 s disk still exits in 2 s; the committed row survives", { timeout: 60000 }, async (t) => {
+    const work = join(root, "win-exit-inflight");
+    mkdirSync(work);
+    execFileSync("git", ["init", "-q", work]);
+    const mark = join(root, "inflight-commit-started");
+    const preload = join(root, "slow-journal-commit.mjs");
+    writeFileSync(preload, [
+      "import { DatabaseSync, StatementSync } from 'node:sqlite';",
+      "import { writeFileSync } from 'node:fs';",
+      "let row = false;",
+      "const nap = new Int32Array(new SharedArrayBuffer(4));",
+      "const run = StatementSync.prototype.run;",
+      "StatementSync.prototype.run = function (...a) { if (this.sourceSQL.startsWith('INSERT INTO events') && a[4] === 'ctx_execute') row = true; return run.apply(this, a); };",
+      "const exec = DatabaseSync.prototype.exec;",
+      "DatabaseSync.prototype.exec = function (sql) { if (row && sql === 'COMMIT') { row = false; writeFileSync(" + JSON.stringify(mark) + ", 'x'); Atomics.wait(nap, 0, 0, 3000); } return exec.call(this, sql); };",
+    ].join("\n"));
+    const env = { HOME: root, USERPROFILE: root, NODE_OPTIONS: "--import=" + pathToFileURL(preload).href };
+    const projects = join(root, ".context-mode", "projects");
+    const had = existsSync(projects) ? readdirSync(projects) : [];
+    const client = spawnBundle(join(bundleDir, "server.mjs"), env, ["--agent", "opencode"], { cwd: work });
+    t.after(() => client.kill());
+    await client.request("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "win-exit-inflight", version: "0" } }); // id 1
+    const r = await client.request("tools/call", { name: "ctx_index", arguments: { content: "WIN_INFLIGHT_CANARY value=1457", source: "win-exit" } }); // id 2
+    assert.notEqual(r.isError, true, r.content[0].text);
+    // T-F5: a ctx_execute with a live child, cancelled; its journal row is written after the tree kill. id 3.
+    client.request("tools/call", { name: "ctx_execute", arguments: { language: "javascript", code: "setInterval(() => {}, 1000)" } }).catch(() => {});
+    await new Promise((res) => setTimeout(res, 300));
+    client.notify("notifications/cancelled", { requestId: 3 });
+    const t0 = Date.now();
+    while (!existsSync(mark) && Date.now() - t0 < 15000) await new Promise((res) => setTimeout(res, 5));
+    assert.ok(existsSync(mark), "the ctx_execute journal COMMIT is in flight when stdin ends");
+    await client.close(); // throws "bundle did not exit in 2000ms" when the exit waits on the in-flight COMMIT
+    const key = readdirSync(projects).filter((d) => !had.includes(d));
+    assert.equal(key.length, 1, key.join(","));
+    const db = new DatabaseSync(join(projects, key[0], "context.db"));
+    try {
+      assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
+      const row = db.prepare("SELECT count(*) AS n FROM events WHERE tool = 'ctx_index'").get();
+      assert.equal(row.n, 1, "the row committed before EOF survives the exit");
+    } finally {
+      db.close();
+    }
+  });
+
   // D-ORPHAN-WAL-1 (tester, published next.34): "With the main DB deliberately removed and WAL left, doctor just repeats
   // 'run ctx_doctor'." A server is killed with rows still in its WAL, then only context.db goes away.
   async function orphanProject(name) {
