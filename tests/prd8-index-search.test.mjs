@@ -1611,6 +1611,64 @@ describe("PRD-v2 section 8: stage 1 (concurrent)", { concurrency: CONC }, () => 
         const out = highlight(body, "postgress", C.SNIPPET_MAX_BYTES);
         assert.ok(out.includes(target), out.slice(0, 200));
       });
+
+      // #1523: the store matches with porter + unicode61 remove_diacritics 2 (D-SEARCH-3, V24). The window
+      // must sit on the row word the tokenizer matched, as v1 did from FTS5 highlight() offsets.
+      const buildLog = (n) => Array.from({ length: n }, (_, i) => `[10:00:${String(i).padStart(2, "0")}] INFO step ${i} ok: compiled module m${i}.js in ${10 + i} ms`).join("\n");
+
+      test("[search-L5] a stem hit places the window on the stemmed row word (failing finds failed) (#1523)", () => {
+        const target = "[10:00:41] ERROR step 41 failed: module m41.js exited 1";
+        const body = buildLog(40) + "\n" + target;
+        assert.ok(bytes(body) > C.SNIPPET_MAX_BYTES);
+        const out = highlight(body, "failing", C.SNIPPET_MAX_BYTES);
+        assert.ok(out.includes(target), out.slice(0, 200));
+        assert.ok(bytes(out) <= C.SNIPPET_MAX_BYTES);
+        assert.ok(body.includes(out), "snippet is one contiguous slice of the stored text");
+      });
+
+      test("[search-L5] an accent-folded hit places the window on the accented row word, both ways (#1523)", () => {
+        const target = "[10:00:41] ERREUR étape 41: échec du déploiement";
+        const body = buildLog(40) + "\n" + target;
+        const out = highlight(body, "deploiement", C.SNIPPET_MAX_BYTES);
+        assert.ok(out.includes(target), out.slice(0, 200));
+        assert.ok(bytes(out) <= C.SNIPPET_MAX_BYTES);
+        const plain = "[10:00:41] ERREUR etape 41: echec du deploiement";
+        const out2 = highlight(buildLog(40) + "\n" + plain, "déploiement", C.SNIPPET_MAX_BYTES);
+        assert.ok(out2.includes(plain), out2.slice(0, 200));
+      });
+
+      test("[search-L5] one query word as typed and one by stem: the line with both wins (#1523)", () => {
+        const target = "[10:00:41] ERROR build step 41 failed: module m41.js exited 1";
+        const body = "build ok\n" + buildLog(40) + "\n" + target;
+        const out = highlight(body, "build failing", C.SNIPPET_MAX_BYTES);
+        assert.ok(out.includes(target), out.slice(0, 200));
+        assert.ok(bytes(out) <= C.SNIPPET_MAX_BYTES);
+      });
+
+      test("[search-L5] ftsQuery: a stem or accent hit returns the matched line in its snippet (#1523)", async () => {
+        const root = mkdtempSync(join(tmpdir(), "cm-snip-stem-"));
+        const projectKey = "d".repeat(16);
+        const project = { projectKey, projectDir: join(root, "projects", projectKey), dbPath: join(root, "projects", projectKey, "context.db"),
+          worktree: root, containmentRoot: root, agent: "claude-code", source: "env:CLAUDE_PROJECT_DIR" };
+        const db = await openDb(project);
+        try {
+          const stem = "[10:00:41] ERROR step 41 failed: module m41.js exited 1";
+          const accent = "[10:00:42] ERREUR étape 42: échec du déploiement";
+          const text = buildLog(25) + "\n" + stem + "\n" + buildLog(25) + "\n" + accent;
+          assert.ok(bytes(text) <= C.MAX_CHUNK_BYTES, String(bytes(text)));
+          ftsInsert(db, { projectKey: project.projectKey, sessionId: "s1", worktree: root, agent: "claude-code", kind: "content", label: "build.log", bytes: 0, chunkCount: 1, createdAt: Date.now() },
+            [{ ord: 0, text, bytes: bytes(text) }]);
+          for (const [q, want] of [["failing", stem], ["deploiement", accent]]) {
+            const hits = ftsQuery(db, q, "project", project, "s1", 10, 0);
+            assert.equal(hits.length, 1, q);
+            assert.ok(hits[0].snippet.includes(want), `${q}: ${hits[0].snippet.slice(0, 200)}`);
+            assert.ok(bytes(hits[0].snippet) <= C.SNIPPET_MAX_BYTES, q);
+          }
+        } finally {
+          closeDb(db);
+          rmSync(root, { recursive: true, force: true });
+        }
+      });
     });
 
     // Moved from tests/store/words.test.mjs
