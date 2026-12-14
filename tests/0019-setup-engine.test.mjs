@@ -1446,6 +1446,32 @@ exit 1`);
     assert.equal(doc.agents[0].status, "SKIPPED", JSON.stringify(doc.agents[0], null, 2));
   });
 
+  // #1514 (win32-x64, 2.2.20): "copilot mcp add ... exited 1: error: Invalid command format. Did you mean: copilot -p ..."
+  // (rolled back), host "copilot.cmd 0.0.353". The real Copilot CLI 0.0.353 has no `mcp` subcommand: `copilot mcp list`
+  // exits 1 with the text below (live, temp HOME), and `copilot --version` prints "0.0.353". The host is older than the
+  // `copilot mcp add` install (ADR-0023); its own update is the fix (D-SETUP-HOST-BROKEN-1).
+  const COPILOT_0_0_353 = (args) => `error: Invalid command format.\n\nDid you mean: copilot -p "${args}"\n\nFor non-interactive mode, use the -p or --prompt option.\nTry 'copilot --help' for more information.`;
+  test("[#1514] setup and doctor: a Copilot CLI with no mcp subcommand (0.0.353) is SKIPPED with npm install -g @github/copilot and its own line, nothing written, no mcp add, run exit 0 (D-SETUP-HOST-BROKEN-1)", SKIP_SH_1413, async (t) => {
+    const s = sandbox(t);
+    const log = path.join(s.root, "copilot.log");
+    const said = put(path.join(s.root, "copilot-0.0.353.txt"), COPILOT_0_0_353("mcp list") + "\n");
+    fakeBin(s.root, "copilot", `echo "$@" >> "${log}"
+if [ "$1" = "--version" ]; then printf '0.0.353\\nCommit: f8fd3e3\\n'; exit 0; fi
+cat "${said}" >&2
+exit 1`);
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["copilot-cli"], runId: "r" });
+    const a = res.agents[0];
+    assert.equal(a.status, "SKIPPED", JSON.stringify(a, null, 2));
+    assert.equal(a.rolledBack, undefined, JSON.stringify(a, null, 2));
+    assert.ok(a.reason.includes("npm install -g @github/copilot") && a.reason.includes("Invalid command format"), a.reason);
+    assert.equal(res.exitCode, 0);
+    assert.equal(existsSync(path.join(s.home, ".copilot")), false, "nothing written for a host with no mcp subcommand");
+    assert.equal(readFileSync(log, "utf8").includes("mcp add"), false, readFileSync(log, "utf8"));
+    const doc = (await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["copilot-cli"] })).agents[0];
+    assert.equal(doc.status, "SKIPPED", JSON.stringify(doc, null, 2));
+    assert.ok(doc.reason.includes("npm install -g @github/copilot"), doc.reason);
+  });
+
   // D-SETUP-COPILOT-SHIM-1 (#1360, dup #1361): VS Code puts its own `copilot` launcher on PATH (microsoft/vscode
   // copilot_shim, Linux /usr/bin/copilot). With no Copilot CLI installed and no terminal it prints "GitHub Copilot CLI
   // was not found. ..." and exits 127 (app.rs l.42, l.485). That is a missing host, not a setup fault of ours: SKIPPED
