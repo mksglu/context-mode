@@ -3068,6 +3068,48 @@ createInterface({ input: process.stdin }).on("line", (l) => {
     }
     assert.deepEqual(bad, []);
   });
+
+  // #1509 (2.2.20): ctx_doctor "D3 host config FAIL: wrong: MCP entry. Fix: context-mode setup --agents copilot-cli" right
+  // after setup passed, and the fix ran the same setup again. Setup installs Copilot CLI's MCP server with its own
+  // `copilot mcp add` (ADR-0023), which writes <COPILOT_HOME or ~/.copilot>/mcp-config.json; the live Copilot CLI
+  // 1.0.125 (temp HOME) wrote the entry below. D3 reads that entry, the one Copilot CLI loads.
+  function fakeCopilotMcp(s) {
+    const write = path.join(s.root, "copilot-mcp-add.mjs");
+    writeFileSync(write, `import { mkdirSync, writeFileSync } from "node:fs"; import { dirname } from "node:path";
+const [file, command, ...args] = process.argv.slice(2);
+mkdirSync(dirname(file), { recursive: true });
+writeFileSync(file, JSON.stringify({ mcpServers: { "context-mode": { tools: ["*"], type: "local", command, args } } }, null, 2));\n`);
+    writeFileSync(path.join(s.root, "bin", "copilot"), `#!/bin/sh
+f="\${COPILOT_HOME:-$HOME/.copilot}/mcp-config.json"
+case "$1 $2" in
+  "mcp list") if grep -q '"context-mode"' "$f" 2>/dev/null; then printf 'User servers:\\n  context-mode (local)\\n'; else echo "No MCP servers configured."; fi ;;
+  "mcp add") shift 3; [ "$1" = "--" ] && shift; "${process.execPath}" "${write}" "$f" "$@" ;;
+  "mcp remove") rm -f "$f" ;;
+esac
+exit 0
+`, { mode: 0o755 });
+  }
+
+  test("[#1509] copilot-cli: setup --agents copilot-cli, then D3 PASS on the entry `copilot mcp add` wrote; an entry for another agent or none names the MCP entry", { skip: process.platform === "win32" && "fake agent binaries are sh scripts" }, async (t) => {
+    for (const copilotHome of [undefined, "copilot-home"]) {
+      const s = sandbox(t);
+      fakeCopilotMcp(s);
+      const env = copilotHome === undefined ? s.env : { ...s.env, COPILOT_HOME: path.join(s.root, copilotHome) };
+      const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env, agents: ["copilot-cli"], runId: "r1" });
+      assert.equal(res.exitCode, 0, JSON.stringify(res.agents));
+      const file = path.join(env.COPILOT_HOME ?? path.join(s.home, ".copilot"), "mcp-config.json");
+      assert.ok(existsSync(file), "copilot mcp add wrote " + file);
+      const row = getAdapter("copilot-cli");
+      const d3 = await asServer(s.pkgDir, () => checkHostConfig(row, env, s.home));
+      assert.deepEqual([d3.status, d3.detail], ["PASS", "ok"], `COPILOT_HOME ${copilotHome}`);
+      const doc = JSON.parse(readFileSync(file, "utf8"));
+      doc.mcpServers["context-mode"].args = doc.mcpServers["context-mode"].args.map((a) => a === "copilot-cli" ? "gemini" : a);
+      writeFileSync(file, JSON.stringify(doc, null, 2));
+      assert.equal((await asServer(s.pkgDir, () => checkHostConfig(row, env, s.home))).detail, "wrong: MCP entry");
+      writeFileSync(file, JSON.stringify({ mcpServers: {} }));
+      assert.equal((await asServer(s.pkgDir, () => checkHostConfig(row, env, s.home))).detail, "wrong: MCP entry");
+    }
+  });
 });
 
 describe("ADR-0010 ctx_doctor agent issue path (D-DOCTOR-ISSUE-1)", { concurrency: CONC }, () => {
