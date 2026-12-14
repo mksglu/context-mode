@@ -1697,6 +1697,16 @@ exit 0`);
     `Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'get-ripgrep' imported from ${from}`,
     "    at Object.getPackageJSONURL (node:internal/modules/package_json_reader:343:9)", "    at packageResolve (node:internal/modules/esm/resolve:751:25)",
     "    at ModuleJob.syncLink (node:internal/modules/esm/module_job:277:33) {", "  code: 'ERR_MODULE_NOT_FOUND'", "}", "", "Node.js v26.13.1"].join(eol);
+  // #1522 (codex 2.2.20, darwin-arm64): setup said "codex FAIL list: codex mcp get context-mode --json does not find
+  // context-mode: Error: spawn .../@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/codex/codex ENOENT" (rolled
+  // back). The @openai/codex launchers before the "Missing optional dependency" check (0.130.0 here) spawn
+  // vendor/<triple>/codex/codex without a look first; with the binary gone, Node's spawn fails and the launcher prints the
+  // error object to stderr and exits 1. Codex never ran. Text as @openai/codex 0.130.0 bin/codex.js printed it on node
+  // v26.8.1 in a temp prefix with an empty vendor dir, path as the reporter's Homebrew prefix.
+  const SPAWN_NO_BINARY = (eol, file) => [`Error: spawn ${file} ENOENT`, "    at ChildProcess._handle.onexit (node:internal/child_process:286:19)",
+    "    at onErrorNT (node:internal/child_process:524:16)", "    at process.processTicksAndRejections (node:internal/process/task_queues:90:21) {",
+    "  errno: -2,", "  code: 'ENOENT',", `  syscall: 'spawn ${file}',`, `  path: '${file}',`, "  spawnargs: [ 'mcp', 'get', 'context-mode', '--json' ]", "}"].join(eol);
+  const CODEX_DARWIN_BIN = "/opt/homebrew/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/codex/codex";
   /** A host launcher that Node stops before the host runs, in its own dir (dir: path parts under the sandbox root). */
   const crashAt = (s, dir, name, log, text) => {
     const d = path.join(s.root, ...dir);
@@ -1716,6 +1726,8 @@ exit 0`);
       "npm install -g @google/gemini-cli@latest", "Cannot find package 'get-ripgrep'", [".gemini"]],
     ["#1488", "gemini", ["home", ".bun", "bin"], "\n", ESM_NO_PACKAGE("\n", "/home/u/.bun/install/global/node_modules/@google/gemini-cli-core/dist/src/tools/ripGrep.js"),
       "bun add -g @google/gemini-cli@latest", "Cannot find package 'get-ripgrep'", [".gemini"]],
+    ["#1522", "codex", ["npm", "bin"], "\n", SPAWN_NO_BINARY("\n", CODEX_DARWIN_BIN),
+      "npm install -g @openai/codex@latest", `Error: spawn ${CODEX_DARWIN_BIN} ENOENT`, [".codex", "config.toml"]],
   ];
   for (const [issue, id, dir, eol, text, fix, cause, written] of HOST_NO_START) {
     test(`[${issue}] setup and doctor: a ${id} that Node stops before it runs (${dir.join("/")}) is SKIPPED with ${fix} and the host's own line, nothing written (D-SETUP-HOST-BROKEN-1)`, SKIP_SH_1413, async (t) => {
