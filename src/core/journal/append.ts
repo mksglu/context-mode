@@ -1,6 +1,7 @@
 // impl/02 §10, impl/00 §4 signature (DEVIATIONS D-M1-1), ADR-0009 §0: the one journal write path.
 // The server calls it for its own ctx_* calls; hooks call it for host tools. No retry. The only dedup is
 // the store-level cost-row index (D-M5-arch-2).
+import type { SQLInputValue } from "node:sqlite";
 import type { DbHandle, NewJournalRow, ProjectContext, ToolContext, ToolReply } from "../contracts/types.ts";
 import { withWrite } from "../store/db.ts";
 
@@ -14,24 +15,33 @@ const INSERT_SQL = "INSERT INTO " + COLUMNS;
 const INSERT_COST_SQL = "INSERT OR IGNORE INTO " + COLUMNS;
 const COST_SEQ_SQL = "SELECT seq FROM events WHERE kind = 'cost' AND session_id = ? AND turn = ?";
 
+/** The statements of one events row: the INSERT with its arguments, and for a `cost` row the SELECT of the kept row's
+ * seq (D-M5-arch-2). created_at and accessed_at sit at NOW_ARGS. appendEvent and the server's journal writer thread
+ * (D-WIN-EXIT-2, journal/writer.ts) run these same statements. */
+export interface EventInsert { sql: string; args: SQLInputValue[]; keptSql?: string; keptArgs?: SQLInputValue[] }
+export const NOW_ARGS: readonly number[] = [14, 15];
+
+export function eventInsert(row: NewJournalRow, now: number): EventInsert {
+  const isCost = row.kind === "cost";
+  const args: SQLInputValue[] = [
+    row.session_id, row.worktree, row.agent, row.kind, row.tool, row.key, row.path, row.ok,
+    row.exit_code, row.bytes, row.body, row.turn, row.sandbox_bytes, row.returned_bytes, now, now, row.subagent ?? null,
+    row.call_id ?? null,
+  ];
+  return isCost ? { sql: INSERT_COST_SQL, args, keptSql: COST_SEQ_SQL, keptArgs: [row.session_id, row.turn] } : { sql: INSERT_SQL, args };
+}
+
 /** Insert one events row and return its seq. A duplicate `cost` row returns the kept row's seq.
  * withWrite errors propagate unchanged. */
 export function appendEvent(db: DbHandle, row: NewJournalRow, at?: number): number {
   return withWrite(db, (h) => {
     // created_at is taken inside the write, so two writers never disagree on clock source (§10 step 1).
     // D-1401-SPOOL-1: a spooled hook row keeps the time the hook took it (`at`), not the drain time.
-    const now = at ?? Date.now();
-    const isCost = row.kind === "cost";
-    const res = h.raw
-      .prepare(isCost ? INSERT_COST_SQL : INSERT_SQL)
-      .run(
-        row.session_id, row.worktree, row.agent, row.kind, row.tool, row.key, row.path, row.ok,
-        row.exit_code, row.bytes, row.body, row.turn, row.sandbox_bytes, row.returned_bytes, now, now, row.subagent ?? null,
-        row.call_id ?? null,
-      );
+    const ins = eventInsert(row, at ?? Date.now());
+    const res = h.raw.prepare(ins.sql).run(...ins.args);
     // Read inside the same transaction, before commit (§10 step 3).
-    if (res.changes === 1) return Number(res.lastInsertRowid);
-    const kept = h.raw.prepare(COST_SEQ_SQL).get(row.session_id, row.turn) as { seq: number };
+    if (res.changes === 1 || ins.keptSql === undefined) return Number(res.lastInsertRowid);
+    const kept = h.raw.prepare(ins.keptSql).get(...(ins.keptArgs ?? [])) as { seq: number };
     return kept.seq;
   });
 }

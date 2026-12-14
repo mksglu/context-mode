@@ -14,7 +14,8 @@ import {
 } from "../core/contracts/constants.ts";
 import { CtxError } from "../core/contracts/errors.ts";
 import type { DbHandle, ProjectContext, ToolContext, ToolReply } from "../core/contracts/types.ts";
-import { appendEvent, ownCallRow } from "../core/journal/append.ts";
+import { ownCallRow } from "../core/journal/append.ts";
+import { journalWriter } from "../core/journal/writer.ts";
 import { installExitGuard } from "../core/lifecycle/exit.ts";
 import { resolveConfigDir } from "../core/project/config-dir.ts";
 import { resolveProject, resolveProjectFrom } from "../core/project/resolve.ts";
@@ -285,6 +286,10 @@ export async function startServer(argv: string[], env: NodeJS.ProcessEnv): Promi
   const pending = new Map<string, Promise<DbHandle>>(); // dbPath -> open in progress or done
   const held: DbHandle[] = [];
   let cleaned = false; // D-M1-11: cleanup runs once per process, never on a timer
+  // D-WIN-EXIT-2: the own-call rows, off the main thread. Its thread boots now (about 15 ms on its own thread, 0.2 ms
+  // here), so the first call's row does not wait for it.
+  const writer = journalWriter();
+  if (!degraded) writer.start();
 
   // §5 step 6b, D-M1-11, D-M1-T7-1: openDb, then cleanupProject (before our own owner file, else
   // its live-owner check always sees us), then writeOwnerPid, then sweepDeadProjects.
@@ -300,6 +305,7 @@ export async function startServer(argv: string[], env: NodeJS.ProcessEnv): Promi
       throw err;
     }
     held.push(db);
+    writer.open(db.path); // D-WIN-EXIT-2: the writer's connection opens while the first call runs
     if (!cleaned) {
       cleaned = true;
       sweepDeadProjects(configDir);
@@ -332,10 +338,11 @@ export async function startServer(argv: string[], env: NodeJS.ProcessEnv): Promi
   }
 
   // impl/00 §5.2 step 5, ADR-0009 §0: one journal row per own call (D-M1-10).
+  // D-WIN-EXIT-2: the row's COMMIT (one WAL fsync) runs on the writer thread, so stdin EOF never waits for it (GP9).
   async function journal(project: ProjectContext, ctx: ToolContext, name: string, reply: ToolReply): Promise<void> {
     const db = await ownDb(project);
     await settled(db.path); // D-1457-AFTER-REPLY-1: never the main thread in SQLite's busy wait on our own build
-    appendEvent(db, ownCallRow(project, ctx, name, reply));
+    await writer.append(db.path, ownCallRow(project, ctx, name, reply));
   }
 
   // §5 steps 5-7: stateless dispatch; ToolContext is built fresh from each request.
