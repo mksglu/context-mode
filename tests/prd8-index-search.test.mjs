@@ -1901,13 +1901,6 @@ describe("PRD-v2 section 8: stage 1 (concurrent)", { concurrency: CONC }, () => 
 
 
 
-      function ctxFor(root) {
-        return {
-          project: { projectKey: "1".repeat(16), projectDir: join(root, "projects", "1".repeat(16)), dbPath: join(root, "projects", "1".repeat(16), "context.db"), worktree: root, containmentRoot: root, agent: "claude-code", source: "env:CLAUDE_PROJECT_DIR" },
-          sessionId: "s1", turn: 1, signal: new AbortController().signal,
-        };
-      }
-
       test("ctx_search is readOnly:true", () => {
         assert.equal(ctxSearch.name, "ctx_search");
         assert.equal(ctxSearch.readOnly, true);
@@ -2084,21 +2077,6 @@ describe("PRD-v2 section 8: stage 1 (concurrent)", { concurrency: CONC }, () => 
         return { ...base, project: { ...base.project, worktree, containmentRoot: root }, sessionId };
       }
 
-      // One sources row + one chunk per item, written straight into the project's one context.db.
-      async function seed(ctx, items) {
-        const db = await openDb(ctx.project);
-        try {
-          for (const it of items) {
-            ftsInsert(db, {
-              projectKey: ctx.project.projectKey, sessionId: it.sessionId, worktree: it.worktree, agent: "claude-code",
-              kind: "content", label: it.label, bytes: 0, chunkCount: 1, createdAt: it.createdAt ?? Date.now(),
-            }, [{ ord: 0, text: it.text, bytes: Buffer.byteLength(it.text, "utf8") }]);
-          }
-        } finally {
-          closeDb(db);
-        }
-      }
-
       function hitLabels(text) {
         const out = [];
         for (const line of text.split("\n")) {
@@ -2182,49 +2160,6 @@ describe("PRD-v2 section 8: stage 1 (concurrent)", { concurrency: CONC }, () => 
           assert.deepEqual(hitLabels(out.text), ["both"]);
         } finally {
           rmSync(root, { recursive: true, force: true });
-        }
-      });
-
-      test("[M2] GP5/fts-highlight-bytecap", async () => {
-        const root = mkdtempSync(join(tmpdir(), "cm-r6d-"));
-        try {
-          const ctx = ctxFor(root);
-          const row = ("needle <b>&</b> 😀 " + "x".repeat(80) + " ").repeat(52000);
-          assert.ok(Buffer.byteLength(row, "utf8") >= 5 * 1024 * 1024);
-          await seed(ctx, [{ sessionId: "s1", worktree: root, label: "big", text: row }]);
-          const t0 = performance.now();
-          const out = await ctxSearch.handler({ queries: ["needle"] }, ctx);
-          const ms = performance.now() - t0;
-          assert.ok(ms < 1000, "ctx_search took " + ms + " ms");
-          assert.equal(out.isError, false);
-          assert.ok(Buffer.byteLength(out.text, "utf8") <= C.OUTPUT_CAP);
-          const line = out.text.split("\n").find((l) => l.startsWith("big #0: "));
-          const snippet = line.slice("big #0: ".length);
-          assert.ok(Buffer.byteLength(snippet, "utf8") <= C.SNIPPET_MAX_BYTES);
-          assert.ok(snippet.includes("needle <b>&</b> 😀"), "D-SEARCH-7: stored text, no entity encoding");
-          assert.ok(row.includes(snippet), "one contiguous slice of the stored row");
-          assert.ok(snippet.isWellFormed());
-          assert.equal(snippet, highlight(row, "needle", C.SNIPPET_MAX_BYTES));
-        } finally {
-          rmSync(root, { recursive: true, force: true });
-        }
-      });
-
-      // The 3 CI reds of the test above (macOS node 26: 1016.7, 1011.7 and 1699.4 ms; ctx_search on this row 22.7-23.4 ms
-      // on 4 builds) were sibling blocks of this file: with CONC=true their sync work ran inside the awaits of
-      // ctxSearch.handler (openDb, the journal write), and the timer counted it. Windows (CONC=1) was never red. Seam: the
-      // time measure (tests/_lib/timing.mjs quietMs), with an async call of a known cost (2 ms after one await) and a
-      // sibling burst of 60 ms inside the await of one of the first 3 calls, against a 50 ms bound (the same shape as
-      // 1000 ms against 1.7 s).
-      test("[M2] GP5/fts-highlight-bytecap measure: sibling work inside one call's await does not decide the bound", async () => {
-        for (let at = 0; at < 3; at++) {
-          let k = 0;
-          const { ms } = await quietMs(async () => {
-            const i = k++;
-            await new Promise((r) => setImmediate(r));
-            spin(2 + (i === at ? 60 : 0));
-          });
-          assert.ok(ms < 50, `sibling burst in call ${at}: ${ms.toFixed(1)} ms`);
         }
       });
 
@@ -3405,6 +3340,77 @@ describe("PRD-v2 section 8: stage 1 (concurrent)", { concurrency: CONC }, () => 
       // opencode is spawn-cwd: its MCP entry is valid and covered by the test above.
       assert.deepEqual(rows.find((r) => r.id === "opencode").config.value.command.slice(-2), ["--agent", "opencode"]);
     });
+  });
+});
+
+// ctx_search helpers of stage 1, shared with the timed block below.
+function ctxFor(root) {
+  return {
+    project: { projectKey: "1".repeat(16), projectDir: join(root, "projects", "1".repeat(16)), dbPath: join(root, "projects", "1".repeat(16), "context.db"), worktree: root, containmentRoot: root, agent: "claude-code", source: "env:CLAUDE_PROJECT_DIR" },
+    sessionId: "s1", turn: 1, signal: new AbortController().signal,
+  };
+}
+
+// One sources row + one chunk per item, written straight into the project's one context.db.
+async function seed(ctx, items) {
+  const db = await openDb(ctx.project);
+  try {
+    for (const it of items) {
+      ftsInsert(db, {
+        projectKey: ctx.project.projectKey, sessionId: it.sessionId, worktree: it.worktree, agent: "claude-code",
+        kind: "content", label: it.label, bytes: 0, chunkCount: 1, createdAt: it.createdAt ?? Date.now(),
+      }, [{ ord: 0, text: it.text, bytes: Buffer.byteLength(it.text, "utf8") }]);
+    }
+  } finally {
+    closeDb(db);
+  }
+}
+
+// D-CI-TIMING-SERIAL-1: timed ctx_search calls run here, after stage 1 and alone. With CONC=true the stage 1 blocks run their
+// sync work inside the awaits of a ctx_search call, and the call's timer counts that work: the fts-highlight-bytecap call took
+// 260-550 ms there and 32-43 ms alone (local, macOS), and 1016.7, 1011.7 and 1699.4 ms on macOS CI against 1000. win32 runs
+// stage 1 in order (CONC=1) and was never red.
+describe("PRD-v2 section 8 / ctx_search timed calls (serial)", () => {
+  test("[M2] GP5/fts-highlight-bytecap", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-r6d-"));
+    try {
+      const ctx = ctxFor(root);
+      const row = ("needle <b>&</b> 😀 " + "x".repeat(80) + " ").repeat(52000);
+      assert.ok(Buffer.byteLength(row, "utf8") >= 5 * 1024 * 1024);
+      await seed(ctx, [{ sessionId: "s1", worktree: root, label: "big", text: row }]);
+      // The lowest of 3 calls on the same store (a GC pass on the 5 MB row lands on one call); the asserts read the first reply.
+      const { ms, value: out } = await quietMs(() => ctxSearch.handler({ queries: ["needle"] }, ctx));
+      assert.ok(ms < 1000, "ctx_search took " + ms + " ms");
+      assert.equal(out.isError, false);
+      assert.ok(Buffer.byteLength(out.text, "utf8") <= C.OUTPUT_CAP);
+      const line = out.text.split("\n").find((l) => l.startsWith("big #0: "));
+      const snippet = line.slice("big #0: ".length);
+      assert.ok(Buffer.byteLength(snippet, "utf8") <= C.SNIPPET_MAX_BYTES);
+      assert.ok(snippet.includes("needle <b>&</b> 😀"), "D-SEARCH-7: stored text, no entity encoding");
+      assert.ok(row.includes(snippet), "one contiguous slice of the stored row");
+      assert.ok(snippet.isWellFormed());
+      assert.equal(snippet, highlight(row, "needle", C.SNIPPET_MAX_BYTES));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // The 3 CI reds of the test above (macOS node 26: 1016.7, 1011.7 and 1699.4 ms; ctx_search on this row 22.7-23.4 ms
+  // on 4 builds) were sibling blocks of this file: with CONC=true their sync work ran inside the awaits of
+  // ctxSearch.handler (openDb, the journal write), and the timer counted it. Windows (CONC=1) was never red. The test now
+  // runs in this serial block; for a burst that is left (GC, the runner), seam: the time measure (tests/_lib/timing.mjs
+  // quietMs), with an async call of a known cost (2 ms after one await) and a burst of 60 ms inside the await of one of
+  // the first 3 calls, against a 50 ms bound (the same shape as 1000 ms against 1.7 s).
+  test("[M2] GP5/fts-highlight-bytecap measure: sibling work inside one call's await does not decide the bound", async () => {
+    for (let at = 0; at < 3; at++) {
+      let k = 0;
+      const { ms } = await quietMs(async () => {
+        const i = k++;
+        await new Promise((r) => setImmediate(r));
+        spin(2 + (i === at ? 60 : 0));
+      });
+      assert.ok(ms < 50, `sibling burst in call ${at}: ${ms.toFixed(1)} ms`);
+    }
   });
 });
 
