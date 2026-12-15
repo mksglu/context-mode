@@ -1618,6 +1618,44 @@ exit 0`);
     }
   });
 
+  // #1535 (qwen 1.0.0-preview.2, win32-x64, 2.2.20, fingerprint de0a04974b61): setup said "qwen FAIL (rolled back) | qwen
+  // extensions link <pkg> exited 1: Main model "qfmodel" of provider "qoder" not found in its catalog. ... Run /auth to
+  // sign in again, or /model to choose another model.", and its fix line was setup again (a loop). qwen's harness checks its
+  // own model settings before the command runs (ModelNotAvailableError, QwenLM/qwen-code packages/harness/core/src/provider/
+  // impl/modelProviderManager.ts) and names its own fix. That is a host requirement with the host's own fix, so setup and
+  // doctor report SKIPPED with that fix first and the host's line (D-SETUP-HOST-BROKEN-1, as D-1467-OMP-BUN-1), and write
+  // nothing. Both shapes: every qwen command stops on the check, or only `extensions link` does (the reporter's run).
+  test("[#1535] setup and doctor: a qwen whose model is not in its catalog is SKIPPED with qwen's own /model fix and its line, nothing written (D-SETUP-HOST-BROKEN-1)", SKIP_SH_1413, async (t) => {
+    const CATALOG = 'Main model "qfmodel" of provider "qoder" not found in its catalog. Current settings: security.auth.selectedType="qoder-oauth", model.name="qfmodel". Run /auth to sign in again, or /model to choose another model.';
+    const crash = (s) => { const f = path.join(s.root, "qwen.catalog"); writeFileSync(f, CATALOG + "\n"); return `cat "${f}" >&2; exit 1`; };
+    for (const list of ["crash", "empty"]) {
+      const s = sandbox(t);
+      const log = path.join(s.root, "qwen.log");
+      const stop = crash(s);
+      for (const f of ["qwen-extension.json", path.join("hooks", "qwen.json")]) put(path.join(s.pkgDir, f), readFileSync(path.join(import.meta.dirname, "..", f), "utf8"));
+      fakeBin(s.root, "qwen", `echo "$@" >> "${log}"
+case "$1 $2" in
+  "--version ") echo "1.0.0-preview.2" ;;
+  "extensions list") ${list === "crash" ? stop : 'echo "No extensions installed."'} ;;
+  *) ${stop} ;;
+esac
+exit 0`);
+      const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["qwen"], runId: "r" });
+      const a = res.agents[0];
+      assert.equal(a.status, "SKIPPED", `${list}: ${JSON.stringify(a, null, 2)}`);
+      assert.equal(a.rolledBack, undefined, JSON.stringify(a, null, 2));
+      assert.ok(a.reason.startsWith("qwen needs a model from its catalog: run qwen, then /model"), a.reason);
+      assert.ok(a.reason.includes('Main model "qfmodel" of provider "qoder" not found in its catalog'), `the reason holds qwen's own line: ${a.reason}`);
+      assert.equal(a.fix, undefined, `no setup fix line, setup again would loop: ${a.fix}`);
+      assert.equal(res.exitCode, 0);
+      assert.equal(existsSync(path.join(s.home, ".qwen", "extensions", "context-mode")), false, "nothing written for a host that stops on its own settings");
+      if (list === "empty") continue;
+      const doc = await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["qwen"] });
+      assert.equal(doc.agents[0].status, "SKIPPED", JSON.stringify(doc.agents[0], null, 2));
+      assert.ok(doc.agents[0].reason.startsWith("qwen needs a model from its catalog: run qwen, then /model"), doc.agents[0].reason);
+    }
+  });
+
   // #1475 (Windows, node 24.20.0, @openai/codex 0.175.0, @google/gemini-cli 0.73.0): setup said "codex FAIL list: codex
   // mcp get context-mode --json does not find context-mode: file:///C:/.../codex.js:108 throw new Error( ^ (rolled back)"
   // and "gemini FAIL gemini extensions link <pkg> --consent exited 1: node:internal/modules/cjs/loader:1568 ...", each
