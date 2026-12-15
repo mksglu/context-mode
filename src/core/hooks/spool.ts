@@ -4,12 +4,13 @@
 // that gets the lock applies the pending files first, oldest first. No journal row and no indexed output is dropped.
 // D-CI-PERF-7: node:fs through getBuiltinModule; a static ESM import of node:fs also loads fs/promises, readline and streams.
 const { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } = process.getBuiltinModule("node:fs") as typeof import("node:fs");
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
-  HOOK_BUSY_MS, HOOK_SPOOL_DIR, INDEX_WRITE_CHUNK, SPOOL_CLAIM_STALE_MS, SPOOL_DRAIN_MS, SQLITE_BUSY_CODE, SQLITE_PRIMARY_CODE_MASK,
+  HOOK_BUSY_MS, HOOK_SPOOL_DIR, INDEX_WRITE_CHUNK, SPOOL_CLAIM_STALE_MS, SPOOL_DONE_META_PREFIX, SPOOL_DRAIN_MS, SQLITE_BUSY_CODE,
+  SQLITE_PRIMARY_CODE_MASK,
 } from "../contracts/constants.ts";
 import type { Chunk, DbHandle, NewJournalRow, ProjectContext } from "../contracts/types.ts";
-import { closeDb, metaGet, metaSet, openDb, withWrite } from "../store/db.ts";
+import { closeDb, metaGet, metaSet, metaTake, openDb, withWrite } from "../store/db.ts";
 import { appendEvent, tagSubagent } from "../journal/append.ts";
 import { deleteChunkRows, insertChunks, insertUnits, reserveSource, type SourceDraft } from "../store/fts.ts";
 import { chunkText } from "../index/chunk.ts";
@@ -141,8 +142,11 @@ export function spool(project: ProjectContext, op: SpoolOp): void {
 }
 
 // Apply one op. cur.op follows the work: once the source row is reserved, cur.op carries its id, so a busy
-// lock after that spools the rest under the same id (the handle the model got stays valid).
-function runOp(db: DbHandle, op: SpoolOp, chunks: Chunk[] | undefined, cur: { op: SpoolOp }): number | null {
+// lock after that spools the rest under the same id (the handle the model got stays valid). A drain gives `piece`:
+// a large output then lands in pieces, and cur.paused says the rest waits for a later run (D-1536-SPOOL-PIECES-1).
+type Cur = { op: SpoolOp; paused?: true };
+type Piece = { run: HookRun; key: string };
+function runOp(db: DbHandle, op: SpoolOp, chunks: Chunk[] | undefined, cur: Cur, piece?: Piece): number | null {
   if (op.t === "row") {
     appendEvent(db, op.row, op.at);
     return null;
@@ -168,7 +172,9 @@ function runOp(db: DbHandle, op: SpoolOp, chunks: Chunk[] | undefined, cur: { op
   let bytes = 0;
   for (const x of c) bytes += x.bytes;
   for (const u of units) bytes += u.body.length;
-  if (bytes > INDEX_WRITE_CHUNK) return storeSrc(db, op, c, units, chunks === undefined, cur);
+  if (bytes > INDEX_WRITE_CHUNK) {
+    return piece === undefined ? storeSrc(db, op, c, units, chunks === undefined, cur) : storeSpooled(db, op, c, units, cur, piece);
+  }
   try {
     return withWrite(db, () => storeSrc(db, op, c, units, chunks === undefined, cur));
   } catch (err) {
@@ -177,7 +183,7 @@ function runOp(db: DbHandle, op: SpoolOp, chunks: Chunk[] | undefined, cur: { op
   }
 }
 
-function storeSrc(db: DbHandle, op: SpoolOp & { t: "src" }, c: Chunk[], units: ReturnType<typeof buildUnits>, spooled: boolean, cur: { op: SpoolOp }): number | null {
+function storeSrc(db: DbHandle, op: SpoolOp & { t: "src" }, c: Chunk[], units: Units, spooled: boolean, cur: Cur): number | null {
   let id = op.id;
   if (id === null) {
     id = reserveSource(db, op.src, c);
@@ -206,6 +212,100 @@ function storeSrc(db: DbHandle, op: SpoolOp & { t: "src" }, c: Chunk[], units: R
     throw err;
   }
   return id;
+}
+
+type Units = ReturnType<typeof buildUnits>;
+/** D-1536-SPOOL-PIECES-1: a spooled output's source id, and its first c chunks and first u line units in the store. */
+type Done = { id: number; c: number; u: number };
+
+function readDone(value: string | null): Done | null {
+  if (value === null) return null;
+  try {
+    const v = JSON.parse(value) as { id?: unknown; c?: unknown; u?: unknown } | null;
+    return typeof v?.id === "number" && typeof v.c === "number" && typeof v.u === "number" ? { id: v.id, c: v.c, u: v.u } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * D-1536-SPOOL-PIECES-1 (#1536): a drained output larger than INDEX_WRITE_CHUNK lands in pieces. Its progress row (meta
+ * key SPOOL_DONE_META_PREFIX + spool file name) holds the source id and how much landed; the source reservation and
+ * every piece write it in their own transaction, so a run the host kills at any point leaves a row the next run goes
+ * on from: one source row, no piece written twice. Returns the source id, or null when a purge removed the source.
+ */
+function storeSpooled(db: DbHandle, op: SpoolOp & { t: "src" }, c: Chunk[], units: Units, cur: Cur, piece: Piece): number | null {
+  const { key, run } = piece;
+  const at = withWrite(db, (h): Done | null => {
+    const kept = readDone(metaGet(h, key));
+    const id = kept?.id ?? op.id;
+    if (id === null) {
+      const fresh = { id: reserveSource(h, op.src, c), c: 0, u: 0 };
+      metaSet(h, key, JSON.stringify(fresh));
+      return fresh;
+    }
+    if (h.raw.prepare("SELECT 1 AS x FROM sources WHERE id = ?").get(id) === undefined) {
+      if (kept !== null) metaTake(h, key);
+      return null;
+    }
+    if (kept !== null) return kept;
+    // Spooled after a busy try: the source may hold part of its chunks; they go, and the output lands from the start.
+    deleteChunkRows(h.raw, { sourceId: id });
+    const fresh = { id, c: 0, u: 0 };
+    metaSet(h, key, JSON.stringify(fresh));
+    return fresh;
+  });
+  if (at === null) return null;
+  cur.op = { ...op, id: at.id };
+  try {
+    if (!storePieces(db, op, c, units, at, key, run)) cur.paused = true;
+  } catch (err) {
+    if (isBusy(err)) throw err; // the progress row stays: the next run goes on from it
+    withWrite(db, (h) => { // D-R4-RESERVE-1: no 0-chunk orphan; this removes what landed
+      deleteChunkRows(h.raw, { sourceId: at.id });
+      h.raw.prepare("DELETE FROM sources WHERE id = ?").run(at.id);
+      metaTake(h, key);
+    });
+    throw err;
+  }
+  return at.id;
+}
+
+// The end of the piece that starts at `from`: at most INDEX_WRITE_CHUNK bytes, and at least one item.
+function pieceEnd<T>(items: readonly T[], from: number, size: (x: T) => number): number {
+  let end = from;
+  let bytes = 0;
+  while (end < items.length && (end === from || bytes + size(items[end] as T) <= INDEX_WRITE_CHUNK)) {
+    bytes += size(items[end] as T);
+    end++;
+  }
+  return end;
+}
+
+// D-1536-SPOOL-PIECES-1: pieces of at most INDEX_WRITE_CHUNK bytes (PRD §4), the chunks first, then the line units; each
+// one transaction with the progress row. The run always writes one piece; past its drain time the rest waits. Returns
+// true when the whole output landed (its progress row is gone then).
+function storePieces(db: DbHandle, op: SpoolOp & { t: "src" }, c: Chunk[], units: Units, at: Done, key: string, run: HookRun): boolean {
+  const unitCount = op.units ? units.length : 0;
+  let done = at;
+  while (done.c < c.length || done.u < unitCount) {
+    const from = done;
+    const next = from.c < c.length
+      ? { id: from.id, c: pieceEnd(c, from.c, (x) => x.bytes), u: from.u }
+      : { id: from.id, c: from.c, u: pieceEnd(units, from.u, (x) => x.body.length) };
+    const left = next.c < c.length || next.u < unitCount;
+    withWrite(db, (h) => {
+      if (next.c > from.c) insertChunks(h, from.id, op.src, c.slice(from.c, next.c));
+      else insertUnits(h, from.id, op.src.sessionId, units.slice(from.u, next.u));
+      if (left) metaSet(h, key, JSON.stringify(next));
+      else metaTake(h, key);
+    });
+    done = next;
+    run.pieces++;
+    if (left && spent(run)) return false;
+  }
+  if (done === at) withWrite(db, (h) => { metaTake(h, key); }); // nothing was left to write
+  return true;
 }
 
 function parseList(value: string | null): Array<number | string> {
@@ -255,7 +355,7 @@ let busyUntil = 0;
 
 /** Apply `op` now; on a busy lock, spool what is left. Returns the source id of a "src" op when it is known. */
 export function writeOrSpool(project: ProjectContext, db: DbHandle, op: SpoolOp, chunks?: Chunk[]): number | null {
-  const cur = { op };
+  const cur: Cur = { op };
   try {
     return runOp(db, op, chunks, cur);
   } catch (err) {
@@ -318,6 +418,17 @@ function claim(dir: string, name: string): string | null {
   }
 }
 
+// A claimed file goes back to the queue under its own name, with the op as it is now (a reserved source id).
+function requeue(claimed: string, base: string, op: SpoolOp, now: SpoolOp): void {
+  if (now === op) {
+    renameSync(claimed, base);
+  } else {
+    writeFileSync(base + TMP_SUFFIX, JSON.stringify(now));
+    renameSync(base + TMP_SUFFIX, base);
+    unlinkSync(claimed);
+  }
+}
+
 /**
  * Apply the pending spool files, oldest first, until SPOOL_DRAIN_MS after the hook run's start (D-1536-HOOK-RUN-1).
  * Returns true when the lock is busy (the file goes back to the queue and the drain stops), false otherwise.
@@ -344,23 +455,21 @@ export function drain(project: ProjectContext, db: DbHandle): boolean {
       renameSync(claimed, base + BAD_SUFFIX); // kept on disk, never applied twice
       continue;
     }
-    const cur = { op };
+    const cur: Cur = { op };
     try {
-      runOp(db, op, undefined, cur);
+      runOp(db, op, undefined, cur, { run, key: SPOOL_DONE_META_PREFIX + basename(base) });
     } catch (err) {
       if (isBusy(err)) {
-        if (cur.op === op) {
-          renameSync(claimed, base);
-        } else {
-          writeFileSync(base + TMP_SUFFIX, JSON.stringify(cur.op));
-          renameSync(base + TMP_SUFFIX, base);
-          unlinkSync(claimed);
-        }
+        requeue(claimed, base, op, cur.op);
         return true;
       }
       reportDetached(project.agent, "spool", err, "hooks: pending write failed: " + message(err) + "\n");
       renameSync(claimed, base + BAD_SUFFIX);
       continue;
+    }
+    if (cur.paused === true) {
+      requeue(claimed, base, op, cur.op); // D-1536-SPOOL-PIECES-1: the rest of this output waits for a later run
+      return false;
     }
     unlinkSync(claimed);
     run.pieces++;

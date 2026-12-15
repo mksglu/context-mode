@@ -4,7 +4,7 @@ import { test, before, after, describe } from "node:test";
 import { CONC } from "./_lib/concurrency.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { appendFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readdirSync, existsSync, readFileSync, realpathSync, statSync, symlinkSync } from "node:fs";
+import { appendFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readdirSync, existsSync, readFileSync, realpathSync, statSync, symlinkSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path, { dirname, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -2905,6 +2905,63 @@ describe("PRD-v2 section 10: hook entry argv and stdin handling (GP7)", () => {
     assert.equal(now.status, 0, now.stderr);
     assert.notEqual(now.stdout, "", "the unit lines, not an empty answer: " + now.stderr);
     assert.ok(JSON.parse(now.stdout).hookSpecificOutput.additionalContext.split("\n").some((l) => l.startsWith("@")), "with its time the prompt ranks the units");
+  });
+
+  // #1536: the host kills a hook at its limit, also while a spooled output lands. The store keeps how much of the
+  // output landed with its source id (D-1536-SPOOL-PIECES-1), so the next hooks finish it: one source row, each chunk
+  // and line unit once, the last line searchable, and no progress row left.
+  test("#1536: a prompt hook killed while a spooled output lands leaves one source row, and the next hooks land each chunk and line unit once", { timeout: 600000 }, async () => {
+    const s = "sp3";
+    for (const p of FILLER) assert.equal(timedRun(JSON.stringify({ session_id: s, cwd: repo, hook_event_name: "UserPromptSubmit", prompt: p })).status, 0);
+    const lines = [];
+    for (let i = 0, n = 0; n < SPOOL_OUT_BYTES; i++) {
+      const l = "row " + i + " of kill log shard " + (i % 97) + " took " + (i % 13) + " ms";
+      lines.push(l);
+      n += l.length + 1;
+    }
+    lines.push("killneedle last line of the kill log");
+    const full = lines.join("\n");
+    const release = await holdWriteLock(projectDb());
+    try {
+      const r = timedRun(JSON.stringify({ session_id: s, cwd: repo, hook_event_name: "PostToolUse", tool_name: "Bash", tool_use_id: "toolu_sp3",
+        tool_input: { command: "cat kill.log", description: "kill log" }, tool_response: { stdout: full, stderr: "", interrupted: false } }));
+      assert.equal(r.status, 0, r.stderr);
+    } finally {
+      await release();
+    }
+    const pending = join(dirname(projectDb()), "pending");
+    const waiting = () => existsSync(pending) ? readdirSync(pending).filter((n) => n.endsWith(".json") || n.endsWith(".claim")).length : 0;
+    assert.ok(waiting() >= 1, "the output waits in the spool");
+    const landed = () => readRows("SELECT count(*) AS n FROM chunks WHERE source_id IN (SELECT id FROM sources WHERE label = ?)", "Bash:cat kill.log#toolu_sp3")[0].n;
+    const env = { PATH: process.env.PATH, HOME: root, USERPROFILE: root, CLAUDE_PROJECT_DIR: repo };
+    const killed = await new Promise((resolve) => {
+      const child = spawn(process.execPath, [ENTRY, "--agent", "claude-code"], { cwd: repo, env, stdio: ["pipe", "ignore", "ignore"] });
+      let done = false;
+      child.on("close", (code, signal) => { done = true; resolve(signal); });
+      child.stdin.end(JSON.stringify({ session_id: s, cwd: repo, hook_event_name: "UserPromptSubmit", prompt: "kill me while the log lands" }));
+      const poll = () => {
+        if (done) return;
+        if (landed() > 0) child.kill("SIGKILL");
+        else setTimeout(poll, 10);
+      };
+      poll();
+    });
+    assert.equal(killed, "SIGKILL", "the hook was killed while the output landed");
+    // The killed hook's claim is old for the next hooks, as after SPOOL_CLAIM_STALE_MS.
+    for (const n of readdirSync(pending)) if (n.endsWith(".claim")) utimesSync(join(pending, n), new Date(0), new Date(0));
+    for (let i = 0; waiting() > 0; i++) {
+      assert.ok(i < 60, "the spool still holds " + waiting() + " files after 60 hooks");
+      const n = timedRun(JSON.stringify({ session_id: s, cwd: repo, hook_event_name: "UserPromptSubmit", prompt: "after the kill " + i }));
+      assert.equal(n.status, 0, n.stderr);
+      assert.ok(n.ms < HOOK_TIMEOUT_MS, `hook ${i} after the kill took ${n.ms} ms; the host kills it at ${HOOK_TIMEOUT_MS} ms`);
+    }
+    const src = readRows("SELECT id, bytes_total FROM sources WHERE label = ?", "Bash:cat kill.log#toolu_sp3");
+    assert.deepEqual(src.map((x) => x.bytes_total), [Buffer.byteLength(full)], "one source row for the output");
+    const want = chunkText(full, "text", REPLACE_CHUNK_BYTES).length;
+    assert.deepEqual(readRows("SELECT count(*) AS n, count(DISTINCT ord) AS d FROM chunks WHERE source_id = ?", src[0].id)[0], { n: want, d: want }, "each chunk once");
+    assert.deepEqual(readRows("SELECT count(*) AS n, count(DISTINCT ord) AS d FROM line_units WHERE source_id = ?", src[0].id)[0], { n: lines.length, d: lines.length }, "each line unit once");
+    assert.equal(readRows("SELECT source_id FROM chunks WHERE chunks MATCH ?", "killneedle").map((x) => x.source_id).join(), String(src[0].id), "the last line is searchable");
+    assert.deepEqual(readRows("SELECT key FROM meta WHERE key LIKE 'spool%'"), [], "no progress row left");
   });
 
   test("GP7/codex-session-project-dir: codex sessions in X and Y write to their own project", () => {
