@@ -1167,6 +1167,60 @@ describe("ADR-0015 repo: doc facts", () => {
     assert.deepEqual(naming, [], "these docs still name CTX_REPLACE_TRIGGER_BYTES");
   });
 
+  // #1547 (D-1547-DOC-LINKS-1): docs/install linked tests/build/manifests.test.mjs and tests/e2e/qwen-fire.test.mjs after
+  // 971f1fbf rewrote tests/v2/ paths, but 1b3b29bd and 2b210da2 had already merged both files into ADR area files.
+  // The relative link targets of a Markdown text: each "](" up to the next ")", outside ``` fences. Like CommonMark, the
+  // destination ends at the first space and what follows must be a title ("...", '...' or (...)), else it is not a link.
+  // Web links (://), mailto: and #anchors are not files. No regex: plain string scans only.
+  function relativeLinks(md) {
+    const out = [];
+    let fence = false;
+    for (const line of md.split("\n")) {
+      if (line.trimStart().startsWith("```")) { fence = !fence; continue; }
+      if (fence) continue;
+      let at = line.indexOf("](");
+      while (at !== -1) {
+        const end = line.indexOf(")", at + 2);
+        if (end === -1) break;
+        let inner = line.slice(at + 2, end).trim();
+        at = line.indexOf("](", end);
+        let dest = inner;
+        if (inner.startsWith("<") && inner.includes(">")) dest = inner.slice(1, inner.indexOf(">"));
+        else if (inner.includes(" ")) {
+          dest = inner.slice(0, inner.indexOf(" "));
+          const title = inner.slice(dest.length).trim();
+          if (!title.startsWith('"') && !title.startsWith("'") && !title.startsWith("(")) continue;
+        }
+        if (dest === "" || dest.startsWith("#") || dest.includes("://") || dest.startsWith("mailto:")) continue;
+        const file = dest.includes("#") ? dest.slice(0, dest.indexOf("#")) : dest;
+        if (file !== "") out.push(file);
+      }
+    }
+    return out;
+  }
+
+  test("[#1547] every relative link in README.md and docs/ points at a tracked repo file or folder (D-1547-DOC-LINKS-1)", () => {
+    // Self-check of the scan: a fenced link, a web link, an anchor and prose like "[text](absolute url)" are not files.
+    const sample = "[a](x/a.md) [b](https://e.x/b.md) [c](#c) [d](absolute url) [e](y/e.md \"t\") [f](z/f.md#g)\n```\n[h](no/h.md)\n```";
+    assert.deepEqual(relativeLinks(sample), ["x/a.md", "y/e.md", "z/f.md"]);
+    const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8", maxBuffer: 1 << 28 }).split("\0").filter(Boolean);
+    const files = new Set(tracked);
+    const dirs = new Set(tracked.flatMap((f) => f.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"))));
+    const docs = tracked.filter((f) => f === "README.md" || (f.startsWith("docs/") && f.endsWith(".md")));
+    assert.ok(docs.includes("README.md") && docs.includes("docs/install/README.md"), "the scan reads README.md and docs/");
+    const broken = [];
+    for (const doc of docs) {
+      for (const link of relativeLinks(readRoot(doc))) {
+        let rel = link.startsWith("/") ? link.slice(1) : path.posix.join(path.posix.dirname(doc), link);
+        try { rel = decodeURIComponent(rel); } catch {}
+        if (rel.endsWith("/")) rel = rel.slice(0, -1);
+        if (rel === "." || rel === "") continue;
+        if (!files.has(rel) && !dirs.has(rel)) broken.push(`${doc} -> ${link}`);
+      }
+    }
+    assert.deepEqual(broken, [], "these relative links point at no tracked file");
+  });
+
   test("docs/tools.md names the doctor check range from DOCTOR_CHECK_ORDER", () => {
     const md = read("docs/tools.md");
     const first = DOCTOR_CHECK_ORDER[0];
