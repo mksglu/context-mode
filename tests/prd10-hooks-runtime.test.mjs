@@ -2670,10 +2670,10 @@ describe("PRD-v2 section 10: hook entry argv and stdin handling (GP7)", () => {
     };
   }
 
-  function timedRun(input) {
-    const env = { PATH: process.env.PATH, HOME: root, USERPROFILE: root, CLAUDE_PROJECT_DIR: repo };
+  function timedRun(input, dir = repo) {
+    const env = { PATH: process.env.PATH, HOME: root, USERPROFILE: root, CLAUDE_PROJECT_DIR: dir };
     const t0 = Date.now();
-    const r = spawnSync(process.execPath, [ENTRY, "--agent", "claude-code"], { input, cwd: repo, env, encoding: "utf8", timeout: HOOK_TIMEOUT_MS * 3 });
+    const r = spawnSync(process.execPath, [ENTRY, "--agent", "claude-code"], { input, cwd: dir, env, encoding: "utf8", timeout: HOOK_TIMEOUT_MS * 3 });
     return { ...r, ms: Date.now() - t0 };
   }
 
@@ -2873,11 +2873,11 @@ describe("PRD-v2 section 10: hook entry argv and stdin handling (GP7)", () => {
   // before recall (node start, store opens, pending writes, all slower on the reporter's machine) moved the ranking's end
   // past the host's limit. Seam: the hook gets its stdin that late after its spawn, so recall starts once the ranking's
   // time is over: the rows go out with no unit line, inside the limit. With its time, the same prompt ranks the units.
-  function lateRun(input, delayMs) {
-    const env = { PATH: process.env.PATH, HOME: root, USERPROFILE: root, CLAUDE_PROJECT_DIR: repo };
+  function lateRun(input, delayMs, dir) {
+    const env = { PATH: process.env.PATH, HOME: root, USERPROFILE: root, CLAUDE_PROJECT_DIR: dir };
     return new Promise((resolve) => {
       const t0 = Date.now();
-      const child = spawn(process.execPath, [ENTRY, "--agent", "claude-code"], { cwd: repo, env });
+      const child = spawn(process.execPath, [ENTRY, "--agent", "claude-code"], { cwd: dir, env });
       let stdout = "";
       let stderr = "";
       child.stdout.on("data", (d) => { stdout += d; });
@@ -2889,35 +2889,41 @@ describe("PRD-v2 section 10: hook entry argv and stdin handling (GP7)", () => {
 
   test("#1536: the unit ranking deadline counts from the hook process start, so a late recall sends its rows without units", async () => {
     const s = "sp2";
+    // A linked worktree of the same repo: the same store, so the line units of the tests above keep their weight in the
+    // unit ranking, and recall rows of its own: the 16 MB journal rows of the spool test above stay out of this test's
+    // row ranking, which runs whole in every hook and is not the clock this test checks.
+    const wt = join(root, "wt-late");
+    execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "base"]);
+    execFileSync("git", ["-C", repo, "worktree", "add", "-q", "--detach", wt]);
     const ASK = "why did the wombatx migration fail with ETIMEDOUT";
-    const ups = (prompt) => JSON.stringify({ session_id: s, cwd: repo, hook_event_name: "UserPromptSubmit", prompt });
-    for (const p of [...FILLER, ...FILLER]) assert.equal(timedRun(ups(p)).status, 0);
+    const ups = (prompt) => JSON.stringify({ session_id: s, cwd: wt, hook_event_name: "UserPromptSubmit", prompt });
+    for (const p of [...FILLER, ...FILLER]) assert.equal(timedRun(ups(p), wt).status, 0);
     const lines = [];
     for (let i = 0, n = 0; n < SYNC_INDEX_MAX_BYTES - 2000; i++) {
       const l = "step " + i + " of the wombatx migration on db-replica-" + (i % 9) + " waited " + (i % 17) + " s";
       lines.push(l);
       n += Buffer.byteLength(l, "utf8") + 1;
     }
-    assert.equal(timedRun(JSON.stringify({ session_id: s, cwd: repo, hook_event_name: "PostToolUse", tool_name: "Bash", tool_use_id: "toolu_sp2",
-      tool_input: { command: "cat migrate.log", description: "migrate log" }, tool_response: { stdout: lines.join("\n"), stderr: "", interrupted: false } })).status, 0);
-    assert.equal(timedRun(JSON.stringify({ session_id: s, cwd: repo, hook_event_name: "PostToolUse", tool_name: "Bash",
+    assert.equal(timedRun(JSON.stringify({ session_id: s, cwd: wt, hook_event_name: "PostToolUse", tool_name: "Bash", tool_use_id: "toolu_sp2",
+      tool_input: { command: "cat migrate.log", description: "migrate log" }, tool_response: { stdout: lines.join("\n"), stderr: "", interrupted: false } }), wt).status, 0);
+    assert.equal(timedRun(JSON.stringify({ session_id: s, cwd: wt, hook_event_name: "PostToolUse", tool_name: "Bash",
       tool_use_id: "toolu_sp2e", tool_input: { command: "npm run migrate:wombatx" },
-      tool_response: { stdout: "", stderr: "wombatx migration failed: ETIMEDOUT connecting to db-replica-7", is_error: true } })).status, 0);
+      tool_response: { stdout: "", stderr: "wombatx migration failed: ETIMEDOUT connecting to db-replica-7", is_error: true } }), wt).status, 0);
     let err = [];
     for (const end = Date.now() + 5000; err.length === 0 && Date.now() < end; await new Promise((r) => setTimeout(r, 20))) {
       err = readRows("SELECT seq FROM events WHERE session_id = ? AND kind = 'toolerr'", s);
     }
     assert.equal(err.length, 1, "the toolerr row is in the journal");
     assert.ok(readRows("SELECT 1 AS x FROM line_units WHERE session_id = ? LIMIT 1", s).length === 1, "the session has line units");
-    assert.equal(timedRun(JSON.stringify({ session_id: s, cwd: repo, hook_event_name: "SessionStart", source: "compact" })).status, 0);
-    const late = await lateRun(ups(ASK), HOOK_TIMEOUT_MS - RECALL_RANK_MARGIN_MS + 200);
+    assert.equal(timedRun(JSON.stringify({ session_id: s, cwd: wt, hook_event_name: "SessionStart", source: "compact" }), wt).status, 0);
+    const late = await lateRun(ups(ASK), HOOK_TIMEOUT_MS - RECALL_RANK_MARGIN_MS + 200, wt);
     assert.equal(late.status, 0, late.stderr);
     assert.ok(late.ms < HOOK_TIMEOUT_MS, `the late hook took ${late.ms} ms; the host kills it at ${HOOK_TIMEOUT_MS} ms`);
     assert.notEqual(late.stdout, "", "the recall rows were lost: " + late.stderr);
     const text = JSON.parse(late.stdout).hookSpecificOutput.additionalContext;
     assert.ok(text.includes("#" + err[0].seq + " toolerr Bash: "), text);
     assert.ok(!text.split("\n").some((l) => l.startsWith("@")), "a unit line after the ranking's time was over: " + text);
-    const now = timedRun(ups(ASK));
+    const now = timedRun(ups(ASK), wt);
     assert.equal(now.status, 0, now.stderr);
     assert.notEqual(now.stdout, "", "the unit lines, not an empty answer: " + now.stderr);
     assert.ok(JSON.parse(now.stdout).hookSpecificOutput.additionalContext.split("\n").some((l) => l.startsWith("@")), "with its time the prompt ranks the units");
