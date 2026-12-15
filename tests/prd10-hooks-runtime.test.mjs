@@ -2995,6 +2995,120 @@ describe("PRD-v2 section 10: hook entry argv and stdin handling (GP7)", () => {
     assert.deepEqual(readRows("SELECT key FROM meta WHERE key LIKE 'spool%'"), [], "no progress row left");
   });
 
+  // #1545: a PostToolUse output over SYNC_INDEX_MAX_BYTES with no lock was indexed whole before the hook answered, in
+  // one run with no time budget (16 MB: 5.3 s on macOS, past the host's HOOK_TIMEOUT_MS), and a hook the host killed
+  // there lost the rest of the output for good. F1 (DECISIONS-r9, 09-hooks.md 4.6): the chunk write never blocks the
+  // decision. The hook answers with its replace and ends inside the limit; the output lands in pieces with a progress
+  // row (D-1536-SPOOL-PIECES-1), so the next hooks finish it: one source row, each chunk and line unit once.
+  function bigLog(name, needle) {
+    const lines = [];
+    for (let i = 0, n = 0; n < SPOOL_OUT_BYTES; i++) {
+      const l = "row " + i + " of " + name + " shard " + (i % 97) + " took " + (i % 13) + " ms";
+      lines.push(l);
+      n += l.length + 1;
+    }
+    lines.push(needle + " last line of " + name);
+    return { full: lines.join("\n"), lines: lines.length };
+  }
+  const bigPost = (s, id, cmd, full) => JSON.stringify({ session_id: s, cwd: repo, hook_event_name: "PostToolUse", tool_name: "Bash", tool_use_id: id,
+    tool_input: { command: cmd, description: cmd }, tool_response: { stdout: full, stderr: "", interrupted: false } });
+  // The next hooks of the project land what waits; each ends inside the host's limit and lands a piece.
+  function landRest(s, what) {
+    const pending = join(dirname(projectDb()), "pending");
+    for (let i = 0, was = spoolState(pending); was.files > 0; i++) {
+      for (const n of readdirSync(pending)) if (n.endsWith(".claim")) utimesSync(join(pending, n), new Date(0), new Date(0));
+      const n = timedRun(JSON.stringify({ session_id: s, cwd: repo, hook_event_name: "UserPromptSubmit", prompt: what + " " + i }));
+      assert.equal(n.status, 0, n.stderr);
+      assert.ok(n.ms < HOOK_TIMEOUT_MS, `hook ${i} after ${what} took ${n.ms} ms; the host kills it at ${HOOK_TIMEOUT_MS} ms`);
+      const now = spoolState(pending);
+      assert.ok(spoolMoved(was, now), `hook ${i} after ${what} landed no piece: ${JSON.stringify(was)} -> ${JSON.stringify(now)}; stderr: ${n.stderr}`);
+      was = now;
+    }
+  }
+  // Search finds the output as the sync path stores it: one source row, the REPLACE_CHUNK_BYTES chunks and the line
+  // units of the whole text, each once, and the last line.
+  function assertLanded(label, o, needle) {
+    const src = readRows("SELECT id, bytes_total FROM sources WHERE label = ?", label);
+    assert.deepEqual(src.map((x) => x.bytes_total), [Buffer.byteLength(o.full)], "one source row for " + label);
+    const want = chunkText(o.full, "text", REPLACE_CHUNK_BYTES).length;
+    assert.deepEqual(readRows("SELECT count(*) AS n, count(DISTINCT ord) AS d FROM chunks WHERE source_id = ?", src[0].id)[0], { n: want, d: want }, "each chunk of " + label + " once");
+    assert.deepEqual(readRows("SELECT count(*) AS n, count(DISTINCT ord) AS d FROM line_units WHERE source_id = ?", src[0].id)[0], { n: o.lines, d: o.lines }, "each line unit of " + label + " once");
+    assert.equal(readRows("SELECT source_id FROM chunks WHERE chunks MATCH ?", needle).map((x) => x.source_id).join(), String(src[0].id), "the last line of " + label + " is searchable");
+  }
+
+  // The hook run; atAnswer() runs once, when the first byte of the hook's answer comes.
+  function answerRun(input, atAnswer) {
+    const env = { PATH: process.env.PATH, HOME: root, USERPROFILE: root, CLAUDE_PROJECT_DIR: repo };
+    return new Promise((resolve) => {
+      const t0 = Date.now();
+      const child = spawn(process.execPath, [ENTRY, "--agent", "claude-code"], { cwd: repo, env });
+      let stdout = "";
+      let stderr = "";
+      let answer;
+      child.stdout.on("data", (d) => {
+        if (answer === undefined) answer = { ms: Date.now() - t0, ...atAnswer() };
+        stdout += d;
+      });
+      child.stderr.on("data", (d) => { stderr += d; });
+      child.on("close", (status) => resolve({ status, stdout, stderr, ms: Date.now() - t0, answer }));
+      child.stdin.end(input);
+    });
+  }
+
+  test("#1545: a Bash PostToolUse over SYNC_INDEX_MAX_BYTES with no lock answers before its output is indexed and ends inside the hook limit, and the output lands whole", { timeout: 600000 }, async () => {
+    const s = "bp1";
+    assert.equal(timedRun(JSON.stringify({ session_id: s, cwd: repo, hook_event_name: "UserPromptSubmit", prompt: "show the bigpostneedle line" })).status, 0);
+    const o = bigLog("big post log", "bigpostneedle");
+    const label = "Bash:cat bigpost.log#toolu_bp1";
+    const r = await answerRun(bigPost(s, "toolu_bp1", "cat bigpost.log", o.full),
+      () => readRows("SELECT count(*) AS units FROM line_units WHERE source_id IN (SELECT id FROM sources WHERE label = ?)", label)[0]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.answer !== undefined, "a replace decision, not an empty answer: " + r.stderr);
+    assert.ok(r.answer.units < o.lines, `the hook answered at ${r.answer.ms} ms, after all ${r.answer.units} line units of its output landed: the index blocked the answer`);
+    assert.ok(r.ms < HOOK_TIMEOUT_MS, `the PostToolUse hook took ${r.ms} ms for a ${SPOOL_OUT_BYTES} B output with no lock; the host kills it at ${HOOK_TIMEOUT_MS} ms`);
+    // Savings hold: the model gets a short replace that names the indexed output, not the 16 MB.
+    assert.notEqual(r.stdout, "", "a replace decision, not an empty answer: " + r.stderr);
+    const out = JSON.parse(r.stdout).hookSpecificOutput.updatedToolOutput;
+    assert.ok(Buffer.byteLength(out.stdout) * 10 < Buffer.byteLength(o.full), `replaced ${Buffer.byteLength(out.stdout)} bytes`);
+    assert.ok(out.stdout.includes("ctx_search("), out.stdout);
+    landRest(s, "the big post");
+    assertLanded("Bash:cat bigpost.log#toolu_bp1", o, "bigpostneedle");
+    assert.deepEqual(readRows("SELECT key FROM meta WHERE key LIKE ?", SPOOL_DONE_META_PREFIX + "%"), [], "no progress row left");
+  });
+
+  test("#1545: a PostToolUse hook killed while its large output lands leaves one source row, and the next hooks land each chunk and line unit once", { timeout: 600000 }, async () => {
+    const s = "bp2";
+    assert.equal(timedRun(JSON.stringify({ session_id: s, cwd: repo, hook_event_name: "UserPromptSubmit", prompt: "kill the post hook" })).status, 0);
+    const env = { PATH: process.env.PATH, HOME: root, USERPROFILE: root, CLAUDE_PROJECT_DIR: repo };
+    const topChunk = () => readRows("SELECT rowid AS r FROM chunks ORDER BY rowid DESC LIMIT 1")[0]?.r ?? 0;
+    // The host kills the hook as soon as the output's first chunks are in the store, so in the middle of the index. A
+    // hook that ends before the kill still lands its output; the next try, a new output, is killed then.
+    const outs = [];
+    let kills = 0;
+    for (let k = 0; kills === 0 && k < 3; k++) {
+      const o = { ...bigLog("post kill log " + k, "postkillneedle" + k), k };
+      outs.push(o);
+      const before = topChunk();
+      const signal = await new Promise((resolve) => {
+        const child = spawn(process.execPath, [ENTRY, "--agent", "claude-code"], { cwd: repo, env, stdio: ["pipe", "ignore", "ignore"] });
+        let done = false;
+        child.on("close", (code, sig) => { done = true; resolve(sig); });
+        child.stdin.end(bigPost(s, "toolu_bp2_" + k, "cat postkill-" + k + ".log", o.full));
+        const poll = () => {
+          if (done) return;
+          if (topChunk() > before) child.kill("SIGKILL");
+          else setTimeout(poll, 5);
+        };
+        poll();
+      });
+      if (signal === "SIGKILL") kills++;
+    }
+    assert.equal(kills, 1, "a PostToolUse hook was killed while its output landed");
+    landRest(s, "the kill");
+    for (const o of outs) assertLanded("Bash:cat postkill-" + o.k + ".log#toolu_bp2_" + o.k, o, "postkillneedle" + o.k);
+    assert.deepEqual(readRows("SELECT key FROM meta WHERE key LIKE ?", SPOOL_DONE_META_PREFIX + "%"), [], "no progress row left");
+  });
+
   test("GP7/codex-session-project-dir: codex sessions in X and Y write to their own project", () => {
     const x = join(root, "x");
     const y = join(root, "y");
