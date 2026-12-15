@@ -14,7 +14,7 @@ import { ctxStats } from "../src/core/tools/stats.ts";
 import { ctxResume } from "../src/core/tools/resume.ts";
 import { chunkText } from "../src/core/index/chunk.ts";
 import { getAdapter, ADAPTERS, hasRecall, hasReplace } from "../src/adapters/table.ts";
-import { SEARCH_TWIN_LINE, PERSISTED_FILE_LINE, SEARCH_WRAPPER_FILE, COMPACT_POINTER_LINE, OUTPUT_CAP, REPLACE_TRIGGER_BYTES, REPLACE_RETURN_BYTES, REPLACE_CHUNK_BYTES, SYNC_INDEX_MAX_BYTES, PENDING_COMPACT_META_PREFIX, DECISION_OPTION_KEY, DECISION_SOURCE, RECALL_BUDGET_BYTES, RECALL_CLOSE_TAG, RECALL_OPEN_TAG, RECALL_RANK_MARGIN_MS, STATE_BUDGET, HOOK_TIMEOUT_MS, DB_TIMEOUT_MS, D5_LAST_HOOK_ERROR, MCP_HINT_EVERY, PARSE_ERROR_DENY_LINE, POLICY_UNREADABLE_LINE, REPLACE_HANDLE_LINE, REPLACE_READ_LINE, REQUIRE_SECURITY_ENV, TOOL_ORDER, prefixToolNames } from "../src/core/contracts/constants.ts";
+import { SEARCH_TWIN_LINE, PERSISTED_FILE_LINE, SEARCH_WRAPPER_FILE, COMPACT_POINTER_LINE, OUTPUT_CAP, REPLACE_TRIGGER_BYTES, REPLACE_RETURN_BYTES, REPLACE_CHUNK_BYTES, SYNC_INDEX_MAX_BYTES, PENDING_COMPACT_META_PREFIX, DECISION_OPTION_KEY, DECISION_SOURCE, RECALL_BUDGET_BYTES, RECALL_CLOSE_TAG, RECALL_OPEN_TAG, RECALL_RANK_MARGIN_MS, STATE_BUDGET, HOOK_TIMEOUT_MS, DB_TIMEOUT_MS, SPOOL_DONE_META_PREFIX, D5_LAST_HOOK_ERROR, MCP_HINT_EVERY, PARSE_ERROR_DENY_LINE, POLICY_UNREADABLE_LINE, REPLACE_HANDLE_LINE, REPLACE_READ_LINE, REQUIRE_SECURITY_ENV, TOOL_ORDER, prefixToolNames } from "../src/core/contracts/constants.ts";
 import { answerDecisions, askOptionLabels, listOptionLabels, optionEchoDecision } from "../src/core/hooks/decision.ts";
 import { decode } from "../src/adapters/claude-code.ts";
 import { openDb, closeDb, withWrite, metaGet } from "../src/core/store/db.ts";
@@ -2795,6 +2795,18 @@ describe("PRD-v2 section 10: hook entry argv and stdin handling (GP7)", () => {
   // each output whole (no output is lost), each of them inside the limit too.
   const SPOOL_OUT_BYTES = 16 * 1024 * 1024;
   const SPOOL_OUTS = 2;
+  // D-1536-SPOOL-PIECES-1: the spool files that wait, and the chunks and line units their progress rows hold. A hook
+  // that lands a piece leaves a file fewer, or the same files with more landed.
+  function spoolState(pending) {
+    const files = existsSync(pending) ? readdirSync(pending).filter((n) => n.endsWith(".json") || n.endsWith(".claim")).length : 0;
+    let landed = 0;
+    for (const { value } of readRows("SELECT value FROM meta WHERE key LIKE ?", SPOOL_DONE_META_PREFIX + "%")) {
+      const d = JSON.parse(value);
+      landed += d.c + d.u;
+    }
+    return { files, landed };
+  }
+  const spoolMoved = (was, now) => now.files < was.files || (now.files === was.files && now.landed > was.landed);
   test("#1536: a compacted-session UserPromptSubmit with large outputs in the spool ends inside the hook limit, and the outputs land whole", { timeout: 600000 }, async () => {
     const s = "sp1";
     const ups = (prompt) => JSON.stringify({ session_id: s, cwd: repo, hook_event_name: "UserPromptSubmit", prompt });
@@ -2830,20 +2842,22 @@ describe("PRD-v2 section 10: hook entry argv and stdin handling (GP7)", () => {
       await release();
     }
     const pending = join(dirname(projectDb()), "pending");
-    const waiting = () => existsSync(pending) ? readdirSync(pending).filter((n) => n.endsWith(".json") || n.endsWith(".claim")).length : 0;
-    assert.ok(waiting() >= SPOOL_OUTS, "the outputs wait in the spool: " + waiting());
+    assert.ok(spoolState(pending).files >= SPOOL_OUTS, "the outputs wait in the spool: " + JSON.stringify(spoolState(pending)));
     const r = timedRun(ups(ASK_ERROR));
     assert.equal(r.status, 0, r.stderr);
     assert.ok(r.ms < HOOK_TIMEOUT_MS, `the prompt hook took ${r.ms} ms with ${SPOOL_OUTS} outputs of ${SPOOL_OUT_BYTES} B in the spool; the host kills it at ${HOOK_TIMEOUT_MS} ms`);
     assert.notEqual(r.stdout, "", "the recall block, not an empty answer: " + r.stderr);
     const text = JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
     assert.ok(text.includes("#" + err[0].seq + " toolerr Bash: "), text);
-    // The next hooks of the project land the outputs, each hook inside the host's limit.
-    for (let i = 0; waiting() > 0; i++) {
-      assert.ok(i < 60, "the spool still holds " + waiting() + " files after 60 hooks");
+    // The next hooks of the project land the outputs, each hook inside the host's limit, and each one lands at least
+    // one piece, so the spool empties however slow the machine is (D-1536-SPOOL-PIECES-1).
+    for (let i = 0, was = spoolState(pending); was.files > 0; i++) {
       const n = timedRun(ups("next step " + i));
       assert.equal(n.status, 0, n.stderr);
       assert.ok(n.ms < HOOK_TIMEOUT_MS, `hook ${i} after the prompt took ${n.ms} ms; the host kills it at ${HOOK_TIMEOUT_MS} ms`);
+      const now = spoolState(pending);
+      assert.ok(spoolMoved(was, now), `hook ${i} landed no piece: ${JSON.stringify(was)} -> ${JSON.stringify(now)}; stderr: ${n.stderr}`);
+      was = now;
     }
     for (const o of outs) {
       const src = readRows("SELECT id, bytes_total FROM sources WHERE session_id = ? AND label LIKE ?", s, "Bash:cat deploy-" + o.k + ".log#%");
@@ -2932,30 +2946,39 @@ describe("PRD-v2 section 10: hook entry argv and stdin handling (GP7)", () => {
       await release();
     }
     const pending = join(dirname(projectDb()), "pending");
-    const waiting = () => existsSync(pending) ? readdirSync(pending).filter((n) => n.endsWith(".json") || n.endsWith(".claim")).length : 0;
-    assert.ok(waiting() >= 1, "the output waits in the spool");
-    const landed = () => readRows("SELECT count(*) AS n FROM chunks WHERE source_id IN (SELECT id FROM sources WHERE label = ?)", "Bash:cat kill.log#toolu_sp3")[0].n;
+    assert.ok(spoolState(pending).files >= 1, "the output waits in the spool");
     const env = { PATH: process.env.PATH, HOME: root, USERPROFILE: root, CLAUDE_PROJECT_DIR: repo };
-    const killed = await new Promise((resolve) => {
-      const child = spawn(process.execPath, [ENTRY, "--agent", "claude-code"], { cwd: repo, env, stdio: ["pipe", "ignore", "ignore"] });
-      let done = false;
-      child.on("close", (code, signal) => { done = true; resolve(signal); });
-      child.stdin.end(JSON.stringify({ session_id: s, cwd: repo, hook_event_name: "UserPromptSubmit", prompt: "kill me while the log lands" }));
-      const poll = () => {
-        if (done) return;
-        if (landed() > 0) child.kill("SIGKILL");
-        else setTimeout(poll, 10);
-      };
-      poll();
-    });
-    assert.equal(killed, "SIGKILL", "the hook was killed while the output landed");
-    // The killed hook's claim is old for the next hooks, as after SPOOL_CLAIM_STALE_MS.
-    for (const n of readdirSync(pending)) if (n.endsWith(".claim")) utimesSync(join(pending, n), new Date(0), new Date(0));
-    for (let i = 0; waiting() > 0; i++) {
-      assert.ok(i < 60, "the spool still holds " + waiting() + " files after 60 hooks");
+    // A hook is killed as soon as the output's progress row moves, so in the middle of its run. A hook that ends
+    // before the kill still lands its piece; the next one is killed then. Every hook lands a piece, so this ends.
+    let kills = 0;
+    for (let k = 0, was = spoolState(pending); kills === 0 && was.files > 0; k++) {
+      const signal = await new Promise((resolve) => {
+        const child = spawn(process.execPath, [ENTRY, "--agent", "claude-code"], { cwd: repo, env, stdio: ["pipe", "ignore", "ignore"] });
+        let done = false;
+        child.on("close", (code, sig) => { done = true; resolve(sig); });
+        child.stdin.end(JSON.stringify({ session_id: s, cwd: repo, hook_event_name: "UserPromptSubmit", prompt: "kill me while the log lands " + k }));
+        const poll = () => {
+          if (done) return;
+          if (spoolMoved(was, spoolState(pending))) child.kill("SIGKILL");
+          else setTimeout(poll, 5);
+        };
+        poll();
+      });
+      if (signal === "SIGKILL") kills++;
+      // The killed hook's claim is old for the next hooks, as after SPOOL_CLAIM_STALE_MS.
+      for (const n of readdirSync(pending)) if (n.endsWith(".claim")) utimesSync(join(pending, n), new Date(0), new Date(0));
+      const now = spoolState(pending);
+      assert.ok(spoolMoved(was, now), `hook ${k} landed no piece: ${JSON.stringify(was)} -> ${JSON.stringify(now)}`);
+      was = now;
+    }
+    assert.equal(kills, 1, "a hook was killed while the output landed");
+    for (let i = 0, was = spoolState(pending); was.files > 0; i++) {
       const n = timedRun(JSON.stringify({ session_id: s, cwd: repo, hook_event_name: "UserPromptSubmit", prompt: "after the kill " + i }));
       assert.equal(n.status, 0, n.stderr);
       assert.ok(n.ms < HOOK_TIMEOUT_MS, `hook ${i} after the kill took ${n.ms} ms; the host kills it at ${HOOK_TIMEOUT_MS} ms`);
+      const now = spoolState(pending);
+      assert.ok(spoolMoved(was, now), `hook ${i} after the kill landed no piece: ${JSON.stringify(was)} -> ${JSON.stringify(now)}; stderr: ${n.stderr}`);
+      was = now;
     }
     const src = readRows("SELECT id, bytes_total FROM sources WHERE label = ?", "Bash:cat kill.log#toolu_sp3");
     assert.deepEqual(src.map((x) => x.bytes_total), [Buffer.byteLength(full)], "one source row for the output");
