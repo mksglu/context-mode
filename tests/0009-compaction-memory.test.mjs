@@ -1327,6 +1327,44 @@ describe("ADR-0009 section 7: memory recall", { concurrency: CONC }, () => {
     }
     assert.deepEqual(red, []);
   });
+
+  // #1544: the hook ranks up to RECALL_MAX_ROWS rows on every prompt of a compacted session. A row too large for the
+  // recall block never goes out (large outputs come back as line units), yet the whole body went to BM25: 2 outputs of
+  // 16 MB cost ~455 ms per prompt, and words deep in such a body changed which other rows went out. Such a row is ranked
+  // on the part the recall block could hold, so the cost follows RECALL_BUDGET_BYTES, not the body size. A row that fits
+  // is ranked whole, as before (GOLDEN_1505 below holds rows of 2-5 KB).
+  const ASK_1544 = "why did the zebraquux migration fail with ETIMEDOUT";
+  const ERR_1544 = row({ seq: 2, kind: "toolerr", tool: "Bash", key: "npm run migrate", ok: 0, exit_code: 1,
+    body: "Exit code 1\nzebraquux migration failed: connect ETIMEDOUT 10.0.0.7:5432" });
+  const HEAD_1544 = "Exit code 0\n" + "lexer parser token stream ".repeat(Math.ceil(16 * RECALL_BUDGET_BYTES / 26));
+  const big1544 = (seq, tail) => row({ seq, kind: "cmd", tool: "Bash", key: "npm run build " + seq, body: HEAD_1544 + tail });
+
+  test("#1544 recall/rank-bound: words past what the recall block can hold of a large row do not change the block", () => {
+    // Same token count in both tails, so only the words differ: the asked words, or other words.
+    const asked = "zebraquux migration ETIMEDOUT failed ".repeat(400);
+    const other = "router config schema index ".repeat(400);
+    const bigs = (tail) => [3, 4, 5, 6, 7, 8, 9, 10].map((seq) => big1544(seq, tail));
+    const withAsked = pickRecall([...filler(), ERR_1544, ...bigs(asked)], ASK_1544, new Set());
+    const withOther = pickRecall([...filler(), ERR_1544, ...bigs(other)], ASK_1544, new Set());
+    const want = [RECALL_OPEN_TAG, recallLine(ERR_1544), RECALL_CLOSE_TAG].join("\n");
+    assert.deepEqual({ seqs: withOther.seqs, text: withOther.text }, { seqs: [2], text: want });
+    assert.deepEqual({ seqs: withAsked.seqs, text: withAsked.text }, { seqs: [2], text: want }, "the asked words deep in rows 3-10 changed the block");
+  });
+
+  test("#1544 recall/rank-cost: rows of 16 MB rank in about the time of rows of 64 KB, with the same block", () => {
+    // 300 rows of a long session, the failing row, and 2 outputs too large for the recall block.
+    const rows = [];
+    for (let k = 0; k < 25; k++) rows.push(...filler().map((r) => ({ ...r, seq: 1000 + 100 * k + r.seq })));
+    const store = (bytes) => [...rows, ERR_1544,
+      ...[3, 4].map((seq) => row({ seq, kind: "cmd", tool: "Bash", key: "npm run build " + seq,
+        body: "Exit code 0\n" + "router config schema index ".repeat(Math.ceil(bytes / 27)) }))];
+    const huge = store(16 * 1024 * 1024);
+    const small = store(64 * 1024);
+    assert.equal(pickRecall(huge, ASK_1544, new Set()).text, pickRecall(small, ASK_1544, new Set()).text);
+    assert.deepEqual(pickRecall(huge, ASK_1544, new Set()).seqs, [2]);
+    const { a: hugeMs, b: smallMs } = pairMs(() => pickRecall(huge, ASK_1544, new Set()), () => pickRecall(small, ASK_1544, new Set()), 5);
+    assert.ok(hugeMs < smallMs * 2, `2 x 16 MB rows ${hugeMs.toFixed(1)} ms, 2 x 64 KB rows ${smallMs.toFixed(1)} ms`);
+  });
 });
 
 describe("ADR-0009 section 7: recall read cost (#1505)", { concurrency: CONC }, () => {
