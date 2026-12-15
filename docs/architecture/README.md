@@ -13,12 +13,12 @@ This is the map. Start here, then follow the links.
 
 | Doc | What it is |
 |---|---|
-| [`PRD-v2.md`](PRD-v2.md) | The product plan. |
+| [`PRD.md`](PRD.md) | The product plan. |
 | [`TECH-SPEC.md`](TECH-SPEC.md) | The build spec: test strategy, prompt delivery, tool names per agent, open spikes, decisions. |
 | `adr/0001`–`0019` | One decision each. Table below. |
-| [`docs/architecture/modules/`](impl/README.md) | Per-module implementation files for `src/`: exact paths, signatures, pseudocode, constants. Binding under ADR-0018. |
-| [`review/DECISIONS-r3.md`](review/DECISIONS-r3.md) | Owner answers to the round-3 open questions (Q1–Q24). |
-| [`review/DECISIONS-r4.md`](review/DECISIONS-r4.md) | Round-4 fixes, one row per root cause, merged from 4 reviewers. |
+| [`docs/architecture/modules/`](modules/README.md) | Per-module implementation files for `src/`: exact paths, signatures, pseudocode, constants. Binding under ADR-0018. |
+| [`review/DECISIONS-r3.md`](https://github.com/mksglu/context-mode/blob/274600e2ffab843e89c1dfa09b0d649e650c962f/docs/v2/review/DECISIONS-r3.md) | Owner answers to the round-3 open questions (Q1–Q24). |
+| [`review/DECISIONS-r4.md`](https://github.com/mksglu/context-mode/blob/274600e2ffab843e89c1dfa09b0d649e650c962f/docs/v2/review/DECISIONS-r4.md) | Round-4 fixes, one row per root cause, merged from 4 reviewers. |
 | `review/` (other files) | Round outputs: `REVIEW-r2/r3/r4a.md`, `BOTTLENECKS-r3/r4.md`, `ISSUE-OUTCOMES-r2/r3/r4.md`, `TEST-TRIAGE-r2.md`, `OWNER-QUESTIONS-r3/r4.md`, raw data under `review/out/`. |
 | `https://github.com/mksglu/context-mode/tree/274600e2ffab843e89c1dfa09b0d649e650c962f/tickets/spikes-r5/` | Spike write-ups: `S-NODE.md`, `S-TIMEOUT.md`, `ADR-0006-reprobe.md`. |
 | `review/agent-issue-intake/` | The issue form and the rules an AI agent must follow to file one (ADR-0014). Proposed, needs an explicit owner accept before it merges to `main`. |

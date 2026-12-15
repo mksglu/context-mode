@@ -34,7 +34,7 @@
 6. **Undo.** `context-mode setup --remove` restores every touched file byte for byte.
 7. **Run again.** A second run changes nothing and says so.
 8. **Fix later.** `context-mode doctor` shows the same checks; on FAIL it offers "fix now". `/ctx-doctor` inside an agent prints the exact command to run.
-9. **Upgrade from v1.** `npm i -g context-mode@2 && context-mode setup` finds v1 entries (per agent list in [S-V1](spikes/setup/S-V1.md)), shows them in the plan, replaces them. v1 hook commands (`context-mode hook <platform> <event>`) keep working between the install and the setup run (ADR-0019 O3). v1 entries for agents v2 does not support are offered for removal only.
+9. **Upgrade from v1.** `npm i -g context-mode@2 && context-mode setup` finds v1 entries (per agent list in [S-V1](https://github.com/mksglu/context-mode/blob/274600e2ffab843e89c1dfa09b0d649e650c962f/docs/v2/spikes/setup/S-V1.md)), shows them in the plan, replaces them. v1 hook commands (`context-mode hook <platform> <event>`) keep working between the install and the setup run (ADR-0019 O3). v1 entries for agents v2 does not support are offered for removal only.
 10. **Report a failure.** On any FAIL setup shows a redacted debug report and asks once to open an issue (`gh issue create` or a prefilled URL). Nothing is sent without a keypress.
 11. **No prompt files.** Setup, doctor and upgrade never write `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `QWEN.md`, `.github/copilot-instructions.md`, `.cursorrules` or steering files. Doctor may offer to remove a v1 routing block, with a diff and consent.
 12. **Scripts.** `--yes --agents codex,gemini --json` runs with no prompts and exits non-zero on any FAIL.
@@ -72,7 +72,7 @@
 
 ## Rollout
 
-1. Spikes done 2026-10-22 (ADR-0019 "Results", synthesis [S-SYN](spikes/setup/S-SYN.md)): S-PATH, S-EXT PASS; S-UI PASS on macOS only; S-NPM, S-HOOK, S-V1 FAIL. ADR-0019 is Accepted (PO on delegation 2026-10-22); O2 and O3 are closed by D3 and D4; S-V1 gets one fixture test per row; S-UI pty runs on Linux and Windows; S-PATH runs nvm, fnm, Volta; S-EXT gets a golden Gemini payload. S-NPM closes at step 3, with the first real `next` publish (needs O1 first).
+1. Spikes done 2026-10-22 (ADR-0019 "Results", synthesis [S-SYN](https://github.com/mksglu/context-mode/blob/274600e2ffab843e89c1dfa09b0d649e650c962f/docs/v2/spikes/setup/S-SYN.md)): S-PATH, S-EXT PASS; S-UI PASS on macOS only; S-NPM, S-HOOK, S-V1 FAIL. ADR-0019 is Accepted (PO on delegation 2026-10-22); O2 and O3 are closed by D3 and D4; S-V1 gets one fixture test per row; S-UI pty runs on Linux and Windows; S-PATH runs nvm, fnm, Volta; S-EXT gets a golden Gemini payload. S-NPM closes at step 3, with the first real `next` publish (needs O1 first).
 2. Build `setup`, `doctor` CLI, shared check registry; tests per ADR-0019.
 3. Owner sets up the npm trusted publisher (O1, the only open owner step). `release.yml` job `publish-npm` (environment `npm-publish`, OIDC, `--provenance`) publishes `context-mode@2.0.0` with dist-tag `next`; the provenance check closes S-NPM. Owner tests on own machines. The git `release` branch stays only for git-based installers.
 4. Owner moves `latest` by hand (one approval), only after D4 (v1 hook and `mcp` forms accepted, doctor flag, setup rewrite) is built and tested. README and one install page switch to the two commands.
