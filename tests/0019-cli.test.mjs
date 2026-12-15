@@ -478,7 +478,7 @@ describe("ADR-0019 cli", () => {
 
     // #1527 (@MCPObservatory): a config file that does not parse put the parser's quote of the file into the debug report,
     // and that quote can hold a secret value (ADR-0014 §3: error text never carries a secret). The report goes to a public
-    // issue, so it masks the same lines ctx_doctor masks (doctor-issue.ts maskLine) and still names the file that broke.
+    // issue, so the reason keeps the parser's words and no file text (D-1527-PARSE-QUOTE-1) and still names the file that broke.
     test("[#1527] cli/report-masks-secrets: setup and doctor --debug never print the secret value a broken config quotes", (t) => {
       const s = sandbox(t);
       const secret = "QzWvKpLmRtYu7781xN";
