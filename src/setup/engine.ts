@@ -613,6 +613,46 @@ function hostBroken(bin: string, out: string, env: SetupContext["env"]): string 
   return `${b.prefix}${nativeFix(b.fix, hostBin(bin, env).file)} (${(lines.find((l) => l.includes(b.text)) ?? lines[0]).trim()})`;
 }
 
+/** #1537 D-1537-GEMINI-OLD-1: Gemini CLI 0.1.9 has no `extensions` command, 0.4.0 adds `extensions link`, 0.20.0 adds its
+ *  --consent (yargs builder of commands/extensions/link.js), and extension hooks load from 0.21.0. Setup keeps --consent:
+ *  a link without it is MCP only. A host whose own `<cmd> --help` shows no `<cmd> <` usage line, or no Options entry for a
+ *  flag setup passes, needs its update first; the fix follows its installer (Homebrew Cellar, Bun, else npm). */
+const HOST_UPDATE: Partial<Record<string, { words: number; fix: string; brew: string }>> = {
+  gemini: { words: 2, fix: "npm install -g @google/gemini-cli@latest", brew: "brew upgrade gemini-cli" },
+};
+const BREW_CELLAR_DIR = "Cellar";
+/** The option names of a yargs help text: each line that starts with "-", up to its first double space ("-d, --debug"). */
+function helpOptions(help: string): Set<string> {
+  const names = new Set<string>();
+  for (const line of help.split("\n")) {
+    const t = line.trim();
+    if (!t.startsWith("-")) continue;
+    for (const n of t.split("  ")[0].split(",")) names.add(n.trim().split(" ")[0]);
+  }
+  return names;
+}
+/** One SKIPPED line when the host's own help for `args` lacks the command or a flag in it; undefined when it has both or
+ *  gives no help text. Read only after the host gave a non-zero exit, so a working host runs no extra command. */
+function hostNeedsUpdate(bin: string, args: readonly string[] | undefined, env: SetupContext["env"]): string | undefined {
+  const u = HOST_UPDATE[bin];
+  if (!u || !args) return undefined;
+  const cmd = args.slice(0, u.words).join(" ");
+  const h = runBin(bin, [...args.slice(0, u.words), "--help"], env);
+  if (h.status !== 0) return undefined;
+  const help = `${h.stdout}${h.stderr}`;
+  const has = help.split("\n").some((l) => l.includes(`${bin} ${cmd} <`));
+  const options = helpOptions(help);
+  if (!options.has("--help")) return undefined; // no yargs help text: nothing to read the command from
+  const missing = args.filter((a) => a.startsWith("--") && !(has && options.has(a)));
+  if (has && !missing.length) return undefined;
+  const file = hostBin(bin, env).file;
+  const brew = file !== undefined && realpathSync(file).split(path.sep).includes(BREW_CELLAR_DIR);
+  const v = runBin(bin, ["--version"], env);
+  const version = v.status === 0 ? `${v.stdout}`.trim().split("\n")[0] : "";
+  const used = [bin, cmd, ...args.filter((a) => a.startsWith("--"))].join(" ");
+  return `${bin} needs an update for ${used}: run ${brew ? u.brew : nativeFix(u.fix, file)} (${[`${bin} ${version}`.trim(), file].filter(Boolean).join(" at ")})`;
+}
+
 /** D-1413-CODEX-LIST-1 (#1413), codex-rs/cli/src/mcp_cmd.rs run_get: `codex mcp get <name> --json` prints the server
  *  object ({ name, enabled, transport, ... }), or exits 1 with "Error: No MCP server named '<name>' found." on stderr. */
 /** #1467 D-1467-INSTALL-EXIT-1: the install failure names what the host said (stderr, else its first stdout line, else
@@ -728,6 +768,9 @@ function listState(row: CheckRow, ctx: SetupContext): ListState {
   // #1475 D-1475-HOST-NO-START-1: a host that cannot start found nothing; its own cause line and fix are the answer.
   const broken = r.status === 0 ? undefined : hostBroken(l.bin, out, env);
   if (broken) return { check: { name: "list", ok: false, detail: broken }, status: undefined, broken };
+  // #1537 D-1537-GEMINI-OLD-1: a list that exits non-zero on a host with no install command names the host's update.
+  const old = r.status === 0 ? undefined : hostNeedsUpdate(l.bin, row.cli?.install[0], env);
+  if (old) return { check: { name: "list", ok: false, detail: old }, status: undefined, broken: old };
   if (l.reader === "codex-mcp-get") return { check: codexGetCheck(what, r), status: undefined };
   // #1428 D-1428-GEMINI-LINK-LIST-1 (as D-1386-OC-LIST-EXIT-1): no list says nothing about our entry. The list check is a
   // WARN that quotes gemini's own lines; hook-registered reads the link on disk. A list without our entry stays red.
@@ -1779,7 +1822,10 @@ async function setupRow(row: CheckRow, ctx: SetupContext, run: Run, dryRun: bool
     for (const args of plan.cli) {
       const back = row.cli!.undoOf?.(args); // #1519 D-1519-CC-MARKET-UNDO-1: read before the command changes what it reads
       const r = runBin(row.cli!.bin, args, ctx.env, row.cli!.input ?? "", INSTALL_TIMEOUT_MS);
-      if (!installExitOk(r.status, r.status === WIN_EXIT_CRASH && listCheck(row, ctx)?.ok === true)) throw new Error(installExitLine(row.cli!.bin, res.bin, args, r, ctx.env));
+      if (!installExitOk(r.status, r.status === WIN_EXIT_CRASH && listCheck(row, ctx)?.ok === true)) {
+        down = hostNeedsUpdate(row.cli!.bin, args, ctx.env); // #1537 D-1537-GEMINI-OLD-1
+        throw new Error(installExitLine(row.cli!.bin, res.bin, args, r, ctx.env));
+      }
       if (back) run.record({ agent: row.id, undo: { bin: row.cli!.bin, args: back } });
     }
     if (plan.cli.length) for (const args of row.cli!.remove) run.record({ agent: row.id, undo: { bin: row.cli!.bin, args } });

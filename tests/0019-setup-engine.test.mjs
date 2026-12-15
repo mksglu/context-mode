@@ -1580,7 +1580,8 @@ exit 0
       assert.equal(res.exitCode, 0);
       assert.equal(existsSync(path.join(s.home, ".gemini")), false, "nothing written for a Gemini with no extensions link --consent");
       const links = readFileSync(log, "utf8").split("\n").filter((l) => l.startsWith("extensions link ") && l !== "extensions link --help");
-      assert.deepEqual(links, [`extensions link ${s.pkgDir} --consent`], "setup keeps --consent: a link without it loads no extension hooks on that Gemini");
+      // 0.1.9: its list already shows no extensions command, so setup stops there; 0.19.4 lists, so setup links once.
+      assert.deepEqual(links, version === "0.1.9" ? [] : [`extensions link ${s.pkgDir} --consent`], "setup keeps --consent: a link without it loads no extension hooks on that Gemini");
       if (version !== "0.1.9") return; // 0.19.4 lists its extensions; doctor says "not set up" and setup names the update
       const doc = (await runDoctor({ home: s.home, pkgDir: s.pkgDir, env, agents: ["gemini"] })).agents[0];
       assert.equal(doc.status, "SKIPPED", JSON.stringify(doc, null, 2));
