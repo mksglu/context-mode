@@ -1509,6 +1509,85 @@ exit 1`);
     assert.ok(doc.reason.includes("npm install -g @github/copilot"), doc.reason);
   });
 
+  // #1537 (darwin-arm64, 2.2.20): "gemini extensions link <pkg> --consent exited 1: Options: ..." (rolled back), host
+  // /opt/homebrew/bin/gemini 0.1.9. Live in a temp HOME (npm pack, yargs builder of commands/extensions/link.js): Gemini
+  // CLI 0.1.9 has no `extensions` command (every subcommand gets its top-level usage and "Unknown arguments", exit 1, and
+  // `extensions link --help` prints that top-level help, exit 0); 0.4.0 adds `extensions link`, 0.20.0 adds its --consent
+  // (0.19.4: "Unknown argument: consent" and the link usage, exit 1). Extension hooks load from 0.21.0, so a link
+  // without --consent on an older Gemini is MCP only. Setup keeps --consent, reads the host's own `extensions link --help`
+  // Options list after the link exit, and names Gemini's update in its own installer (Homebrew: brew upgrade gemini-cli).
+  // Text below: the real 0.1.9 and 0.19.4 output under LANG=C (D-SETUP-HOST-BROKEN-1).
+  const GEMINI_0_1_9_HELP = ["Options:", "  -m, --model                    Model      [string] [default: \"gemini-2.5-pro\"]",
+    "  -p, --prompt                   Prompt. Appended to input on stdin (if any).", "                                                                        [string]",
+    "  -s, --sandbox                  Run in sandbox?                       [boolean]", "      --sandbox-image            Sandbox image URI.                     [string]",
+    "  -d, --debug                    Run in debug mode?   [boolean] [default: false]", "  -a, --all_files                Include ALL files in context?",
+    "                                                      [boolean] [default: false]", "      --show_memory_usage        Show memory usage in status bar",
+    "                                                      [boolean] [default: false]", "  -y, --yolo                     Automatically accept all actions (aka YOLO",
+    "                                 mode, see", "                                 https://www.youtube.com/watch?v=xvFZjo5PgG0 for",
+    "                                 more details)?       [boolean] [default: false]", "      --telemetry                Enable telemetry? This flag specifically",
+    "                                 controls if telemetry is sent. Other", "                                 --telemetry-* flags set specific values but do",
+    "                                 not enable telemetry on their own.    [boolean]", "      --telemetry-target         Set the telemetry target (local or gcp).",
+    "                                 Overrides settings files.", "                                              [string] [choices: \"local\", \"gcp\"]",
+    "      --telemetry-otlp-endpoint  Set the OTLP endpoint for telemetry. Overrides", "                                 environment variables and settings files.",
+    "                                                                        [string]", "      --telemetry-log-prompts    Enable or disable logging of user prompts for",
+    "                                 telemetry. Overrides settings files.  [boolean]", "  -c, --checkpointing            Enables checkpointing of file edits",
+    "                                                      [boolean] [default: false]", "  -v, --version                  Show version number                   [boolean]",
+    "  -h, --help                     Show help                             [boolean]"].join("\n");
+  const GEMINI_0_19_4_LINK_HELP = ["gemini extensions link <path>", "", "Links an extension from a local path. Updates made to the local path will always be reflected.", "",
+    "Positionals:", "  path  The name of the extension to link.  [string] [required]", "", "Options:",
+    "  -d, --debug  Run in debug mode?  [boolean] [default: false]", "  -h, --help   Show help  [boolean]"].join("\n");
+  /** A Gemini CLI of `version` that answers as the real one did; `link --help` and `link --consent` per its version. */
+  function oldGemini(s, version, dir, log) {
+    const said = (name, text) => put(path.join(s.root, `gemini-${version}.${name}`), text + "\n");
+    const old = version === "0.1.9";
+    const help = said("help", old ? GEMINI_0_1_9_HELP : GEMINI_0_19_4_LINK_HELP);
+    const link = said("link", old ? `${GEMINI_0_1_9_HELP}\n\nUnknown arguments: consent, extensions, link, ${s.pkgDir}` : `Unknown argument: consent\n${GEMINI_0_19_4_LINK_HELP}`);
+    const list = old ? said("list", `${GEMINI_0_1_9_HELP}\n\nUnknown arguments: extensions, list`) : undefined;
+    const file = put(path.join(s.root, ...dir), `#!/bin/sh
+echo "$@" >> "${log}"
+case "$*" in
+  "--version") echo "${version}" ;;
+  "extensions link --help") cat "${help}" ;;
+  "extensions link "*) cat "${link}" >&2; exit 1 ;;
+  "extensions list") ${list ? `cat "${list}" >&2; exit 1` : `echo "No extensions installed."`} ;;
+esac
+exit 0
+`);
+    chmodSync(file, 0o755);
+    const bin = path.join(s.root, "launch");
+    mkdirSync(bin, { recursive: true });
+    symlinkSync(file, path.join(bin, "gemini")); // Homebrew: <prefix>/bin/gemini -> ../Cellar/gemini-cli/<v>/...
+    return { ...s.env, PATH: [bin, s.env.PATH].join(path.delimiter) };
+  }
+  const HOMEBREW_GEMINI = (v) => ["homebrew", "Cellar", "gemini-cli", v, "libexec", "lib", "node_modules", "@google", "gemini-cli", "dist", "index.js"];
+  const NPM_GEMINI = ["npm", "lib", "node_modules", "@google", "gemini-cli", "dist", "index.js"];
+  const OLD_GEMINIS = [
+    ["0.1.9", "Homebrew", HOMEBREW_GEMINI("0.1.9"), "brew upgrade gemini-cli"],
+    ["0.1.9", "npm", NPM_GEMINI, "npm install -g @google/gemini-cli@latest"],
+    ["0.19.4", "npm", NPM_GEMINI, "npm install -g @google/gemini-cli@latest"],
+  ];
+  for (const [version, via, dir, fix] of OLD_GEMINIS) {
+    test(`[#1537] setup: a Gemini CLI ${version} (${via}) with no extensions link --consent is SKIPPED with ${fix}, its version named, --consent kept, nothing written (D-SETUP-HOST-BROKEN-1)`, SKIP_SH_1413, async (t) => {
+      const s = sandbox(t);
+      const log = path.join(s.root, "gemini.log");
+      const env = oldGemini(s, version, dir, log);
+      const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env, agents: ["gemini"], runId: "r" });
+      const a = res.agents[0];
+      assert.equal(a.status, "SKIPPED", JSON.stringify(a, null, 2));
+      assert.equal(a.rolledBack, undefined, JSON.stringify(a, null, 2));
+      assert.ok(a.reason.startsWith(`gemini needs an update for gemini extensions link --consent: run ${fix}`), a.reason);
+      assert.ok(a.reason.includes(`gemini ${version}`), `the reason names the Gemini version: ${a.reason}`);
+      assert.equal(res.exitCode, 0);
+      assert.equal(existsSync(path.join(s.home, ".gemini")), false, "nothing written for a Gemini with no extensions link --consent");
+      const links = readFileSync(log, "utf8").split("\n").filter((l) => l.startsWith("extensions link ") && l !== "extensions link --help");
+      assert.deepEqual(links, [`extensions link ${s.pkgDir} --consent`], "setup keeps --consent: a link without it loads no extension hooks on that Gemini");
+      if (version !== "0.1.9") return; // 0.19.4 lists its extensions; doctor says "not set up" and setup names the update
+      const doc = (await runDoctor({ home: s.home, pkgDir: s.pkgDir, env, agents: ["gemini"] })).agents[0];
+      assert.equal(doc.status, "SKIPPED", JSON.stringify(doc, null, 2));
+      assert.ok(doc.reason.startsWith(`gemini needs an update for gemini extensions link --consent: run ${fix}`), doc.reason);
+    });
+  }
+
   // D-SETUP-COPILOT-SHIM-1 (#1360, dup #1361): VS Code puts its own `copilot` launcher on PATH (microsoft/vscode
   // copilot_shim, Linux /usr/bin/copilot). With no Copilot CLI installed and no terminal it prints "GitHub Copilot CLI
   // was not found. ..." and exits 127 (app.rs l.42, l.485). That is a missing host, not a setup fault of ours: SKIPPED
