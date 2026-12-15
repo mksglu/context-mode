@@ -5,7 +5,7 @@ import { GEMINI_HOOKS_FROM, geminiLoadsExtensionHooks, geminiSettingsGate } from
 import { zcodeConfigGate } from "./zcode-gate.ts";
 import { piInstalledIn, piSettingsGate, piUserSettings } from "./pi-gate.ts";
 import { vscodeSettingsGate } from "./vscode-gate.ts";
-import { qwenHooksOff, qwenLinkGone, qwenUserDir } from "./qwen-gate.ts";
+import { qwenHooksGate, qwenLinkGone, qwenUserDir } from "./qwen-gate.ts";
 import { CODEX_TRUST_PATH, CODEX_UNTRUSTED_FIX, codexTrustEntries, listPluginHooks, pluginTrustEntries, untrustedPluginHooksDetail } from "./codex-trust.ts";
 import type { PluginHook } from "./codex-trust.ts";
 import { listCopilotHooks } from "./copilot-hooks.ts";
@@ -663,13 +663,15 @@ function hostUpdateFix(u: { fix: string; brew: string }, file: string | undefine
 }
 
 const GEMINI_PKG = "@google/gemini-cli";
-/** #1539 D-1539-GEMINI-HOOK-KEYS-1: the version in the @google/gemini-cli package.json that owns the resolved gemini file
- *  (npm and Homebrew both link bin/gemini into that package). No process runs; undefined when the file has no such owner. */
-function geminiVersion(file: string | undefined): string | undefined {
+const QWEN_PKG = "@qwen-code/qwen-code";
+/** #1539 D-1539-GEMINI-HOOK-KEYS-1, #1546: the version in the package.json named `name` that owns the resolved host file
+ *  (npm and Homebrew both link bin/gemini and bin/qwen into that package). No process runs; undefined when the file has no
+ *  such owner. */
+function hostPkgVersion(file: string | undefined, name: string): string | undefined {
   if (file === undefined) return undefined;
   let pkg;
   try { pkg = owningPackageJson(path.dirname(realpathSync(file))); } catch { return undefined; }
-  return pkg?.name === GEMINI_PKG && typeof pkg.version === "string" ? pkg.version : undefined;
+  return pkg?.name === name && typeof pkg.version === "string" ? pkg.version : undefined;
 }
 
 /** D-1413-CODEX-LIST-1 (#1413), codex-rs/cli/src/mcp_cmd.rs run_get: `codex mcp get <name> --json` prints the server
@@ -1331,11 +1333,13 @@ async function nativeResult(row: CheckRow, ctx: SetupContext, apply?: { run: Run
     res.checks.push({ name: "list", ok: true, warn: true, detail: `${disk.note}; doctor checked the extension files on disk` });
   } else res.checks = await verifyRow(nativeRow(row, n), ctx, listed && (() => ({ check: listed, status: undefined })));
   if (n.hookTrust) res.checks = withHookTrust(res.checks, hooks, !!apply?.dryRun);
-  if (n.format === "extension") res.checks = withHookGate(res.checks, geminiGate(n, ctx, workspaceOff));
+  const gate = n.format === "extension" ? extensionGate(n, ctx, workspaceOff) : undefined;
+  res.checks = withHookGate(res.checks, gate?.detail);
   if (n.format === "json") res.checks = withHookGate(res.checks, hookGate);
   const bad = res.checks.filter((c) => !c.ok);
   if (bad.length) {
     res.status = "FAIL"; res.reason = bad.map((c) => `${c.name}: ${c.detail}`).join("; ");
+    if (bad.length === 1 && gate?.fix) res.fix = gate.fix;
     if (apply && !apply.dryRun && res.changes.length) { apply.run.rollback(row.id, ctx.env); res.rolledBack = true; }
   }
   return res;
@@ -1428,15 +1432,23 @@ function trustPluginHooks(row: CheckRow, ctx: SetupContext, apply: { run: Run; d
   return edit.edits.map((e) => ({ file, ...e }));
 }
 
+/** Why gemini or qwen would not run an installed, enabled extension's hooks, and the fix when it is not setup (undefined:
+ *  nothing gates them). */
+function extensionGate(n: NativePlugin, ctx: SetupContext, workspaceOff: boolean): { detail: string; fix?: string } | undefined {
+  if (n.bin === "qwen") { // D-NI-QWEN-GATE-1
+    if (workspaceOff && n.enable) return { detail: `qwen runs no hook: context-mode is disabled for this workspace; run ${n.bin} ${n.enable.join(" ")}` };
+    // #1546 D-1546-QWEN-FIRST-GATE-1: the scope that wins Qwen's merge, and Qwen's own command for it by its version
+    return qwenHooksGate(ctx.env, ctx.home, ctx.cwd ?? process.cwd(), hostPkgVersion(hostBin(n.bin, ctx.env).file, QWEN_PKG));
+  }
+  const detail = geminiGate(n, ctx, workspaceOff);
+  return detail === undefined ? undefined : { detail };
+}
+
 /** D-NI-GEMINI-GATE-1: why gemini would not run an installed, enabled extension's hooks (undefined: nothing gates them). */
 function geminiGate(n: NativePlugin, ctx: SetupContext, workspaceOff: boolean): string | undefined {
-  if (n.bin === "qwen") { // D-NI-QWEN-GATE-1
-    if (workspaceOff && n.enable) return `qwen runs no hook: context-mode is disabled for this workspace; run ${n.bin} ${n.enable.join(" ")}`;
-    return qwenHooksOff(ctx.env, ctx.home, process.cwd());
-  }
   if (n.bin !== "gemini") return undefined;
   const file = hostBin(n.bin, ctx.env).file;
-  const version = geminiVersion(file);
+  const version = hostPkgVersion(file, GEMINI_PKG);
   const update = HOST_UPDATE[n.bin];
   if (version !== undefined && update && !geminiLoadsExtensionHooks(version)) {
     return `gemini ${version} runs extension hooks from ${GEMINI_HOOKS_FROM} on: run ${hostUpdateFix(update, file)} (gemini ${version} at ${file})`;
@@ -1816,6 +1828,7 @@ async function setupRow(row: CheckRow, ctx: SetupContext, run: Run, dryRun: bool
   // run); a dry run and doctor (one shared list run) read it first, so a host that cannot start is SKIPPED there too.
   const readsList = needsBin || (dryRun && row.listCommand?.reader === "codex-mcp-get");
   let down: string | undefined;
+  let gateFix: string | undefined; // #1546: the host's own fix when its setting is the one bad check
   const verifyList = (): ListState => { const s = listState(row, ctx); down = s.broken; return s; };
   try {
     const ls = readsList ? list() : { status: undefined, check: undefined, broken: undefined };
@@ -1865,8 +1878,9 @@ async function setupRow(row: CheckRow, ctx: SetupContext, run: Run, dryRun: bool
     }
     res.changes.push(...await enableCopilotHooks(row, ctx, run));
     res.checks = await verifyRow(row, ctx, verifyList);
-    // #1539: a first link goes through this path, not nativeResult, so the gemini gate reads the version and keys here too.
-    if (row.nativePlugin?.bin === "gemini") res.checks = withHookGate(res.checks, geminiGate(row.nativePlugin, ctx, false));
+    // #1539, #1546: a first link goes through this path, not nativeResult, so the gemini and qwen gates run here too.
+    const gate = row.nativePlugin?.format === "extension" ? extensionGate(row.nativePlugin, ctx, false) : undefined;
+    res.checks = withHookGate(res.checks, gate?.detail);
     if (plan.refresh.length) { // the re-check: a copy that is still old after the host's update
       const w = copyWarn(row, ctx.pkgDir, refreshNotes);
       if (w) res.checks = res.checks.map((c) => (c.name === "copy" ? w : c));
@@ -1877,9 +1891,10 @@ async function setupRow(row: CheckRow, ctx: SetupContext, run: Run, dryRun: bool
     // setup never edits. A rollback would leave no MCP entry and a Fix: line that says setup again (a loop).
     const keep = bad.length === 1 && bad[0].name === "hook-registered" ? fixLineOf(row) : undefined;
     if (keep) return { ...res, status: "FAIL", reason: `${bad[0].name}: ${bad[0].detail}`, fix: keep };
+    if (bad.length === 1) gateFix = gate?.fix;
     if (bad.length) throw new Error(bad.map((c) => `${c.name}: ${c.detail}`).join("; "));
   } catch (e) {
-    const fix = fixLineOf(row); // before the rollback: it reads the files as setup left them
+    const fix = fixLineOf(row) ?? gateFix; // before the rollback: it reads the files as setup left them
     const left = run.rollback(row.id, ctx.env);
     // D-SETUP-HOST-BROKEN-1: the host broke on the install step itself (the list passed): the same SKIPPED line.
     const broken = down ?? (row.cli ? hostBroken(row.cli.bin, (e as Error).message, ctx.env) : undefined);

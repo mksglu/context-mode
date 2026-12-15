@@ -10,15 +10,20 @@ import { shellWord } from "./print.ts";
 const KEY = "disableAllHooks";
 const SETTINGS = "settings.json";
 const SYSTEM_ENV = "QWEN_CODE_SYSTEM_SETTINGS_PATH";
+const DEFAULTS_ENV = "QWEN_CODE_SYSTEM_DEFAULTS_PATH";
+const DEFAULTS_FILE = "system-defaults.json";
 const HOME_ENV = "QWEN_HOME";
 const DARWIN_SYSTEM = "/Library/Application Support/QwenCode/settings.json";
 const WIN_SYSTEM = "C:\\ProgramData\\qwen-code\\settings.json";
 const LINUX_SYSTEM = "/etc/qwen-code/settings.json";
 
-/** The settings files qwen reads, as qwen resolves them (getSystemSettingsPath, getGlobalQwenDirLite, <cwd>/.qwen). */
-function settingsFiles(env: Record<string, string | undefined>, home: string, cwd: string, platform: NodeJS.Platform): string[] {
+type Scope = "defaults" | "user" | "project" | "system";
+/** The settings files qwen reads, as qwen resolves them (getSystemDefaultsPath, getSystemSettingsPath, getGlobalQwenDirLite,
+ *  <cwd>/.qwen), lowest to highest precedence as Qwen Code 0.30.2 mergeSettings merges them. */
+function settingsFiles(env: Record<string, string | undefined>, home: string, cwd: string, platform: NodeJS.Platform): [Scope, string][] {
   const sys = env[SYSTEM_ENV] || (platform === "darwin" ? DARWIN_SYSTEM : platform === "win32" ? WIN_SYSTEM : LINUX_SYSTEM);
-  return [sys, path.join(qwenUserDir(env, home), SETTINGS), path.join(cwd, ".qwen", SETTINGS)];
+  return [["defaults", env[DEFAULTS_ENV] || path.join(path.dirname(sys), DEFAULTS_FILE)], ["user", path.join(qwenUserDir(env, home), SETTINGS)],
+    ["project", path.join(cwd, ".qwen", SETTINGS)], ["system", sys]];
 }
 /** The qwen user dir (getGlobalQwenDirLite): QWEN_HOME, else ~/.qwen; its extensions/ holds one dir per extension. */
 export const qwenUserDir = (env: Record<string, string | undefined>, home: string): string => env[HOME_ENV] || path.join(home, ".qwen");
@@ -39,14 +44,33 @@ export function qwenLinkGone(env: Record<string, string | undefined>, home: stri
   return { file, source, fix };
 }
 
-/** One line naming the first qwen settings file that turns every hook off; undefined when none does. A file qwen cannot parse
- *  is qwen's own error, not ours. */
-export function qwenHooksOff(env: Record<string, string | undefined>, home: string, cwd: string = process.cwd(), platform: NodeJS.Platform = process.platform): string | undefined {
-  for (const file of settingsFiles(env, home, cwd, platform)) {
+/** #1546 D-1546-QWEN-FIRST-GATE-1: `qwen hooks enable --all [--scope workspace]` sets the key to false in the user or
+ *  workspace file from Qwen Code 0.30.0 on; 0.29.x has no `hooks` command. */
+const NATIVE_FIX: Partial<Record<Scope, string>> = { user: "qwen hooks enable --all", project: "qwen hooks enable --all --scope workspace" };
+function hasHooksCommand(version: string | undefined): boolean {
+  const [major, minor] = (version ?? "").split(".").map((p) => Number.parseInt(p, 10));
+  return Number.isInteger(major) && Number.isInteger(minor) && (major > 0 || minor >= 30);
+}
+
+/** The qwen settings file whose "disableAllHooks" wins the merge (the last scope that sets a boolean) when it is true: one
+ *  line that names it, and the fix (Qwen's own command for the user or workspace file from 0.30.0 on, else the setting in
+ *  that file). undefined when hooks run. A file qwen cannot parse is qwen's own error, not ours. */
+export function qwenHooksGate(env: Record<string, string | undefined>, home: string, cwd: string, version: string | undefined,
+  platform: NodeJS.Platform = process.platform): { detail: string; fix: string } | undefined {
+  let won: { scope: Scope; file: string; value: boolean } | undefined;
+  for (const [scope, file] of settingsFiles(env, home, cwd, platform)) {
     if (!existsSync(file)) continue;
     let value: unknown;
     try { value = hostConfigValueAt(parseHostConfig("qwen", file, hostText(readFileSync(file, "utf8")), "jsonc"), [KEY]); } catch { continue; }
-    if (value === true) return `qwen runs no hook: "${KEY}" is true in ${file}; set it to false`;
+    if (typeof value === "boolean") won = { scope, file, value };
   }
-  return undefined;
+  if (!won?.value) return undefined;
+  const native = hasHooksCommand(version) ? NATIVE_FIX[won.scope] : undefined;
+  const fix = native ?? `set "${KEY}" to false in ${won.file}`;
+  return { detail: `qwen runs no hook: "${KEY}" is true in ${won.file}; ${native ? `run ${native}` : "set it to false"}`, fix };
+}
+
+/** qwenHooksGate's line for a qwen whose version is not known. */
+export function qwenHooksOff(env: Record<string, string | undefined>, home: string, cwd: string = process.cwd(), platform: NodeJS.Platform = process.platform): string | undefined {
+  return qwenHooksGate(env, home, cwd, undefined, platform)?.detail;
 }

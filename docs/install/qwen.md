@@ -64,7 +64,7 @@ It puts each touched file back. To remove the package too, see [Uninstall](./REA
 ## Known limits
 
 - `qwen extensions update context-mode` updates a git-route install. A linked install updates when you run `npm i -g context-mode` again.
-- Qwen runs no hook while `"disableAllHooks": true` is in `~/.qwen/settings.json`, `<project>/.qwen/settings.json` or the system settings file, or while the extension is disabled for the project (`Enabled (Workspace): false` in `qwen extensions list`). Doctor fails and names the file and the fix. Setup never edits your settings file.
+- Qwen runs no hook while `"disableAllHooks": true` is in `~/.qwen/settings.json`, `<project>/.qwen/settings.json` or the system settings file, or while the extension is disabled for the project (`Enabled (Workspace): false` in `qwen extensions list`). Doctor fails and names the file that wins Qwen's merge (system defaults, user, project, system: the last one that sets the key) and the fix: `qwen hooks enable --all` for the user file, with `--scope workspace` for the project file, on Qwen Code 0.30.0 and later; else set the key to false in that file. A first setup gives the same FAIL and takes its link back. Setup never edits your settings file.
 - No logged-in Qwen session ran `/ctx-doctor`, `/hooks` or the other three hooks.
 
 ## Report a problem
