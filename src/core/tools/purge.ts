@@ -48,7 +48,14 @@ function changes(raw: DatabaseSync, sql: string, ...args: Array<string | number>
 // Steps 3-5: the rows deleted for one scope, summed across the tables it touches.
 function purgeScope(db: DbHandle, scope: PurgeScope, input: CtxPurgeInput): number {
   const raw = db.raw;
-  if (scope === "session") return changes(raw, "DELETE FROM events WHERE session_id = ?", input.session as string);
+  if (scope === "session") {
+    // D-1527-PURGE-SESSION-1: the session's events, and the sources and chunks it indexed (v1 purgeSession, ADR-0017 R5).
+    const session = input.session as string;
+    const events = changes(raw, "DELETE FROM events WHERE session_id = ?", session);
+    // The chunk deletes scan each chunk table (source_id is UNINDEXED); a session that indexed nothing skips them.
+    if (raw.prepare("SELECT 1 FROM sources WHERE session_id = ? LIMIT 1").get(session) === undefined) return events;
+    return events + deleteChunkRows(raw, { session }) + changes(raw, "DELETE FROM sources WHERE session_id = ?", session);
+  }
   if (scope === "source") {
     // D-PATH-LABEL-1: a path label is named by either slash form. D-LABEL-HANDLE-1/2: a stored label wins, then
     // a source's handle (so a long label is purged by its short handle); no "#" suffix match for a delete.

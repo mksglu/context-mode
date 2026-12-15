@@ -323,7 +323,7 @@ Exactly one of `session`, `source`, `project` must be set (PRD §8: `{session | 
 
 1. Count the set fields among `session`, `source`, `project`. Zero set → `{isError: true, text: "ctx_purge: pick one scope — session, source, or project."}`. More than one set → `{isError: true, text: "ctx_purge: pick only one scope — session, source, or project."}`.
 2. Open `db = openDb(project)` for write, inside `withWrite()` (00-architecture.md: every write starts `BEGIN IMMEDIATE`, PRD §4).
-3. **Scope `session`**: `DELETE FROM events WHERE session_id = :session`. If zero rows matched, this is not an error — return the zero-count result (a session with nothing journaled yet is a valid purge target).
+3. **Scope `session`**: `DELETE FROM events WHERE session_id = :session`, then the sources that session indexed (`sources.session_id = :session`) and their chunks, as v1 `purgeSession` deleted the session's chunks (D-1527-PURGE-SESSION-1). If zero rows matched, this is not an error — return the zero-count result (a session with nothing journaled yet is a valid purge target).
 4. **Scope `source`**: `DELETE FROM sources WHERE key = :source` plus `DELETE FROM chunks WHERE source_id = (the deleted source's id)` — the FTS5 chunk rows for that source only (not a project-wide reindex).
 5. **Scope `project`**: delete every row in `events`, `sources`, `chunks` for this `context.db`, i.e. this project only (ADR-0017 R5: "ctx_purge scopes" stays a v1→v2 kept feature, scoped to one project's own DB — `ctx_purge` never touches another project's `context.db`, since each project has its own file, PRD §4).
 6. Commit the transaction (handled by `withWrite()`'s own commit/rollback).

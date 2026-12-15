@@ -178,8 +178,8 @@ export function insertChunks(db: DbHandle, id: number, src: SourceDraft, chunks:
   }
 }
 
-// The chunks a delete reaches: one source by id, every source with one label, or all of them.
-export type ChunkScope = { sourceId: number } | { label: string } | "all";
+// The chunks a delete reaches: one source by id, every source with one label, every source one session indexed, or all of them.
+export type ChunkScope = { sourceId: number } | { label: string } | { session: string } | "all";
 
 // The one place chunk text leaves the store: porter rows, trigram rows and line units go together (D-SEARCH-4).
 // Source rows stay with the caller. Returns the chunk rows deleted.
@@ -190,9 +190,12 @@ export function deleteChunkRows(raw: DatabaseSync, scope: ChunkScope): number {
     raw.exec("UPDATE sources SET unit_lo = NULL, unit_hi = NULL WHERE unit_lo IS NOT NULL");
     return Number(raw.prepare("DELETE FROM chunks").run().changes);
   }
+  // D-1527-PURGE-SESSION-1: the session form finds its sources by idx_sources_session.
   const [where, arg, own] = "sourceId" in scope
     ? ["source_id = ?", scope.sourceId, "id = ?"]
-    : ["source_id IN (SELECT id FROM sources WHERE label = ?)", scope.label, "label = ?"];
+    : "label" in scope
+      ? ["source_id IN (SELECT id FROM sources WHERE label = ?)", scope.label, "label = ?"]
+      : ["source_id IN (SELECT id FROM sources WHERE session_id = ?)", scope.session, "session_id = ?"];
   raw.prepare(TRI_DELETE + " WHERE " + where).run(arg);
   raw.prepare("DELETE FROM line_units WHERE " + where).run(arg);
   raw.prepare("UPDATE sources SET unit_lo = NULL, unit_hi = NULL WHERE " + own).run(arg); // D-1401-UNITS-SPAN-1
