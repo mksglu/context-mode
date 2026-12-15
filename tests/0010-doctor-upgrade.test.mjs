@@ -2292,6 +2292,37 @@ describe("ADR-0010 ctx_doctor tool: all checks and order", { concurrency: CONC }
     assert.ok(d2.detail.includes(process.version), `D2 names the PATH node that runs ctx_execute and the server: ${d2.detail}`);
   });
 
+  // #1530 (Claude Code cloud session, 2.2.20, linux-x64): the image puts Node 22 at /opt/node22/bin first on PATH; D2 said
+  // "you have v22.23.5" and "Fix: nvm install 24, or install it from https://nodejs.org". The reporter ran nvm install 24 and
+  // the server stayed on Node 22: it runs on the node first on PATH, and only a restart starts it again. ADR-0010 D2: D2
+  // reports which runtime is actually executing. So the FAIL names the node file that runs, and the fix names the steps
+  // that take effect: Node 24 first on PATH, then a restart. D-NODE-OLD-1: the hook, cli and setup say the same one text.
+  test("[#1530] doctor D2 on Node v22.23.5 names the node file that runs, and the fix puts Node 24 first on PATH and restarts the agent", async (t) => {
+    const home = tmp(t);
+    const pre = path.join(home, "node22.cjs");
+    writeFileSync(pre, "Object.defineProperty(process, 'version', { value: 'v22.23.5' });");
+    const repo = path.join(import.meta.dirname, "..");
+    const script = path.join(home, "d2.mjs");
+    writeFileSync(script, [
+      `import { runDoctorChecks } from ${JSON.stringify(pathToFileURL(path.join(repo, "src/core/tools/doctor.ts")).href)};`,
+      `import { getAdapter } from ${JSON.stringify(pathToFileURL(path.join(repo, "src/adapters/table.ts")).href)};`,
+      "const ctx = JSON.parse(process.argv[2]); ctx.signal = new AbortController().signal;",
+      "const host = { env: { HOME: ctx.project.worktree, USERPROFILE: ctx.project.worktree, PATH: process.env.PATH }, bundleDir: ctx.project.worktree + '/no-bundle', piCwd: undefined };",
+      "const rows = await runDoctorChecks(ctx, getAdapter('claude-code'), host);",
+      "process.stdout.write(JSON.stringify(rows.find((r) => r.id === 'D2')));",
+    ].join("\n"));
+    const r = spawnSync(process.execPath, ["--require", pre, script, JSON.stringify({ ...ctxFor(home, "claude-code"), signal: undefined })], { encoding: "utf8", env: { ...process.env, HOME: home, USERPROFILE: home }, timeout: 60000 });
+    assert.equal(r.status, 0, r.stderr.slice(0, 400));
+    const d2 = JSON.parse(r.stdout);
+    assert.equal(d2.status, "FAIL", JSON.stringify(d2));
+    assert.ok(d2.detail.includes("Context Mode needs Node 24.15.0 or newer; you have v22.23.5"), d2.detail);
+    assert.ok(d2.detail.includes(process.execPath), `D2 names the node file that runs (${process.execPath}): ${d2.detail}`);
+    assert.ok(d2.fixCommand.includes("first on PATH"), `the fix puts Node 24 first on PATH: ${d2.fixCommand}`);
+    assert.ok(d2.fixCommand.includes("restart"), `the fix restarts the agent, so the server starts on Node 24: ${d2.fixCommand}`);
+    // D-NODE-OLD-1: one text for D2, the hook, cli and setup.
+    assert.equal(`${d2.detail}. Fix: ${d2.fixCommand}.`, formatError("NODE_TOO_OLD", { v: "v22.23.5", file: process.execPath }));
+  });
+
   // #1470: the hook skips a Claude Code settings file that does not parse and says "run ctx_doctor"; doctor names that
   // file in a WARN or FAIL row. A file that parses is named in no row.
   test("#1470: doctor names the Claude Code settings file whose permission rules it could not read", async (t) => {
