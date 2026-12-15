@@ -67,6 +67,7 @@ It puts each touched file back. To remove the package too, see [Uninstall](./REA
 - `hooks/hooks.json` has no SessionStart (D-FU-GCH-1). The resume hint comes on the first BeforeAgent of a session (D-FU-GCH-2).
 - No logged-in Gemini session loaded the hooks in any run. A real `gemini -p` (0.66.0) against a local fake API, with the built extension linked into a temp HOME, ran the BeforeTool hook: `cat big.log` (208 KB) was blocked and the model saw the `ctx_execute` redirect (`tests/e2e/gemini-fire.test.mjs`).
 - Gemini installs the extension but runs none of its hooks when: `hooksConfig.enabled` is `false` in the system, workspace or user `settings.json`; the context-mode hook command is listed in `hooksConfig.disabled`; `admin.extensions.enabled` is `false`; or the extension is off for the workspace scope (`gemini extensions list` shows `Enabled (Workspace): false`). Setup and doctor read these and FAIL with a one-line fix. They never edit your settings. For the workspace scope run `gemini extensions enable context-mode --scope workspace` (D-NI-GEMINI-GATE-1).
+- Gemini CLI runs extension hooks from 0.21.0 on, and the setting that turns them on follows its version: 0.21-0.23 need `tools.enableHooks: true`, 0.24-0.25 need `hooks.enabled: true`, 0.26-0.27 need `tools.enableHooks` not `false`, and 0.28.0 and later read `hooksConfig.enabled` only. Setup and doctor read the version from the installed `@google/gemini-cli` package and name the update or the setting for it (D-1539-GEMINI-HOOK-KEYS-1).
 
 ## Report a problem
 

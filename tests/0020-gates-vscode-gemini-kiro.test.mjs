@@ -457,6 +457,23 @@ rl.on("line", (l) => {
       assert.equal(existsSync(s.system), false);
     }
   });
+
+  test("[#1539] setup: a first setup on Gemini 0.20.0 and 0.21.3 links, then FAILs with the same fix and takes the link back", SKIP_SH, async (t) => {
+    for (const [version, fix] of [["0.20.0", "npm install -g @google/gemini-cli@latest"], ["0.21.3", "tools.enableHooks"]]) {
+      const s = sandbox(t);
+      const state = path.join(s.root, "linked");
+      const log = path.join(s.root, "calls.log");
+      writeFileSync(path.join(s.root, "bin", "gemini"), `#!/bin/sh\necho "$1 $2" >> "${log}"\ncase "$1 $2" in\n  "extensions list") if [ -f "${state}" ]; then cat "${path.join(s.root, "list.txt")}" >&2; else echo "No extensions installed." >&2; fi ;;\n  "extensions link") touch "${state}" ;;\n  "extensions uninstall") rm -f "${state}" ;;\nesac\nexit 0\n`);
+      atVersion(s, version);
+      const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["gemini"], runId: `first-${version}` });
+      const a = res.agents[0];
+      assert.equal(a.status, "FAIL", version + " " + JSON.stringify(a, null, 2));
+      assert.ok((a.reason ?? "").includes(fix), a.reason);
+      assert.ok(readFileSync(log, "utf8").includes("extensions link"), "the first setup links");
+      assert.equal(existsSync(state), false, "the rollback takes the link back");
+      assert.equal(existsSync(s.user), false, "setup never writes a user's setting");
+    }
+  });
 });
 
 // Independent blocks (own temp dirs, no process-wide state) that run one after another, and so do their tests

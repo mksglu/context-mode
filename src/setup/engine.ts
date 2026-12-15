@@ -1,7 +1,7 @@
 // src/setup/engine.ts
 // ADR-0019 section 3 steps: preflight, detect, plan, apply, verify, rollback per agent, summary. No UI here.
 // Owner decisions D3 (hook overhead budget) and D4 (v1 forms replaced by the absolute form).
-import { geminiSettingsGate } from "./gemini-gate.ts";
+import { GEMINI_HOOKS_FROM, geminiLoadsExtensionHooks, geminiSettingsGate } from "./gemini-gate.ts";
 import { zcodeConfigGate } from "./zcode-gate.ts";
 import { piInstalledIn, piSettingsGate, piUserSettings } from "./pi-gate.ts";
 import { vscodeSettingsGate } from "./vscode-gate.ts";
@@ -123,13 +123,18 @@ function isNativeLauncher(head: Buffer): boolean {
   try { return statSync(last[1]).isFile() && hasNativeMagic(fileHead(realpathSync(last[1]), 4)); } catch { return false; }
 }
 
-/** Name of the nearest package.json at or above dir, or undefined when there is none. */
-function owningPackage(dir: string): string | undefined {
+/** The nearest package.json at or above dir, parsed, or undefined when there is none or it does not parse. */
+function owningPackageJson(dir: string): { name?: unknown; version?: unknown } | undefined {
   for (let d = dir; ; d = path.dirname(d)) {
     const f = path.join(d, "package.json");
-    if (existsSync(f)) { try { return String(JSON.parse(hostText(readFileSync(f, "utf8"))).name); } catch { return undefined; } }
+    if (existsSync(f)) { try { return JSON.parse(hostText(readFileSync(f, "utf8"))) ?? undefined; } catch { return undefined; } }
     if (path.dirname(d) === d) return undefined;
   }
+}
+/** Name of the nearest package.json at or above dir, or undefined when there is none. */
+function owningPackage(dir: string): string | undefined {
+  const pkg = owningPackageJson(dir);
+  return pkg === undefined ? undefined : String(pkg.name);
 }
 
 /** The host CLI file setup runs. An agent with no REAL_HOST row: the first PATH hit. claude: the first PATH candidate
@@ -646,11 +651,25 @@ function hostNeedsUpdate(bin: string, args: readonly string[] | undefined, env: 
   const missing = args.filter((a) => a.startsWith("--") && !(has && options.has(a)));
   if (has && !missing.length) return undefined;
   const file = hostBin(bin, env).file;
-  const brew = file !== undefined && realpathSync(file).split(path.sep).includes(BREW_CELLAR_DIR);
   const v = runBin(bin, ["--version"], env);
   const version = v.status === 0 ? `${v.stdout}`.trim().split("\n")[0] : "";
   const used = [bin, cmd, ...args.filter((a) => a.startsWith("--"))].join(" ");
-  return `${bin} needs an update for ${used}: run ${brew ? u.brew : nativeFix(u.fix, file)} (${[`${bin} ${version}`.trim(), file].filter(Boolean).join(" at ")})`;
+  return `${bin} needs an update for ${used}: run ${hostUpdateFix(u, file)} (${[`${bin} ${version}`.trim(), file].filter(Boolean).join(" at ")})`;
+}
+/** The host's own update line, by its installer: Homebrew Cellar, Bun, else npm. */
+function hostUpdateFix(u: { fix: string; brew: string }, file: string | undefined): string {
+  const brew = file !== undefined && realpathSync(file).split(path.sep).includes(BREW_CELLAR_DIR);
+  return brew ? u.brew : nativeFix(u.fix, file);
+}
+
+const GEMINI_PKG = "@google/gemini-cli";
+/** #1539 D-1539-GEMINI-HOOK-KEYS-1: the version in the @google/gemini-cli package.json that owns the resolved gemini file
+ *  (npm and Homebrew both link bin/gemini into that package). No process runs; undefined when the file has no such owner. */
+function geminiVersion(file: string | undefined): string | undefined {
+  if (file === undefined) return undefined;
+  let pkg;
+  try { pkg = owningPackageJson(path.dirname(realpathSync(file))); } catch { return undefined; }
+  return pkg?.name === GEMINI_PKG && typeof pkg.version === "string" ? pkg.version : undefined;
 }
 
 /** D-1413-CODEX-LIST-1 (#1413), codex-rs/cli/src/mcp_cmd.rs run_get: `codex mcp get <name> --json` prints the server
@@ -1416,8 +1435,14 @@ function geminiGate(n: NativePlugin, ctx: SetupContext, workspaceOff: boolean): 
     return qwenHooksOff(ctx.env, ctx.home, process.cwd());
   }
   if (n.bin !== "gemini") return undefined;
+  const file = hostBin(n.bin, ctx.env).file;
+  const version = geminiVersion(file);
+  const update = HOST_UPDATE[n.bin];
+  if (version !== undefined && update && !geminiLoadsExtensionHooks(version)) {
+    return `gemini ${version} runs extension hooks from ${GEMINI_HOOKS_FROM} on: run ${hostUpdateFix(update, file)} (gemini ${version} at ${file})`;
+  }
   if (workspaceOff && n.enable) return `gemini lists context-mode disabled for this workspace, so it runs no hook; run ${n.bin} ${n.enable.join(" ")} --scope workspace`;
-  return geminiSettingsGate(ctx.env, ctx.home, process.cwd());
+  return geminiSettingsGate(ctx.env, ctx.home, process.cwd(), version);
 }
 
 /** hook-registered says FAIL when a host setting stops the installed hooks. */
@@ -1840,6 +1865,8 @@ async function setupRow(row: CheckRow, ctx: SetupContext, run: Run, dryRun: bool
     }
     res.changes.push(...await enableCopilotHooks(row, ctx, run));
     res.checks = await verifyRow(row, ctx, verifyList);
+    // #1539: a first link goes through this path, not nativeResult, so the gemini gate reads the version and keys here too.
+    if (row.nativePlugin?.bin === "gemini") res.checks = withHookGate(res.checks, geminiGate(row.nativePlugin, ctx, false));
     if (plan.refresh.length) { // the re-check: a copy that is still old after the host's update
       const w = copyWarn(row, ctx.pkgDir, refreshNotes);
       if (w) res.checks = res.checks.map((c) => (c.name === "copy" ? w : c));
