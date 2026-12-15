@@ -580,6 +580,66 @@ describe("ADR-0007 call shape on every host", () => {
     await client.close();
   });
 
+  // #1531 (@BBQ4ever, Claude Code 2.1.347): on `claude --continue` (and `--resume` when the picker switches), Claude Code
+  // spawns the MCP server with CLAUDE_CODE_SESSION_ID set to a new, empty session id, then switches to the resumed one.
+  // Every hook of that process (SessionStart source "resume", UserPromptSubmit, PostToolUse) carries the resumed id in its
+  // payload and env, and CLAUDE_PID = the claude process, which is the MCP server's parent (live probe, 2.1.347). The
+  // tools/call _meta holds only claudecode/toolUseId and progressToken. ctx_resume({}) and ctx_search scope "session" read
+  // the session the hooks journal under; another Claude Code process in the same project keeps its own session.
+  test("#1531 claude-code: after --continue the server reads the session the hooks journal under, not the new empty one", async (t) => {
+    const home = join(root, "h1531");
+    const dir = join(home, "repo");
+    mkdirSync(dir, { recursive: true });
+    execFileSync("git", ["init", "-q", dir]);
+    const resumed = "eaf33cc9-6a19-4488-9f30-1271d0326a15";
+    const fresh = "fc288c84-40c2-458e-ae5d-0e537dd6daac";
+    const other = "6b1d0f3e-2c4a-4e9b-9a51-0d7c3e2f1a77";
+    const transcript = (sid) => join(home, ".claude", "projects", "-repo", sid + ".jsonl");
+    const hook = (claudePid, payload) => {
+      const r = spawnSync(process.execPath, [join(bundleDir, "hook.mjs"), "--agent", "claude-code"], {
+        cwd: dir, encoding: "utf8", input: JSON.stringify({ transcript_path: transcript(payload.session_id), cwd: dir, ...payload }),
+        env: { HOME: home, USERPROFILE: home, CLAUDE_PROJECT_DIR: dir, PATH: process.env.PATH ?? "", CLAUDECODE: "1",
+          CLAUDE_PID: String(claudePid), CLAUDE_CODE_SESSION_ID: payload.session_id, CLAUDE_CODE_ENTRYPOINT: "cli" },
+      });
+      assert.equal(r.status, 0, r.stderr);
+    };
+    // run 1: a first claude process (another pid) starts the session and journals one prompt
+    const firstPid = process.pid + 1;
+    hook(firstPid, { session_id: resumed, hook_event_name: "SessionStart", source: "startup" });
+    hook(firstPid, { session_id: resumed, prompt_id: "p-1", permission_mode: "default", hook_event_name: "UserPromptSubmit", prompt: "rewrite the yakshaver parser" });
+    // run 2, `claude --continue`: this process is the claude process; its server env holds the new empty id
+    const client = spawnBundle(join(bundleDir, "server.mjs"), {
+      HOME: home, USERPROFILE: home, CLAUDE_PROJECT_DIR: dir, PATH: process.env.PATH ?? "", CLAUDECODE: "1",
+      CLAUDE_CODE_SESSION_ID: fresh, CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS: fresh, CLAUDE_CODE_ENTRYPOINT: "cli",
+    }, ["--agent", "claude-code"], { cwd: dir });
+    t.after(() => client.kill());
+    await client.request("server/discover", { _meta: CC_ENVELOPE });
+    hook(process.pid, { session_id: resumed, hook_event_name: "SessionStart", source: "resume", seconds_since_last_response: 1, context_tokens: 15, prompt_cache_likely_expired: false, estimated_cache_write_usd: 0.0001 });
+    hook(process.pid, { session_id: resumed, prompt_id: "p-2", permission_mode: "default", hook_event_name: "UserPromptSubmit", prompt: "now add the wombat fixtures" });
+    const big = Array.from({ length: 300 }, (_, i) => `commit ${i.toString(16).padStart(40, "0")} r1531 line ${i}`).join("\n");
+    hook(process.pid, { session_id: resumed, permission_mode: "default", hook_event_name: "PostToolUse", tool_name: "Bash",
+      tool_input: { command: "git log" }, tool_use_id: "toolu_3", tool_response: { stdout: big, stderr: "", interrupted: false, isImage: false } });
+    // a second Claude Code process in the same project starts its own session
+    hook(process.ppid, { session_id: other, hook_event_name: "SessionStart", source: "startup" });
+    hook(process.ppid, { session_id: other, prompt_id: "p-3", permission_mode: "default", hook_event_name: "UserPromptSubmit", prompt: "bump the kestrel dependency" });
+    let n = 4;
+    const call = (name, args) => client.request("tools/call", { name, arguments: args, _meta: { "claudecode/toolUseId": "toolu_" + n++, progressToken: n } });
+    let text = "";
+    for (const end = Date.now() + 5000; ;) {
+      text = (await call("ctx_resume", {})).content[0].text;
+      if (text.includes("wombat fixtures") || Date.now() > end) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.notEqual(text, C.RESUME_EMPTY_LINE, "ctx_resume({}) read the new empty session");
+    assert.ok(text.includes('session="' + resumed + '"'), text);
+    assert.ok(text.includes("now add the wombat fixtures") && text.includes("rewrite the yakshaver parser"), text);
+    assert.ok(!text.includes("kestrel"), "another process's session: " + text);
+    const hit = await call("ctx_search", { queries: ["r1531 line 255"], scope: "session" });
+    assert.notEqual(hit.isError, true, hit.content[0].text);
+    assert.ok(hit.content[0].text.includes("r1531 line 255"), hit.content[0].text);
+    await client.close();
+  });
+
   // #1457 follow-up 2, reported by @Lcstyle: the hooks leave a store from <= 2.2.13 at version 9 (D-1457-HOOK-DEFER-3),
   // and the server ran the v10 step (CREATE INDEX idx_events_session_seq_state, about 30 s once on a 113k-row store) in
   // the journal open of its first ctx_* call, on its main thread: that reply and every other request waited, and the
