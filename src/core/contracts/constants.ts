@@ -239,6 +239,12 @@ export const HOST_SESSION_ENV: Readonly<Partial<Record<string, string>>> = Objec
 // D-1411-ZCODE-SID-1: the _meta key a host uses for the session id its hooks receive, when it is not sessionId.
 // ZCode (zai-org/ZCode fec97590 mcpRequestMeta) sends _meta.session_id on every tools/call and sets no session env.
 export const HOST_SESSION_META: Readonly<Partial<Record<string, string>>> = Object.freeze({ zcode: "session_id" });
+// D-1531-CC-RESUME-SID-1 (#1531): the env var a host sets in its hook processes to its own pid, which is the MCP server's
+// parent (Claude Code 2.1.347: CLAUDE_PID, live probe). SessionStart records pid -> session under
+// <projectDir>/HOST_SESSIONS_DIR_NAME/<pid>HOST_SESSION_FILE_EXT (store/host-session.ts); the server reads its parent's record.
+export const HOST_PID_ENV: Readonly<Partial<Record<string, string>>> = Object.freeze({ "claude-code": "CLAUDE_PID" });
+export const HOST_SESSIONS_DIR_NAME = "hosts";
+export const HOST_SESSION_FILE_EXT = ".json";
 
 // Runtime
 export const NODE_MIN = "24.15.0"; // S-NODE

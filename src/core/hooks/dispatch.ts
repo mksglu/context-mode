@@ -10,7 +10,7 @@ import {
   OWN_TOOL_PREFIX, MCP_SERVER_TOOL_PREFIX, PLUGIN_CALL_ID_PREFIX, prefixToolNames, MAX_CHUNK_BYTES, REPLACE_CHUNK_BYTES, REPLACE_HANDLE_LINE, REPLACE_READ_LINE, REPLACE_RETURN_BYTES, REPLACE_TRIGGER_BYTES, RANGE_READ_TOOLS, READ_PATH_KEYS, SKILL_LOAD_TOOLS, READ_RANGE_KEYS, SHAPE_RETURN_BYTES, PARSE_ERROR_DENY_LINE, PENDING_COMPACT_FLAG, PENDING_COMPACT_KEY,
   PENDING_COMPACT_META_PREFIX, POLICY_UNREADABLE_LINE, RECALL_KEY, RECALL_MAX_ROWS, RECALL_SEEN_META_PREFIX, HOOK_TIMEOUT_MS, RECALL_RANK_MARGIN_MS, RECALL_UNIT_CANDIDATES, RECALL_UNITS_SEEN_META_PREFIX, RESUME_HINT, RESUME_HINT_KEY, RUN_WRAPPER_FILE,
   RUN_WRAPPER_AGENT, RUN_WRAPPER_NODE, PERSISTED_FILE_LINE, SEARCH_TWIN_LINE, SEARCH_WRAPPER_FILE, SUBAGENT_HANDLE_LINE, ECHO_MAX_BYTES, SHELL_TOOL, SOURCE_LABEL_MAX_CHARS, SUBAGENT_SOURCE_PREFIX, SYNC_INDEX_MAX_BYTES, TOOL_PREFIX_SLOT,
-  USER_DENY_REASON_PREFIX,
+  USER_DENY_REASON_PREFIX, HOST_PID_ENV,
   SUBAGENT_NO_TYPE, SUBAGENT_RUN_DENY, WORKSPACE_FOLDER_FLAG, PROJECTS_DIR_NAME, CLAUDE_TOOL_RESULTS_DIR_NAME, PERSISTED_OUTPUT_MAX_BYTES,
 } from "../contracts/constants.ts";
 import type {
@@ -27,6 +27,7 @@ import { resolveProject } from "../project/resolve.ts";
 import { claudeDirOf, homeDirOf } from "../project/config-dir.ts";
 import { isInside } from "../project/contain.ts";
 import { metaGet, metaSet, metaTake } from "../store/db.ts";
+import { hostPidOf, writeHostSession } from "../store/host-session.ts";
 import { betKeyOfLabel, clearLostBets, hasBet, isLostBet, markLostBet, noteBet } from "../store/lost-bet.ts";
 import { canonicalKey } from "../journal/append.ts";
 import { hasAgentRows, hasSessionRows, lastSessionSeq, readLastPrompt, readMaxSeq, readRecallRows, readSessionEvents, readStateRows } from "../journal/read.ts";
@@ -142,7 +143,7 @@ interface Settle { run?: (encoded: boolean) => void }
 function dispatch(ev: CanonicalHookEvent, row: AdapterRow, project: ProjectContext, env: NodeJS.ProcessEnv, settle: Settle): Promise<Decision> {
   switch (ev.event) {
     case "SessionStart":
-      return sessionStart(ev, row, project);
+      return sessionStart(ev, row, project, env);
     case "UserPromptSubmit":
       return userPromptSubmit(ev, row, project);
     case "PreToolUse":
@@ -170,7 +171,19 @@ function compactText(db: DbHandle, ev: CanonicalHookEvent, row: AdapterRow): str
   return renderState(readStateRows(db, ev.sessionId), ev.turn ?? 0, undefined, row.toolNamePrefix);
 }
 
-async function sessionStart(ev: CanonicalHookEvent, row: AdapterRow, project: ProjectContext): Promise<Decision> {
+async function sessionStart(ev: CanonicalHookEvent, row: AdapterRow, project: ProjectContext, env: NodeJS.ProcessEnv): Promise<Decision> {
+  // D-1531-CC-RESUME-SID-1: startup, resume and clear name the session this host process works in from now on; the MCP
+  // server it spawned reads it (a compaction keeps the session id, so it writes nothing).
+  const pidKey = HOST_PID_ENV[ev.agent];
+  const hostPid = pidKey === undefined ? undefined : hostPidOf(env[pidKey]);
+  if (hostPid !== undefined && ev.source !== "compact" && ev.sessionId !== "") {
+    try {
+      writeHostSession(project.projectDir, hostPid, ev.sessionId);
+    } catch (err) {
+      // the server keeps the session id the host put in its env; the resume hint below still goes out
+      reportDetached(ev.agent, "session", err, "hooks: session record write failed: " + message(err) + "\n");
+    }
+  }
   if (ev.source === "compact" && hasRecall(row)) markCompacted(await hookDb(project), ev.sessionId);
   if (ev.source === "compact") endLostBets(await hookDb(project), ev.sessionId); // D-0027-LOSTBET-1
   if (ev.source === "compact" && row.compactDelivery === "sessionstart") {
