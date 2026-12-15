@@ -517,6 +517,31 @@ describe("ADR-0008 shell unwrap", { concurrency: CONC }, () => {
   });
 });
 
+// D-1538-LITERAL-CALL-1 (#1538): every ctx_execute call a hint shows, read as the object literal a model copies as is.
+// null stands for a call form a model cannot copy (the signature form ctx_execute(language, code) that small models
+// copied into the language field, INVALID_ARGS).
+function shownExecuteCalls(text) {
+  const out = [];
+  const head = "ctx_execute(";
+  for (let at = text.indexOf(head); at >= 0; at = text.indexOf(head, at + 1)) {
+    const open = at + head.length;
+    if (text[open] !== "{") { out.push(null); continue; }
+    let depth = 0;
+    let quoted = false;
+    let i = open;
+    for (; i < text.length; i++) {
+      const c = text[i];
+      if (quoted) { if (c === "\\") i++; else if (c === '"') quoted = false; continue; }
+      if (c === '"') quoted = true;
+      else if (c === "{") depth++;
+      else if (c === "}" && --depth === 0) break;
+    }
+    if (text[i + 1] !== ")") { out.push(null); continue; }
+    try { out.push(new Function("return (" + text.slice(open, i + 1) + ");")()); } catch { out.push(null); }
+  }
+  return out;
+}
+
 describe("ADR-0008 read-deny hook text", { concurrency: CONC }, () => {
   // D-R44-OC-READ-1 (#1310, host audit opencode-5): OpenCode's own `read` tool (filePath, or the 2.x filePaths list) gets the Read size guard.
   test("[D-R44-OC-READ-1] opencode read: a large whole file is denied, a ranged read passes", () => {
@@ -590,8 +615,7 @@ describe("ADR-0008 read-deny hook text", { concurrency: CONC }, () => {
 
   test("D-DU-DENY-1: golden Read deny text", () => {
     assert.equal(READ_DENY_MESSAGE("/repo/big.log", 307200),
-      'context-mode: 307200-byte file, over the one-read limit. Run ctx_execute(language, code, file="/repo/big.log") ' +
-      "and print only the answer.");
+      'context-mode: 307200 B file, over the one-read limit. Call ctx_execute({language:"shell",code:"head \\"$CTX_FILE\\"",file:"/repo/big.log"})');
   });
 
   test("D-DU-DENY-1: the template is src/prompt/hooks/read-deny.md, one line, path once", () => {
@@ -599,7 +623,7 @@ describe("ADR-0008 read-deny hook text", { concurrency: CONC }, () => {
     const m = READ_DENY_MESSAGE("a b.txt", 16385);
     assert.equal(m.includes("\n"), false);
     assert.equal(m.split("a b.txt").length, 2);
-    assert.ok(m.includes('file="a b.txt"'));
+    assert.ok(m.includes('file:"a b.txt"'));
     assert.ok(m.includes("16385"));
   });
 
@@ -626,6 +650,75 @@ describe("ADR-0008 read-deny hook text", { concurrency: CONC }, () => {
     assert.ok(lintHookText("x", "You MUST run ctx_nope", names).length >= 2);
     assert.ok(lintHookText("x", "two\nlines", names).length >= 1);
     assert.ok(lintHookText("x", "run mcp__plugin_context-mode_context-mode__ctx_execute", names).length >= 1);
+  });
+
+  // #1538 (@minwooking): the Read deny showed ctx_execute(language, code, file="..."), and a small model copied the
+  // signature into the language field (INVALID_ARGS). D-1538-LITERAL-CALL-1: the deny shows one literal call, valid for
+  // the ctx_execute schema, and the line ends on it (D-1474-CALL-VERB-1). Copied as is, it runs on the denied file.
+  test("[#1538] D-1538-LITERAL-CALL-1: the Read deny shows a literal ctx_execute call that runs as is", async () => {
+    const { ctxExecute, ctxExecuteSchema } = await import("../src/core/tools/execute.ts");
+    const { EXEC_LANGUAGES } = await import("../src/core/contracts/constants.ts");
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "cm-1538-")));
+    try {
+      mkdirSync(join(root, "my dir"));
+      const big = join(root, "my dir", "big log.txt");
+      writeFileSync(big, "line\n".repeat(OUTPUT_CAP));
+      const CC = getAdapter("claude-code");
+      const d = decide({ event: "PreToolUse", agent: "claude-code", sessionId: "s", cwd: root, tool: { name: "Read", canonicalName: "Read", input: { file_path: big } } }, CC, [], root);
+      assert.equal(d.kind, "deny");
+      assert.equal(d.reason.includes("(language, code"), false, d.reason);
+      const calls = shownExecuteCalls(d.reason);
+      assert.equal(calls.length, 1, d.reason);
+      const call = calls[0];
+      assert.notEqual(call, null, "a literal object call: " + d.reason);
+      assert.ok(EXEC_LANGUAGES.includes(call.language), "language " + JSON.stringify(call.language));
+      assert.equal(ctxExecuteSchema.safeParse(call).success, true, JSON.stringify(call));
+      assert.equal(call.file, big);
+      assert.ok(d.reason.endsWith("})"), "the line ends on the call: " + d.reason);
+      for (const prefix of ["", "mcp__plugin_context-mode_context-mode__", "mcp_context-mode_"]) {
+        const shown = shownExecuteCalls(READ_DENY_MESSAGE(big, OUTPUT_CAP * 5, prefix));
+        assert.deepEqual(shown, [call], prefix);
+      }
+      const ctx = { project: { projectKey: "1".repeat(16), projectDir: join(root, "p"), dbPath: join(root, "p", "c.db"), worktree: root, containmentRoot: root, agent: "claude-code", source: "env:CLAUDE_PROJECT_DIR" }, sessionId: "s", turn: 1, signal: new AbortController().signal };
+      const r = await ctxExecute.handler(call, ctx);
+      assert.equal(r.isError, false, "the shown call runs as is: " + r.text);
+      assert.ok(r.text.includes("line"), r.text);
+      assert.ok(Buffer.byteLength(r.text) < OUTPUT_CAP, String(Buffer.byteLength(r.text)));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // D-1538-LITERAL-CALL-1: the hook-fail redirects (D-HNE-GUARD-1) show the same literal call form, each within 4 B of
+  // its size on main b23c90ff (read 125, shell 121, grep 106), so the deny stays as small as it was.
+  test("[#1538] D-1538-LITERAL-CALL-1: the hook-fail redirects show a literal ctx_execute call", async () => {
+    const { ctxExecuteSchema } = await import("../src/core/tools/execute.ts");
+    const { EXEC_LANGUAGES, HOOK_FAIL_REDIRECT } = await import("../src/core/contracts/constants.ts");
+    const was = { read: 125, shell: 121, grep: 106 };
+    for (const [kind, bytes] of Object.entries(was)) {
+      const text = HOOK_FAIL_REDIRECT[kind];
+      assert.ok(Buffer.byteLength(text) <= bytes + 4, `${kind}: ${Buffer.byteLength(text)} B > ${bytes + 4}`);
+      assert.equal(text.includes("(language, code"), false, kind + ": " + text);
+    }
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "cm-1538f-")));
+    try {
+      const big = join(dir, "big.log");
+      writeFileSync(big, "x".repeat(OUTPUT_CAP + 1000));
+      const pay = (tool_name, tool_input) => ({ hook_event_name: "PreToolUse", tool_name, cwd: dir, tool_input });
+      for (const [tool, input] of [["Read", { file_path: big }], ["Bash", { command: "cat " + big }], ["Grep", { pattern: "x" }]]) {
+        const out = failureOutput("claude-code", pay(tool, input), new Error("x")).stdout;
+        const reason = JSON.parse(out).hookSpecificOutput.permissionDecisionReason;
+        const calls = shownExecuteCalls(reason);
+        assert.ok(calls.length >= 1, tool + ": " + reason);
+        for (const call of calls) {
+          assert.notEqual(call, null, tool + ": a literal object call: " + reason);
+          assert.ok(EXEC_LANGUAGES.includes(call.language), tool + ": language " + JSON.stringify(call.language));
+          assert.equal(ctxExecuteSchema.safeParse(call).success, true, tool + ": " + JSON.stringify(call));
+        }
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -846,11 +939,11 @@ describe("ADR-0008 security rules (ported from v1)", { concurrency: CONC }, () =
       for (const [k2, f] of [["inside", files.inside], ["outside", files.outside], ["transcript", files.transcript]]) {
         for (const d of [decide(ev("Read", { file_path: f }, root), CC, [], root), decide(ev("Bash", { command: "cat " + f }, root), CODEX_ROW(), [], root)]) {
           assert.equal(d.kind, "deny", k2);
-          const at = d.reason.indexOf('file="');
-          if (at >= 0) {
-            const named = d.reason.slice(at + 6, d.reason.indexOf('"', at + 6));
-            const r = await ctxExecute.handler({ language: "shell", code: "wc -c < \"$CTX_FILE\"", file: named }, ctx);
-            assert.equal(r.isError, false, k2 + ": the named ctx_execute call must work: " + r.text);
+          const [call] = shownExecuteCalls(d.reason);
+          if (call !== undefined) {
+            assert.notEqual(call, null, k2 + ": a literal call (D-1538-LITERAL-CALL-1): " + d.reason);
+            const r = await ctxExecute.handler(call, ctx);
+            assert.equal(r.isError, false, k2 + ": the named ctx_execute call must work as shown: " + r.text);
           } else {
             assert.ok(d.reason.includes("offset and limit"), k2 + ": " + d.reason);
             assert.deepEqual(decide(ev("Read", { file_path: f, offset: 1, limit: 200 }, root), CC, [], root), { kind: "allow" }, k2 + " ranged");
