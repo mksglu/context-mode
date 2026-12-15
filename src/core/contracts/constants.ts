@@ -222,6 +222,10 @@ export const EXEC_LANGUAGES = Object.freeze(["shell", "powershell", "javascript"
 // A9: runtimes that take code with `-c`. D-DENY-SHELL-LANG-1: a ctx_execute language of this family (or "shell") gets the Bash deny rules.
 export const SHELL_FAMILY: readonly string[] = Object.freeze(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
 export const PATHEXT_DEFAULT = ".COM;.EXE;.BAT;.CMD"; // impl/03 §2 step 3: Windows PATHEXT when the env var is unset
+// D-1543-ALIAS-1: the folder of the Microsoft Store app execution aliases (%LOCALAPPDATA%\Microsoft\WindowsApps), compared without case,
+// and the time one `<alias> --version` run gets (the Store installer stub answers in about 200 ms, a working alias in about 100 ms).
+export const WIN_APP_ALIAS_DIR = "windowsapps";
+export const APP_ALIAS_PROBE_TIMEOUT_MS = 5000;
 export const FETCH_MAX_HOPS = 5; // impl/03 §6 step 5: redirect hops; one more is FETCH_FAILED
 export const SOURCE_LABEL_MAX_CHARS = 80; // impl/04 §2.3 step 15, §4 step 7: label = "<tool>:" + first line of the code, at most 80 chars
 // D-1337-EXIT-SETTLE-1: appended to a ctx_execute reply when the command exited but a background process still held its output pipes.

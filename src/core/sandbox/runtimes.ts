@@ -1,9 +1,11 @@
 // impl/03 §2, §2a, PRD §9: runtimes are found by PATH lookup, lazily on first use, never at boot.
-// No cache (PATH may change between calls), no install-path probing, no where/which spawn.
+// PATH is walked again on every call, no install-path probing, no where/which spawn. D-1543-ALIAS-1: when the walk finds
+// nothing else, app-alias.ts runs `<app alias> --version` once per alias file.
 import { accessSync, constants as fsConstants, statSync } from "node:fs";
 import path from "node:path";
 import { EXEC_LANGUAGES, GIT_BASH_RELATIVE, GIT_BIN, PATHEXT_DEFAULT, WIN_SHELL_LANGS } from "../contracts/constants.ts";
 import { CtxError } from "../contracts/errors.ts";
+import { runsAsAlias } from "./app-alias.ts";
 import { envValue, pathEntries } from "./path-entries.ts";
 
 const PATHEXT_SEPARATOR = ";";
@@ -110,7 +112,9 @@ export function lookupRuntime(lang: string, env: NodeJS.ProcessEnv = process.env
       }
     }
   }
-  return { found: shim, unreadable };
+  if (shim !== null) return { found: shim, unreadable };
+  // D-1543-ALIAS-1: nothing readable on PATH; a working app alias is the runtime.
+  return { found: unreadable.find((full) => runsAsAlias(full, env)) ?? null, unreadable };
 }
 
 /**

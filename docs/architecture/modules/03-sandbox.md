@@ -84,7 +84,7 @@ Absolute path to the interpreter binary, or `null` if none is found on PATH.
 4. For each PATH directory, for each candidate name (in the step-1 order), build the full path and check existence with a sync stat call. Do this **lazily**: only when `findRuntime` is actually called for that `lang` — never at server boot (PRD §9: "found by PATH lookup … lazily on first use, never at boot"; 00 rule list P5: "no boot probes").
 5. On POSIX, a file found in step 4 must also pass an executable-bit check (`fs.accessSync(p, fs.constants.X_OK)`) before being accepted; a `#!/bin/sh`-shim script with the exec bit set is accepted as-is (PRD §9: "including `#!/bin/sh` shims") — do not read or parse the shebang line, the OS exec call handles it.
 6. Return the first candidate that passes; if no PATH directory yields a match for any candidate, return `null`.
-7. No caching across calls: PATH can change between calls (e.g. a test sets a different `PATH` per case); re-walk PATH every call. (This trades a few µs of stat calls for correctness; cold start is still < `COLD_START_MS` because this only runs on first actual exec, never at boot — step 4.)
+7. No caching across calls: PATH can change between calls (e.g. a test sets a different `PATH` per case); re-walk PATH every call. (This trades a few µs of stat calls for correctness; cold start is still < `COLD_START_MS` because this only runs on first actual exec, never at boot — step 4.) DEVIATIONS D-1543-ALIAS-1: when the walk finds no runnable candidate and no shim, the first unreadable candidate in a `WindowsApps` folder (a Microsoft Store app execution alias) whose `<alias> --version` exits 0 is returned; `src/core/sandbox/app-alias.ts` runs that check and keeps its answer per alias file and its lstat (mtime, size). The Store installer stub exits 9009 and stays a miss.
 
 ### 2a. Windows Git Bash resolution
 
@@ -93,7 +93,7 @@ Absolute path to the interpreter binary, or `null` if none is found on PATH.
 
 ### Error cases
 
-None inside `findRuntime` — absence is a valid `null` return, not a thrown error. A PATH candidate whose stat fails for any reason (EACCES on the Windows Store app alias, EPERM, UNKNOWN, ELOOP) is skipped like an absent one (DEVIATIONS D-1373-STAT-1); `lookupRuntime` also returns those paths so doctor D11 can name them. The caller (`src/core/tools/execute.ts`, outside this module) turns a `null` into the `NO_RUNTIME` error text.
+None inside `findRuntime` — absence is a valid `null` return, not a thrown error. A PATH candidate whose stat fails for any reason (EACCES on the Windows Store app alias, EPERM, UNKNOWN, ELOOP) is skipped like an absent one (DEVIATIONS D-1373-STAT-1); `lookupRuntime` also returns those paths so doctor D11 can name them. A working app execution alias among them is the runtime (D-1543-ALIAS-1). The caller (`src/core/tools/execute.ts`, outside this module) turns a `null` into the `NO_RUNTIME` error text.
 
 ### Constants used
 
