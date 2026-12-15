@@ -5,7 +5,7 @@
 
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { TOOL_ORDER } from "../src/core/contracts/constants.ts";
@@ -343,6 +343,119 @@ rl.on("line", (l) => {
     assert.deepEqual(a.changes, []);
     assert.equal(readFileSync(s.user, "utf8"), text, "a user key is never rewritten");
     assert.equal(existsSync(s.system), false);
+  });
+
+  // #1539 D-1539-GEMINI-HOOK-KEYS-1: which Gemini CLI runs extension hooks, read from the real packages from npm (temp HOME,
+  // one `gemini -p hi` turn, doctor hook-seen as ground truth) and their source:
+  //   - 0.20.x: no loadExtensionHooks in extension-manager.js, so no setting makes it run our hook; it needs an update;
+  //   - 0.21-0.23: `settings.tools?.enableHooks ?? false`;
+  //   - 0.24-0.25: `(tools.enableHooks ?? true) && (hooks.enabled ?? false)`;
+  //   - 0.26-0.27: `(tools.enableHooks ?? true) && (hooksConfig.enabled ?? true)`;
+  //   - 0.28.0 and later: hooksConfig.enabled only (the D-NI-GEMINI-GATE-1 rule; tools.enableHooks is not read).
+  // Before this, doctor and setup said PASS on every one of these versions. The host here has the npm (or Homebrew) layout:
+  // bin/gemini links to @google/gemini-cli/dist/index.js beside its package.json.
+  function atVersion(s, version, { brew = false } = {}) {
+    const pkg = brew
+      ? path.join(s.root, "Cellar", "gemini-cli", version, "libexec", "lib", "node_modules", "@google", "gemini-cli")
+      : path.join(s.root, "npm", "lib", "node_modules", "@google", "gemini-cli");
+    const link = path.join(s.root, "bin", "gemini");
+    const entry = path.join(pkg, "dist", "index.js");
+    put(path.join(pkg, "package.json"), { name: "@google/gemini-cli", version, bin: { gemini: "dist/index.js" } });
+    put(entry, readFileSync(link, "utf8"));
+    chmodSync(entry, 0o755);
+    rmSync(link);
+    symlinkSync(entry, link);
+    return s;
+  }
+
+  test("[#1539] doctor: Gemini 0.20.0 loads no extension hooks -> FAIL that names the version and the npm update", SKIP_SH, async (t) => {
+    const s = atVersion(sandbox(t), "0.20.0");
+    for (const settings of [{}, { tools: { enableHooks: true } }, { hooksConfig: { enabled: true } }]) {
+      put(s.user, settings);
+      const a = await doctor(s);
+      assert.equal(a.status, "FAIL", JSON.stringify(settings) + " " + JSON.stringify(a, null, 2));
+      assert.ok(regDetail(a).includes("0.20.0") && regDetail(a).includes("npm install -g @google/gemini-cli@latest"), regDetail(a));
+    }
+  });
+
+  test("[#1539] doctor: Gemini 0.20.0 from Homebrew -> FAIL that names brew upgrade gemini-cli", SKIP_SH, async (t) => {
+    const s = atVersion(sandbox(t), "0.20.0", { brew: true });
+    const a = await doctor(s);
+    assert.equal(a.status, "FAIL", JSON.stringify(a, null, 2));
+    assert.ok(regDetail(a).includes("0.20.0") && regDetail(a).includes("brew upgrade gemini-cli"), regDetail(a));
+  });
+
+  test("[#1539] doctor: Gemini 0.21.3 and 0.23.0 run hooks only with tools.enableHooks true -> FAIL that names that key and file", SKIP_SH, async (t) => {
+    for (const version of ["0.21.3", "0.23.0"]) {
+      const s = atVersion(sandbox(t), version);
+      for (const settings of [{}, { hooksConfig: { enabled: true } }, { tools: { enableHooks: false } }]) {
+        put(s.user, settings);
+        const a = await doctor(s);
+        assert.equal(a.status, "FAIL", version + " " + JSON.stringify(settings) + " " + JSON.stringify(a, null, 2));
+        assert.ok(regDetail(a).includes("tools.enableHooks") && regDetail(a).includes(s.user), regDetail(a));
+      }
+      put(s.user, { tools: { enableHooks: true } });
+      assert.equal((await doctor(s)).status, "PASS", `${version}: tools.enableHooks true runs our hook`);
+    }
+  });
+
+  test("[#1539] doctor: Gemini 0.24.0 and 0.25.2 run hooks only with hooks.enabled true -> FAIL that names that key and file", SKIP_SH, async (t) => {
+    for (const version of ["0.24.0", "0.25.2"]) {
+      const s = atVersion(sandbox(t), version);
+      for (const settings of [{}, { tools: { enableHooks: true } }, { hooksConfig: { enabled: true } }]) {
+        put(s.user, settings);
+        const a = await doctor(s);
+        assert.equal(a.status, "FAIL", version + " " + JSON.stringify(settings) + " " + JSON.stringify(a, null, 2));
+        assert.ok(regDetail(a).includes("hooks.enabled") && regDetail(a).includes(s.user), regDetail(a));
+      }
+      put(s.user, { hooks: { enabled: true }, tools: { enableHooks: false } });
+      const off = await doctor(s);
+      assert.equal(off.status, "FAIL", JSON.stringify(off, null, 2));
+      assert.ok(regDetail(off).includes("tools.enableHooks") && regDetail(off).includes(s.user), regDetail(off));
+      put(s.user, { hooks: { enabled: true } });
+      assert.equal((await doctor(s)).status, "PASS", `${version}: hooks.enabled true runs our hook`);
+    }
+  });
+
+  test("[#1539] doctor: Gemini 0.26.0 and 0.27.4 with tools.enableHooks false -> FAIL that names that key and file; default PASS", SKIP_SH, async (t) => {
+    for (const version of ["0.26.0", "0.27.4"]) {
+      const s = atVersion(sandbox(t), version);
+      put(s.user, {});
+      assert.equal((await doctor(s)).status, "PASS", `${version}: hooks are on by default`);
+      put(s.user, { tools: { enableHooks: false } });
+      const a = await doctor(s);
+      assert.equal(a.status, "FAIL", version + " " + JSON.stringify(a, null, 2));
+      assert.ok(regDetail(a).includes("tools.enableHooks") && regDetail(a).includes(s.user), regDetail(a));
+      put(s.user, { hooksConfig: { enabled: false } });
+      const b = await doctor(s);
+      assert.equal(b.status, "FAIL", version + " " + JSON.stringify(b, null, 2));
+      assert.ok(regDetail(b).includes("hooksConfig.enabled"), regDetail(b));
+    }
+  });
+
+  test("[#1539] doctor: Gemini 0.28.0 and 0.73.0 read hooksConfig.enabled only (tools.enableHooks false still runs our hook)", SKIP_SH, async (t) => {
+    for (const version of ["0.28.0", "0.73.0"]) {
+      const s = atVersion(sandbox(t), version);
+      put(s.user, { tools: { enableHooks: false } });
+      assert.equal((await doctor(s)).status, "PASS", `${version}: tools.enableHooks is not read`);
+      put(s.user, { hooksConfig: { enabled: false } });
+      const a = await doctor(s);
+      assert.equal(a.status, "FAIL", version + " " + JSON.stringify(a, null, 2));
+      assert.ok(regDetail(a).includes("hooksConfig.enabled") && regDetail(a).includes(s.user), regDetail(a));
+    }
+  });
+
+  test("[#1539] setup: Gemini 0.20.0 and 0.21.3 give FAIL with the same fix as doctor, and setup writes no settings file", SKIP_SH, async (t) => {
+    for (const [version, fix] of [["0.20.0", "npm install -g @google/gemini-cli@latest"], ["0.21.3", "tools.enableHooks"]]) {
+      const s = atVersion(sandbox(t), version);
+      const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["gemini"], runId: `g-${version}` });
+      const a = res.agents[0];
+      assert.equal(a.status, "FAIL", version + " " + JSON.stringify(a, null, 2));
+      assert.ok((a.reason ?? "").includes(fix), a.reason);
+      assert.deepEqual(a.changes, []);
+      assert.equal(existsSync(s.user), false, "setup never writes a user's setting");
+      assert.equal(existsSync(s.system), false);
+    }
   });
 });
 
