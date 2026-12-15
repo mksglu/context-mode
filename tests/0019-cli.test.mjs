@@ -476,6 +476,32 @@ describe("ADR-0019 cli", () => {
       assert.match(r.stderr, /gh issue create --repo mksglu\/context-mode/);
     });
 
+    // #1527 (@MCPObservatory): a config file that does not parse put the parser's quote of the file into the debug report,
+    // and that quote can hold a secret value (ADR-0014 §3: error text never carries a secret). The report goes to a public
+    // issue, so it masks the same lines ctx_doctor masks (doctor-issue.ts maskLine) and still names the file that broke.
+    test("[#1527] cli/report-masks-secrets: setup and doctor --debug never print the secret value a broken config quotes", (t) => {
+      const s = sandbox(t);
+      const secret = "QzWvKpLmRtYu7781xN";
+      const f = path.join(s.home, ".kiro", "settings", "mcp.json");
+      mkdirSync(path.dirname(f), { recursive: true });
+      writeFileSync(f, `{\n  "mcpServers": { "x": { "env": { "API_KEY": ${secret} } } }\n}\n`);
+      const doctor = run(s, ["doctor", "--agents", "kiro", "--debug"]);
+      assert.equal(doctor.status, 1, doctor.stdout + doctor.stderr);
+      assert.match(doctor.stderr, /# context-mode doctor report/, doctor.stderr);
+      const setup = run(s, ["setup", "--yes", "--agents", "kiro", "--debug"]);
+      assert.equal(setup.status, 1, setup.stdout + setup.stderr);
+      const dir = path.join(s.home, ".context-mode", "reports");
+      const report = readFileSync(path.join(dir, readdirSync(dir)[0]), "utf8");
+      for (const text of [report, doctor.stderr]) assert.match(text, /\.kiro\/settings\/mcp\.json does not parse/, text);
+      for (const [where, text] of [["setup report file", report], ["setup stderr", setup.stderr], ["setup stdout", setup.stdout],
+        ["doctor stderr", doctor.stderr], ["doctor stdout", doctor.stdout]]) {
+        for (let i = 0; i + 4 <= secret.length; i++) {
+          assert.ok(!text.includes(secret.slice(i, i + 4)), `${where} quotes "${secret.slice(i, i + 4)}" of the secret:\n${text}`);
+        }
+      }
+      assert.equal(readFileSync(f, "utf8").includes(secret), true, "a file that does not parse is left as is");
+    });
+
     // #1429: a lock held by another live run is a state, not a bug. The Fix line names the real step (setup --repair
     // takes the same lock and fails the same way), and the report names the lock cause, not an empty "FAIL: run".
     test("[#1429] cli/lock-held: the Fix line names the holder, never --repair; the report is not an empty FAIL: run", (t) => {
