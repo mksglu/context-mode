@@ -42,7 +42,7 @@ INDEX (session_id, kind, seq), (session_id, kind, key, seq)
 ```
 
 Rows by kind:
-- `prompt`: user prompts
+- `prompt`: user prompts. A message the host sends through the prompt hook as one whole envelope (Claude Code: a background task end as `<task-notification>`, a subagent message as `<agent-message>`) is not a user prompt: it gets no journal row and no recall, and its whole text is a session source labeled with its tag, found by `ctx_search` (D-1532-HOST-MESSAGE-1).
 - `edit`: Write/Edit file path, ok/fail
 - `cmd`: shell / `ctx_execute`; key = tool + canonical command
 - `toolerr`: other failed tools; key = tool + stable JSON of the input

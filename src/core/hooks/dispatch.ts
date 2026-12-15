@@ -10,7 +10,7 @@ import {
   OWN_TOOL_PREFIX, MCP_SERVER_TOOL_PREFIX, PLUGIN_CALL_ID_PREFIX, prefixToolNames, MAX_CHUNK_BYTES, REPLACE_CHUNK_BYTES, REPLACE_HANDLE_LINE, REPLACE_READ_LINE, REPLACE_RETURN_BYTES, REPLACE_TRIGGER_BYTES, RANGE_READ_TOOLS, READ_PATH_KEYS, SKILL_LOAD_TOOLS, READ_RANGE_KEYS, SHAPE_RETURN_BYTES, PARSE_ERROR_DENY_LINE, PENDING_COMPACT_FLAG, PENDING_COMPACT_KEY,
   PENDING_COMPACT_META_PREFIX, POLICY_UNREADABLE_LINE, RECALL_KEY, RECALL_MAX_ROWS, RECALL_SEEN_META_PREFIX, HOOK_TIMEOUT_MS, RECALL_RANK_MARGIN_MS, RECALL_UNIT_CANDIDATES, RECALL_UNITS_SEEN_META_PREFIX, RESUME_HINT, RESUME_HINT_KEY, RUN_WRAPPER_FILE,
   RUN_WRAPPER_AGENT, RUN_WRAPPER_NODE, PERSISTED_FILE_LINE, SEARCH_TWIN_LINE, SEARCH_WRAPPER_FILE, SUBAGENT_HANDLE_LINE, ECHO_MAX_BYTES, SHELL_TOOL, SOURCE_LABEL_MAX_CHARS, SUBAGENT_SOURCE_PREFIX, SYNC_INDEX_MAX_BYTES, TOOL_PREFIX_SLOT,
-  USER_DENY_REASON_PREFIX, HOST_PID_ENV,
+  USER_DENY_REASON_PREFIX, HOST_MESSAGE_TAGS, HOST_PID_ENV,
   SUBAGENT_NO_TYPE, SUBAGENT_RUN_DENY, WORKSPACE_FOLDER_FLAG, PROJECTS_DIR_NAME, CLAUDE_TOOL_RESULTS_DIR_NAME, PERSISTED_OUTPUT_MAX_BYTES,
 } from "../contracts/constants.ts";
 import type {
@@ -211,12 +211,19 @@ async function userPromptSubmit(ev: CanonicalHookEvent, row: AdapterRow, project
   const body = ev.prompt ?? "";
   // D-FU-GCH-2: decided before this turn's own prompt row is queued, so that row never counts as "something to resume".
   const resume = await firstTurnResume(ev, row, project);
-  appendDetached(project, ev.sessionId, {
-    session_id: ev.sessionId, worktree: project.worktree, agent: ev.agent, kind: "prompt", tool: null, key: null,
-    path: null, ok: 1, exit_code: null, bytes: Buffer.byteLength(body), body, turn: ev.turn ?? 0,
-    sandbox_bytes: 0, returned_bytes: 0,
-  });
-  echoDetached(ev, project, body);
+  // D-1532-HOST-MESSAGE-1: a host message is not a user prompt (ADR-0009 §1): no prompt row, no option echo, no recall.
+  // Its whole text stays searchable as a session source named by its tag.
+  const hostTag = hostMessageTag(ev.agent, body);
+  if (hostTag === null) {
+    appendDetached(project, ev.sessionId, {
+      session_id: ev.sessionId, worktree: project.worktree, agent: ev.agent, kind: "prompt", tool: null, key: null,
+      path: null, ok: 1, exit_code: null, bytes: Buffer.byteLength(body), body, turn: ev.turn ?? 0,
+      sandbox_bytes: 0, returned_bytes: 0,
+    });
+    echoDetached(ev, project, body);
+  } else {
+    writeDetached(project, { t: "src", id: null, src: sourceRowOf(project, ev.sessionId, hostTag), text: body, max: MAX_CHUNK_BYTES, units: false }, "host message");
+  }
   if (row.compactDelivery === "pending-flag") {
     const db = await hookDb(project);
     // §4.4 step 2.2: DELETE ... RETURNING inside BEGIN IMMEDIATE, so the delivery fires once.
@@ -225,7 +232,23 @@ async function userPromptSubmit(ev: CanonicalHookEvent, row: AdapterRow, project
     }
   }
   if (resume !== null) return resume;
+  if (hostTag !== null) return ALLOW;
   return recall(ev, row, project, body);
+}
+
+// D-1532-HOST-MESSAGE-1: the tag when the trimmed text is one whole envelope of a host message tag of this agent:
+// it starts with "<tag" then ">" or a space, and ends with "</tag>". A prompt that only quotes a tag stays a prompt.
+export function hostMessageTag(agent: AgentId, text: string): string | null {
+  const tags = HOST_MESSAGE_TAGS[agent];
+  if (tags === undefined) return null;
+  const t = text.trim();
+  for (const tag of tags) {
+    const open = "<" + tag;
+    if (!t.startsWith(open) || !t.endsWith("</" + tag + ">")) continue;
+    const next = t.charAt(open.length);
+    if (next === ">" || next === " " || next === "\n" || next === "\t" || next === "\r") return tag;
+  }
+  return null;
 }
 
 // D-FU-GCH-2: a row with no SessionStart hook (Gemini: hooks/hooks.json drops it, D-FU-GCH-1) gets the

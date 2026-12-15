@@ -242,6 +242,12 @@ export const HOST_SESSION_META: Readonly<Partial<Record<string, string>>> = Obje
 // D-1531-CC-RESUME-SID-1 (#1531): the env var a host sets in its hook processes to its own pid, which is the MCP server's
 // parent (Claude Code 2.1.347: CLAUDE_PID, live probe). SessionStart records pid -> session under
 // <projectDir>/HOST_SESSIONS_DIR_NAME/<pid>HOST_SESSION_FILE_EXT (store/host-session.ts); the server reads its parent's record.
+// D-1532-HOST-MESSAGE-1 (#1532): the envelopes a host sends through its prompt hook as a message of its own, not one the
+// user typed (Claude Code 2.1.347 binary list; live: a background Bash or Agent end arrives as a whole <task-notification>).
+// A prompt that is one whole envelope of these tags is kept as a session source under the tag name, never a `prompt` row.
+export const HOST_MESSAGE_TAGS: Readonly<Partial<Record<string, readonly string[]>>> = Object.freeze({
+  "claude-code": Object.freeze(["task-notification", "agent-message", "cross-session-message", "system-reminder", "system-note", "relay", "wake"]),
+});
 export const HOST_PID_ENV: Readonly<Partial<Record<string, string>>> = Object.freeze({ "claude-code": "CLAUDE_PID" });
 export const HOST_SESSIONS_DIR_NAME = "hosts";
 export const HOST_SESSION_FILE_EXT = ".json";

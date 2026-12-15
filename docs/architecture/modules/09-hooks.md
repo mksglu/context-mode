@@ -86,6 +86,7 @@ export async function handleHook(agent: AgentId, raw: unknown, env: NodeJS.Proce
 
 ### 4.4 `UserPromptSubmit`
 
+0. D-1532-HOST-MESSAGE-1: when the trimmed prompt is one whole envelope of a tag in `HOST_MESSAGE_TAGS[agent]` (starts with `<tag` then `>` or a space, ends with `</tag>`; Claude Code: `task-notification`, `agent-message` and five more), it is a host message, not a user prompt (ADR-0009 §1): skip step 1, the option echo and recall; write the whole text as a session source labeled with the tag (`writeDetached`, `units: false`); step 2 still runs.
 1. `appendDetached(project, ev.sessionId, { session_id: ev.sessionId, worktree: project.worktree, agent, kind: "prompt", tool: null, key: null, path: null, ok: 1, exit_code: null, bytes: Buffer.byteLength(ev.prompt ?? ""), body: ev.prompt ?? "", turn: ev.turn ?? 0, sandbox_bytes: 0, returned_bytes: 0 })` (ADR-0009 §1 row kind `prompt`).
 2. `if (row.compactDelivery === "pending-flag")`:
    1. `openDb(project)`.
