@@ -591,7 +591,12 @@ const HOST_BROKEN: Partial<Record<string, readonly { text: string; prefix: strin
     { text: "Cannot find module", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @google/gemini-cli@latest" },
     { text: "Cannot find package", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @google/gemini-cli@latest" },
   ],
-  qwen: [{ text: "Cannot find module", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @qwen-code/qwen-code@latest" }],
+  // #1535 D-1535-QWEN-CATALOG-1: qwen 1.0 checks its model settings before a command runs (ModelNotAvailableError): "Main
+  // model ... not found in its catalog. ... Run /auth to sign in again, or /model to choose another model.", exit 1.
+  qwen: [
+    { text: "Cannot find module", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @qwen-code/qwen-code@latest" },
+    { text: "not found in its catalog", prefix: "qwen needs a model from its catalog: run ", fix: "qwen, then /model" },
+  ],
 };
 const NPM_GLOBAL_ADD = "npm install -g ";
 const BUN_GLOBAL_ADD = "bun add -g ";
