@@ -1,0 +1,45 @@
+# DEBUG-r140: temporary #1536 probe, removed before the fix. Times the UserPromptSubmit hook of npm 2.2.20 and main.
+name: probe-1536
+on:
+  push:
+    branches: ["lane/r140-hook"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: probe (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+      - run: node scripts/ci-install.mjs
+      - run: node build/build.mjs --out release-out
+      - name: npm 2.2.20
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/npm220" && cd "$RUNNER_TEMP/npm220" && npm pack context-mode@2.2.20 --silent && tar xzf context-mode-2.2.20.tgz && ls package/hook.mjs
+      - name: scenarios
+        shell: bash
+        env:
+          TMPROOT: ${{ runner.temp }}
+        run: |
+          set +e
+          node -v
+          A="$RUNNER_TEMP/npm220/package/hook.mjs"
+          B="$PWD/release-out/hook.mjs"
+          for e in "$A" "$B"; do
+            node .github/probe-1536/h1536.mjs "$e" base 30 | tail -1
+            node .github/probe-1536/h1536.mjs "$e" lock 10 | tail -1
+            node .github/probe-1536/h1536.mjs "$e" busy 30 | tail -1
+            node .github/probe-1536/h1536.mjs "$e" par 5 | tail -1
+            SPOOL_FILES=4 SPOOL_LINES=20000 node .github/probe-1536/h1536.mjs "$e" spool 8 | tail -1
+            SPOOL_FILES=1 SPOOL_LINES=200000 node .github/probe-1536/h1536.mjs "$e" spool 5 | tail -1
+          done
