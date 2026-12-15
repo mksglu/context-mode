@@ -1227,6 +1227,95 @@ describe("PRD-v2 section 9: runtime lookup", () => {
         assert.equal(row.status, "PASS", row.detail);
       } finally { rmSync(l.root, { recursive: true, force: true }); }
     });
+
+    // #1543: a Microsoft Store app execution alias for an installed python (Python install manager) fails stat like the
+    // installer stub does, yet it runs: `python --version` exits 0 and prints the version. The installer stub exits 9009 and
+    // prints the install prompt on stderr. Windows CI repro: both throw EACCES on stat; only the working alias runs code.
+    function aliasLane(kind) {
+      const root = mkdtempSync(join(tmpdir(), "cm-1543-"));
+      const name = process.platform === "win32" ? "python.exe" : "python3";
+      const apps = join(root, "WindowsApps"); mkdirSync(apps);
+      const alias = join(apps, name);
+      const log = join(root, "version-runs.log");
+      if (process.platform === "win32") fs.copyFileSync(process.execPath, alias); // a startable .exe whose --version exits 0
+      else if (kind === "working") writeFileSync(alias, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo run >> "${log}"; echo "Python 3.12.10"; exit 0; fi\necho ALIAS_PYTHON_1543\n`);
+      else writeFileSync(alias, `#!/bin/sh\necho run >> "${log}"\necho "Python was not found; run without arguments to install from the Microsoft Store, or disable this shortcut from Settings > Apps > Advanced app settings > App execution aliases." >&2\nexit 9009\n`);
+      chmodSync(alias, 0o755);
+      return { root, apps, alias, log, env: { PATH: apps } };
+    }
+    const versionRuns = (log) => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter((s) => s !== "").length : 0);
+
+    test("[#1543] a working app execution alias that stat cannot read is the python findRuntime returns", () => {
+      const l = aliasLane("working");
+      const restore = statThrows("EACCES", l.apps);
+      try { assert.equal(findRuntime("python", l.env), l.alias); } finally { restore(); rmSync(l.root, { recursive: true, force: true }); }
+    });
+
+    test("[#1543] the alias runs its --version check once; later lookups of the same alias start no process", () => {
+      if (process.platform === "win32") return; // the run log comes from the #!/bin/sh alias
+      const l = aliasLane("working");
+      const restore = statThrows("EACCES", l.apps);
+      try {
+        assert.equal(findRuntime("python", l.env), l.alias);
+        assert.equal(findRuntime("python", l.env), l.alias);
+        assert.equal(findRuntime("python", l.env), l.alias);
+        assert.equal(versionRuns(l.log), 1);
+      } finally { restore(); rmSync(l.root, { recursive: true, force: true }); }
+    });
+
+    test("[#1543] a readable python later on PATH wins and the alias is never run", () => {
+      if (process.platform === "win32") return; // the run log comes from the #!/bin/sh alias
+      const l = aliasLane("working");
+      const good = join(l.root, "real"); mkdirSync(good);
+      const bin = join(good, "python3"); writeFileSync(bin, "#!/bin/sh\necho REAL_PYTHON_1543\n"); chmodSync(bin, 0o755);
+      const restore = statThrows("EACCES", l.apps);
+      try {
+        assert.equal(findRuntime("python", { PATH: [l.apps, good].join(delimiter) }), bin);
+        assert.equal(versionRuns(l.log), 0);
+      } finally { restore(); rmSync(l.root, { recursive: true, force: true }); }
+    });
+
+    test("[#1543] ctx_execute python with only a working alias on PATH runs the code through the alias", async () => {
+      if (process.platform === "win32") return; // the fake alias is a #!/bin/sh script; the findRuntime test above covers Windows
+      const l = aliasLane("working");
+      const restore = statThrows("EACCES", l.apps);
+      const before = process.env.PATH;
+      process.env.PATH = l.env.PATH;
+      try {
+        const out = await ctxExecute.handler({ language: "python", code: "print(1)" }, ctxIn(l.root));
+        assert.equal(out.isError, false, out.text);
+        assert.ok(out.text.includes("ALIAS_PYTHON_1543"), out.text);
+      } finally { process.env.PATH = before; restore(); rmSync(l.root, { recursive: true, force: true }); }
+    });
+
+    test("[#1543] the Store installer stub (exit 9009, install prompt) stays NO_RUNTIME, and doctor D11 still names it", async () => {
+      if (process.platform === "win32") return; // the fake stub is a #!/bin/sh script
+      const { checkRuntimes } = await import("../src/core/ops/doctor-env.ts");
+      const l = aliasLane("stub");
+      const restore = statThrows("EACCES", l.apps);
+      const before = process.env.PATH;
+      process.env.PATH = l.env.PATH;
+      try {
+        assert.equal(findRuntime("python", l.env), null);
+        const out = await ctxExecute.handler({ language: "python", code: "print(1)" }, ctxIn(l.root));
+        assert.equal(out.isError, true);
+        assert.equal(out.text, formatError("NO_RUNTIME", { lang: "python" }));
+        const row = checkRuntimes(l.env, { id: "D11", label: "shell", status: "PASS", detail: "sh: /bin/sh" });
+        assert.equal(row.status, "WARN");
+        assert.ok(row.detail.includes(l.apps), row.detail);
+      } finally { process.env.PATH = before; restore(); rmSync(l.root, { recursive: true, force: true }); }
+    });
+
+    test("[#1543] doctor D11 is PASS with no install fix when the only python is a working alias", async () => {
+      const { checkRuntimes } = await import("../src/core/ops/doctor-env.ts");
+      const l = aliasLane("working");
+      const restore = statThrows("EACCES", l.apps, "python");
+      try {
+        const row = checkRuntimes(l.env, { id: "D11", label: "shell", status: "PASS", detail: "sh: /bin/sh" });
+        assert.equal(row.status, "PASS", row.detail);
+        assert.equal(row.fixCommand, undefined);
+      } finally { restore(); rmSync(l.root, { recursive: true, force: true }); }
+    });
   });
 
   test("findRuntime accepts a #!/bin/sh shim with the exec bit set, without parsing the shebang", () => {
