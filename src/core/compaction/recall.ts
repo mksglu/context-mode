@@ -68,9 +68,32 @@ function bytesOf(s: string): number {
   return Buffer.byteLength(s, "utf8");
 }
 
+function partsOf(r: JournalRow): string[] {
+  return [r.key ?? "", r.path ?? "", r.body].filter((t) => t !== "");
+}
+
 /** The row's searchable text: key, path and body, as stored. */
 function textOf(r: JournalRow): string {
-  return [r.key ?? "", r.path ?? "", r.body].filter((t) => t !== "").join("\n");
+  return partsOf(r).join("\n");
+}
+
+/** textOf(r).length, without the join. */
+function textLength(r: JournalRow): number {
+  const parts = partsOf(r);
+  let n = parts.length - 1;
+  for (const p of parts) n += p.length;
+  return n;
+}
+
+/**
+ * D-1544-RECALL-RANK-1 (#1544): the text BM25 ranks for a row. A UTF-8 byte count is never under the UTF-16 length,
+ * so a row longer than RECALL_BUDGET_BYTES never fits the block (its output comes back as line units); it is ranked
+ * on its first RECALL_BUDGET_BYTES characters, built from the parts, so the cost follows the budget, not the body.
+ * A row that can fit is ranked whole, as before. The stored row stays whole.
+ */
+function rankTextOf(r: JournalRow, length: number): string {
+  if (length <= RECALL_BUDGET_BYTES) return textOf(r);
+  return partsOf(r).map((p) => (p.length > RECALL_BUDGET_BYTES ? p.slice(0, RECALL_BUDGET_BYTES) : p)).join("\n").slice(0, RECALL_BUDGET_BYTES);
 }
 
 /** One whole row: "#seq kind tool: text". The text is never cut (a row that does not fit is skipped). */
@@ -85,16 +108,18 @@ export function recallLine(r: JournalRow): string {
  */
 export function pickRecall(rows: readonly JournalRow[], prompt: string, seen: ReadonlySet<number>, units: readonly UnitCandidate[] | ((room: number) => readonly UnitCandidate[]) = [], seenUnits: ReadonlySet<string> = new Set()): Recall {
   if (prompt.trim() === "") return NONE;
-  const pool = rows.filter((r) => !seen.has(r.seq) && r.kind !== "cost" && !(r.kind === "prompt" && r.body === prompt) && textOf(r) !== "");
-  const scores = pool.length === 0 ? [] : rankTexts(pool.map(textOf), prompt, "any");
+  const pool = rows.filter((r) => !seen.has(r.seq) && r.kind !== "cost" && !(r.kind === "prompt" && r.body === prompt) && partsOf(r).length > 0);
+  const lengths = pool.map(textLength);
+  const scores = pool.length === 0 ? [] : rankTexts(pool.map((r, i) => rankTextOf(r, lengths[i] as number)), prompt, "any");
   const order = pool
-    .map((r, i) => ({ r, score: scores[i] as number }))
+    .map((r, i) => ({ r, length: lengths[i] as number, score: scores[i] as number }))
     .filter((x) => x.score >= RECALL_MIN_SCORE)
     .sort((a, b) => b.score - a.score || b.r.seq - a.r.seq);
 
   let used = bytesOf(RECALL_OPEN_TAG) + 1 + bytesOf(RECALL_CLOSE_TAG);
   const taken: JournalRow[] = [];
-  for (const { r } of order) {
+  for (const { r, length } of order) {
+    if (length > RECALL_BUDGET_BYTES) continue; // never fits (see rankTextOf), so its line is never built
     const cost = bytesOf(recallLine(r)) + 1;
     if (used + cost > RECALL_BUDGET_BYTES) continue; // skip, a smaller row may still fit
     used += cost;
