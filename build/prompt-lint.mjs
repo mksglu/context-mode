@@ -54,6 +54,31 @@ const matches = (t, re) => t.match(re) || [];
 const count = (t, re) => matches(t, re).length;
 
 /**
+ * D-1538-LITERAL-CALL-1 (#1538): the text with the object argument of each shown call, name({...}), taken out. PR6
+ * counts quoted phrases in the prose; the string values of a literal call a model copies as is are not phrases.
+ * @param {string} t
+ */
+function prose(t) {
+  let out = "";
+  let from = 0;
+  for (let at = t.indexOf("({"); at >= 0; at = t.indexOf("({", from)) {
+    let depth = 0, quoted = false, i = at + 1;
+    for (; i < t.length; i++) {
+      const c = t[i];
+      if (quoted) { if (c === "\\") i++; else if (c === '"') quoted = false; continue; }
+      if (c === '"') quoted = true;
+      else if (c === "{") depth++;
+      else if (c === "}" && --depth === 0) break;
+    }
+    if (t[i + 1] !== ")") { out += t.slice(from, at + 2); from = at + 2; continue; }
+    out += t.slice(from, at + 1);
+    from = i + 1;
+  }
+  return out + t.slice(from);
+}
+const quotedCount = (t) => count(prose(t), RULES.quoted);
+
+/**
  * impl/00 §4: one LintResult per ADR-0005 regex rule (A14).
  * @param {string} text
  * @returns {{ rule: "PR1" | "PR2", ok: boolean, matches: string[] }[]}
@@ -150,7 +175,7 @@ async function bundleMode(outArg) {
     if (!text.length) fail("PR3", `${id}: empty text`);
     const tags = matches(text, RULES.tags);
     if (tags.length) fail("PR5", `${id}: ${JSON.stringify(tags)}`);
-    const quoted = count(text, RULES.quoted);
+    const quoted = quotedCount(text);
     if (quoted > QUOTED_MAX) fail("PR6", `${id}: ${quoted} quoted phrases, max ${QUOTED_MAX}`);
     const unknown = [...new Set(matches(text, RULES.toolRef))].filter((n) => !names.includes(n));
     if (unknown.length) fail("PR11", `${id}: names not in tools/list ${JSON.stringify(unknown)}`);
@@ -228,7 +253,7 @@ export function lintHookText(id, text, names) {
   if (text.includes("\n")) out.push(`HOOK1: ${id}: more than one line`);
   const tags = matches(text, RULES.tags);
   if (tags.length) out.push(`PR5: ${id}: ${JSON.stringify(tags)}`);
-  const quoted = count(text, RULES.quoted);
+  const quoted = quotedCount(text);
   if (quoted > QUOTED_MAX) out.push(`PR6: ${id}: ${quoted} quoted phrases, max ${QUOTED_MAX}`);
   const unknown = [...new Set(matches(text, RULES.toolRef))].filter((n) => !names.includes(n));
   if (unknown.length) out.push(`PR11: ${id}: names not in tools/list ${JSON.stringify(unknown)}`);
@@ -238,7 +263,7 @@ export function lintHookText(id, text, names) {
 }
 
 // ---- draft mode: drafts.md before the bundle exists (gate < M2, live case doc-lint) ----
-const row = (id, t) => ({ id, chars: t.length, caps: count(t, RULES.caps), doubt: count(t, RULES.doubt), tags: count(t, RULES.tags), quoted: count(t, RULES.quoted), prefixed: count(t, RULES.prefixed) });
+const row = (id, t) => ({ id, chars: t.length, caps: count(t, RULES.caps), doubt: count(t, RULES.doubt), tags: count(t, RULES.tags), quoted: quotedCount(t), prefixed: count(t, RULES.prefixed) });
 
 function draftsMode(file) {
   const t = fs.readFileSync(file, "utf8"), o = {};

@@ -372,10 +372,12 @@ export const HOOK_FAIL_TOOLS = Object.freeze({
   fetch: Object.freeze(["WebFetch", "web_fetch", "fetch"]),
 });
 export function HOOK_FAIL_LINE(label: string, prefix: string): string { return `${DENY_PREFIX}the hook failed (${label}). Fix: run ${prefix}ctx_doctor.`; } // prefix: the host's own tool prefix (D-HL-NAMES-1)
+// D-1538-LITERAL-CALL-1 (#1538): each redirect shows one literal ctx_execute call that passes the schema as is, not the
+// signature form, which small models copied into the language field. Each text is no longer than before.
 export const HOOK_FAIL_REDIRECT = Object.freeze({
-  read: "Read the file in parts with offset and limit, or process it with ctx_execute(language, code); only what you print comes back.",
-  shell: "Run the command with ctx_execute(language, code) or ctx_batch instead; only the part that matches your intent comes back.",
-  grep: "Search with ctx_execute(language, code), or index the files with ctx_index and query them with ctx_search.",
+  read: 'Read it in parts with offset and limit, or call ctx_execute({language:"shell",code:"head -50 FILE"}); print only the answer.',
+  shell: 'Call ctx_execute({language:"shell",code:"ls"}) or ctx_batch instead; only the part that matches your intent comes back.',
+  grep: 'Call ctx_execute({language:"shell",code:"grep -rn x ."}), or ctx_index the files and query ctx_search.',
   fetch: "Index the URL with ctx_index and query it with ctx_search.",
 });
 export function D5_LAST_HOOK_ERROR(ts: string, stage: string, label: string): string { return `; last hook error ${ts} at ${stage} (${label}), stack in ${HOOK_ERROR_LOG_FILE}`; }

@@ -130,7 +130,7 @@ Tool: {prefix}ctx_index, then {prefix}ctx_search
 
 <!-- id: deny-read -->
 ```text
-context-mode: {size}-byte file, over the one-read limit. Run ctx_execute(language, code, file="{path}") and print only the answer.
+context-mode: {size} B file, over the one-read limit. Call ctx_execute({language:"shell",code:"head \"$CTX_FILE\"",file:"{path}"})
 ```
 
 <!-- id: hint-bash -->

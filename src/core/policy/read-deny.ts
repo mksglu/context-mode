@@ -1,6 +1,8 @@
 // D-DU-DENY-1: the Read (or one-file shell dump) deny over OUTPUT_CAP, impl/08 §6.1 step 6.
 // One line from src/prompt/hooks/read-deny.md (inlined by build/build.mjs, lint-covered by build/prompt-lint.mjs):
 // the exact ctx_execute call for this file. A ranged Read stays allowed (decide.ts); the text no longer lists it.
+// D-1538-LITERAL-CALL-1 (#1538): the call is a literal object a model copies as is; the path goes in JSON-escaped, so a
+// Windows backslash or a quote in it keeps the call valid.
 import { READ_DENY_RANGE_TEMPLATE, READ_DENY_TEMPLATE } from "../../prompt/_generated.ts";
 import { prefixToolNames } from "../contracts/constants.ts";
 
@@ -11,7 +13,7 @@ const PATH = "{path}";
 /** Size first, path last: the path is never re-scanned for a placeholder. */
 /** D-HL-NAMES-1: tool names take the host prefix before the path goes in, so the path is never rewritten. */
 export function READ_DENY_MESSAGE(path: string, size: number | string, prefix = ""): string {
-  return prefixToolNames(READ_DENY_TEMPLATE, prefix).split(SIZE).join(String(size)).split(PATH).join(path);
+  return prefixToolNames(READ_DENY_TEMPLATE, prefix).split(SIZE).join(String(size)).split(PATH).join(JSON.stringify(path).slice(1, -1));
 }
 
 /** D-R48-DENY-ROUTE-1 (#1326): a file ctx_execute(file=) cannot open (outside the project) gets the route that works
