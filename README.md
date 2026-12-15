@@ -585,7 +585,7 @@ Commands in the agent: `/ctx-stats` shows the `ctx_stats` result, `/ctx-doctor` 
 
 ## Security and privacy
 
-- The plugin keeps all its data on your machine, one database per project in `~/.context-mode`, and `ctx_purge` deletes it by session, source or project. Read the [Security guide](https://contextmode.ai/docs/engine/security?utm_source=github&utm_medium=readme&utm_content=security).
+- The plugin keeps all its data on your machine, one database per project in `~/.context-mode`, and `ctx_purge` deletes it by session (its events and what it indexed), source or project. Read the [Security guide](https://contextmode.ai/docs/engine/security?utm_source=github&utm_medium=readme&utm_content=security).
 - The plugin has zero telemetry: usage data, events and crash reports stay on your machine. It uses the network for four calls, each one started by you or your agent:
 
 | Call | When | File |
@@ -596,10 +596,10 @@ Commands in the agent: `/ctx-stats` shows the `ctx_stats` result, `/ctx-doctor` 
 | Your agent's own install command, npm or git | You install or update | Your agent |
 
 - The guard test D-PRIVACY-NET-1 in [tests/0008-enforcement.test.mjs](tests/0008-enforcement.test.mjs) scans the source for HTTP clients, sockets, DNS lookups, git network calls and gh or npm spawns. It flags each new call site, so this table stays true.
-- Doctor and the debug report remove secrets by their structure before they print.
+- `ctx_doctor` masks the values of secret keys (token, password, api_key and the like) and known token forms such as GitHub, Slack and AWS keys before it prints. The CLI debug report shortens your home folder to ~, quotes only the parser's reason for a config file that fails to parse, and sends only after you press a key.
 
 Code from `ctx_execute` runs on your host as your user, with your files, your network and your environment except the preload variables, so keep your agent's own permission prompts on. Here "sandbox" means the output stays in the sandbox and out of the context.
-Your agent's Bash deny and ask rules also apply to `ctx_execute` and `ctx_batch`: to each shell command, and to a command written anywhere in code of another language or in inline interpreter code such as python -c, for example os.system('git push'). They match the code text your agent sends. A command the code builds while it runs, by joining or decoding strings, stays outside that text, and your operating system decides which files the code can open.
+In OpenCode, its own permission rules check each contextmode tool call. In Claude Code, the Bash deny and ask rules of your settings files also apply to `ctx_execute` and `ctx_batch`: to each shell command, and to a command written anywhere in code of another language or in inline interpreter code such as python -c, for example os.system('git push'). They match the code text your agent sends. A command the code builds while it runs, by joining or decoding strings, stays outside that text, and your operating system decides which files the code can open.
 When one Claude Code settings file fails to parse, the rules of the other files still apply, and `ctx_doctor` names that file.
 What the plugin stores, where, and how to delete it: [Privacy](https://contextmode.ai/docs/engine/privacy?utm_source=github&utm_medium=readme&utm_content=privacy).
 

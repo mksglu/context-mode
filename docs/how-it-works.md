@@ -38,7 +38,7 @@ MCP server process can both read and write it without stepping on each other (`0
 ## The three-step pattern on one tool call
 
 1. **Before the call** (`PreToolUse`): the hook parses the command (`docs/algorithms.md` §1), checks it
-   against the user's deny rules, and checks any `Read` against the byte-size rule (`docs/algorithms.md` §2). A `Read`
+   against Claude Code's deny rules and checks a `Read` against the byte-size rule (`docs/algorithms.md` §2). A `Read`
    of a file that is too big is denied, with a message naming the real size and three ways to get
    the data without it landing whole in context.
 2. **During the call**: for `ctx_execute`/`ctx_batch`, code runs in a sandboxed child process, inside the
