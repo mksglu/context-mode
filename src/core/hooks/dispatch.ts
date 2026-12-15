@@ -642,7 +642,7 @@ async function postReplace(ev: CanonicalHookEvent, row: AdapterRow, project: Pro
   const wholeRead = RANGE_READ_TOOLS.includes(tool.canonicalName);
   const asked = caller.ctx ? askedWords(intent, prompt, text) : "";
   const handleLine = !caller.ctx ? SUBAGENT_HANDLE_LINE(handle, result.bytes, caller.read)
-    : wholeRead ? REPLACE_READ_LINE(handle, result.bytes, row.toolNamePrefix, asked)
+    : wholeRead ? REPLACE_READ_LINE(handle, lineCount(text), row.toolNamePrefix, asked)
     : REPLACE_HANDLE_LINE(intent, handle, result.bytes, row.toolNamePrefix, asked);
   // D-1480-STUB-READ-1: a whole Read keeps the selection budget of the path-query line, so the shown lines stay the same
   // and the stub changes by the line only.
@@ -661,6 +661,13 @@ async function postReplace(ev: CanonicalHookEvent, row: AdapterRow, project: Pro
 }
 
 type Caller = { ctx: boolean; shell: boolean; read: boolean };
+
+// D-1526-READ-LINES-1: the lines of a stored output; a last line with no newline counts, a trailing newline adds none.
+function lineCount(text: string): number {
+  let n = 0;
+  for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) n += 1;
+  return text === "" || text.endsWith("\n") ? n : n + 1;
+}
 
 // D-0027-LOSTBET-1: the tool key of an output. A read-like tool: its path, resolved against the cwd, so the full and the
 // ranged Read of one file share it. Any other tool: the key its main-session source label carries (the command for a

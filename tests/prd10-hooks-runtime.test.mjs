@@ -514,7 +514,9 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
       const more = replaced.slice(replaced.lastIndexOf("\nCut, "));
       // D-1480-STUB-READ-1 (#1480): a whole Read names the ordered read (queries:[""]) as its one call, not its path.
       if (tool === "Read") {
-        assert.ok(more.includes(', stored whole. Call ' + CCP + 'ctx_search({queries:[""], source:') && more.includes("}) (in order)"), "Read: the ordered read is the one call: " + more);
+        // D-1526-READ-LINES-1 (#1526): and the line names the output's line count.
+        const readLines = bigText(40000).split("\n").length - 1;
+        assert.ok(more.includes(', stored whole. Call ' + CCP + 'ctx_search({queries:[""], source:') && more.includes("}) (all " + readLines + " lines)"), "Read: the ordered read is the one call: " + more);
         continue;
       }
       assert.ok(!more.includes('ctx_search({queries:[""]'), tool + ": the ranked query is never empty: " + more);
@@ -1378,7 +1380,8 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
         const stub = out.stdout;
         assert.ok(stub !== "" && Buffer.byteLength(stub) < n, n + ": the whole read is replaced: " + stub);
         const line = stub.slice(stub.lastIndexOf("\n") + 1);
-        assert.ok(line.startsWith("Cut, " + n + " B"), n + ": the cut cue names the full size: " + line);
+        // D-1526-READ-LINES-1 (#1526): the cut cue opens the line, and its end names the file's line count.
+        assert.ok(line.startsWith("Cut, stored whole. Call ") && line.endsWith(" (all " + text.split("\n").length + " lines)"), n + ": the cut cue, and the line count of the file: " + line);
         assert.ok(line.includes("stored whole"), n + ": the line says the file is stored whole: " + line);
         assert.ok(line.includes('Call ctx_search({queries:[""], source:' + JSON.stringify(id) + "})"), n + ": the one call is the ordered read: " + line);
         assert.equal(stub.split("ctx_search(").length, 2, n + ": one call in the stub: " + stub);
@@ -1386,8 +1389,10 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
         assert.ok(Buffer.byteLength(stub) <= today + 4, n + ": stub bytes stay: " + Buffer.byteLength(stub) + " > " + today + " + 4: " + stub);
       }
       // Prompt words the file holds (D-HA-GEMINI-HINT-1) take the query; the ordered read stays named in brackets.
-      assert.equal(REPLACE_READ_LINE("s1", 4097, "", "edge"), 'Cut, 4097 B, stored whole. Call ctx_search({queries:["edge"], source:"s1"}) ([""] in order)');
-      assert.equal(REPLACE_READ_LINE("s1", 4097), 'Cut, 4097 B, stored whole. Call ctx_search({queries:[""], source:"s1"}) (in order)');
+      // D-1526-READ-LINES-1 (#1526): the line count takes the place of the byte count and "in order".
+      assert.equal(REPLACE_READ_LINE("s1", 71, "", "edge"), 'Cut, stored whole. Call ctx_search({queries:["edge"], source:"s1"}) ([""]: all 71 lines)');
+      assert.equal(REPLACE_READ_LINE("s1", 71), 'Cut, stored whole. Call ctx_search({queries:[""], source:"s1"}) (all 71 lines)');
+      assert.equal(REPLACE_READ_LINE("s1", 1), 'Cut, stored whole. Call ctx_search({queries:[""], source:"s1"}) (all 1 line)');
       // D-R41-READ-OFFSET-1: a bounded pi Read is the user's own window and passes whole.
       for (const input of [{ path, offset: 1, limit: 400 }, { path, offset: 120 }, { path, limit: 400 }]) {
         const raw = { type: "tool_result", sessionId: "s-1480-r", cwd, toolName: "read", toolCallId: "cr", input, content: file, isError: false };
@@ -1448,7 +1453,8 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
     const last = replaced.slice(replaced.lastIndexOf("\n") + 1);
     assert.ok(last.includes(", source:" + JSON.stringify("s" + Number(src[0].id).toString(36)) + "})"), last);
     // D-1480-STUB-READ-1 (#1480): a whole Read names the ordered read as its one call.
-    assert.ok(last.startsWith("Cut, " + Buffer.byteLength(text) + " B, stored whole. Call ") && last.includes('ctx_search({queries:[""], source:') && last.includes("}) (in order)"), last);
+    // D-1526-READ-LINES-1 (#1526): the line names the output's line count.
+    assert.ok(last.startsWith("Cut, stored whole. Call ") && last.includes('ctx_search({queries:[""], source:') && last.includes("}) (all " + (text.split("\n").length - 1) + " lines)"), last);
   });
 
   // D-CC-POINTER-7 (#1342, #1358): the twin names the project dir in its native form (resolve.ts realpathSync.native:
