@@ -50,8 +50,9 @@ function message(err: unknown): string {
 export interface HookDbs { open: Map<string, Promise<{ db: DbHandle; ino: number }>>; closed: boolean }
 
 /** D-1536-HOOK-RUN-1 (#1536): one hook run. start: the performance.now() time from which the host's hook limit counts
- *  (the hook process: 0, its start; an in-process host: the call). pieces: the spool writes this run applied. */
-export interface HookRun { start: number; pieces: number }
+ *  (the hook process: 0, its start; an in-process host: the call). pieces: the spool writes this run applied.
+ *  after: the writes that wait for the run's answer (D-1545-AFTER-ANSWER-1). */
+export interface HookRun { start: number; pieces: number; after?: Array<() => void> }
 
 interface HookCall { dbs: HookDbs; run: HookRun }
 type Scope = { run<T>(store: HookCall, fn: () => T): T; getStore(): HookCall | undefined };
@@ -79,6 +80,17 @@ export function beginHookRun(start: number): void {
 
 export function hookRun(): HookRun {
   return scope?.getStore()?.run ?? processRun;
+}
+
+/** D-1545-AFTER-ANSWER-1 (#1545): handleHook calls this once its answer is made. The run's waiting writes start in the
+ *  next macrotask: the hook process writes its answer in the microtasks before it, and an in-process host gets its
+ *  answer first too. The run's scope stays with them, so they keep the run's clock. */
+export function answered(): void {
+  const run = hookRun();
+  const after = run.after;
+  if (after === undefined) return;
+  run.after = undefined;
+  setImmediate(() => { for (const fn of after) fn(); });
 }
 
 // D-1536-HOOK-RUN-1: the run's drain time is over. A run always applies one piece, so a slow start still moves the queue.
@@ -133,12 +145,19 @@ function spoolDir(project: ProjectContext): string {
 
 /** Write `op` to the spool: a private .tmp name first, then one rename, so a reader never sees half a file. */
 export function spool(project: ProjectContext, op: SpoolOp): void {
+  spoolFile(project, op, false);
+}
+
+// The queue name of the file; `claimed` puts it in place already claimed by this process (D-1545-AFTER-ANSWER-1).
+function spoolFile(project: ProjectContext, op: SpoolOp, claimed: boolean): string {
   const dir = spoolDir(project);
   mkdirSync(dir, { recursive: true });
   const name = String(Date.now()).padStart(NAME_TIME_DIGITS, "0") + "-" + String(process.pid) + "-" + String(nameSeq++).padStart(NAME_SEQ_DIGITS, "0");
   const tmp = join(dir, name + TMP_SUFFIX);
+  const base = join(dir, name + (op.t === "seen" ? SEEN_TAG : "") + OP_SUFFIX);
   writeFileSync(tmp, JSON.stringify(op));
-  renameSync(tmp, join(dir, name + (op.t === "seen" ? SEEN_TAG : "") + OP_SUFFIX));
+  renameSync(tmp, claimed ? base + CLAIM_SUFFIX : base);
+  return base;
 }
 
 // Apply one op. cur.op follows the work: once the source row is reserved, cur.op carries its id, so a busy
@@ -172,7 +191,8 @@ function runOp(db: DbHandle, op: SpoolOp, chunks: Chunk[] | undefined, cur: Cur,
   let bytes = 0;
   for (const x of c) bytes += x.bytes;
   for (const u of units) bytes += u.body.length;
-  if (bytes > INDEX_WRITE_CHUNK) {
+  // D-1545-AFTER-ANSWER-1: a file with a progress row goes on from it, whatever its size.
+  if (bytes > INDEX_WRITE_CHUNK || (piece !== undefined && metaGet(db, piece.key) !== null)) {
     return piece === undefined ? storeSrc(db, op, c, units, chunks === undefined, cur) : storeSpooled(db, op, c, units, cur, piece);
   }
   try {
@@ -271,15 +291,17 @@ function storeSpooled(db: DbHandle, op: SpoolOp & { t: "src" }, c: Chunk[], unit
   return at.id;
 }
 
-// The end of the piece that starts at `from`: at most INDEX_WRITE_CHUNK bytes, and at least one item.
-function pieceEnd<T>(items: readonly T[], from: number, size: (x: T) => number): number {
-  let end = from;
+// The piece that starts at `from`: at most INDEX_WRITE_CHUNK bytes, and at least one item; the chunks first, then the
+// line units. D-1545-AFTER-ANSWER-1: the last chunks and the first line units may share a piece, so an output up to
+// INDEX_WRITE_CHUNK keeps its one data transaction (D-WIN-EXIT-1).
+function nextPiece(c: Chunk[], units: Units, unitCount: number, from: Done): Done {
+  const next = { ...from };
   let bytes = 0;
-  while (end < items.length && (end === from || bytes + size(items[end] as T) <= INDEX_WRITE_CHUNK)) {
-    bytes += size(items[end] as T);
-    end++;
-  }
-  return end;
+  const fits = (n: number): boolean => (next.c === from.c && next.u === from.u) || bytes + n <= INDEX_WRITE_CHUNK;
+  while (next.c < c.length && fits((c[next.c] as Chunk).bytes)) bytes += (c[next.c++] as Chunk).bytes;
+  if (next.c < c.length) return next;
+  while (next.u < unitCount && fits((units[next.u] as Units[number]).body.length)) bytes += (units[next.u++] as Units[number]).body.length;
+  return next;
 }
 
 // D-1536-SPOOL-PIECES-1: pieces of at most INDEX_WRITE_CHUNK bytes (PRD §4), the chunks first, then the line units; each
@@ -290,13 +312,11 @@ function storePieces(db: DbHandle, op: SpoolOp & { t: "src" }, c: Chunk[], units
   let done = at;
   while (done.c < c.length || done.u < unitCount) {
     const from = done;
-    const next = from.c < c.length
-      ? { id: from.id, c: pieceEnd(c, from.c, (x) => x.bytes), u: from.u }
-      : { id: from.id, c: from.c, u: pieceEnd(units, from.u, (x) => x.body.length) };
+    const next = nextPiece(c, units, unitCount, from);
     const left = next.c < c.length || next.u < unitCount;
     withWrite(db, (h) => {
       if (next.c > from.c) insertChunks(h, from.id, op.src, c.slice(from.c, next.c));
-      else insertUnits(h, from.id, op.src.sessionId, units.slice(from.u, next.u));
+      if (next.u > from.u) insertUnits(h, from.id, op.src.sessionId, units.slice(from.u, next.u));
       if (left) metaSet(h, key, JSON.stringify(next));
       else metaTake(h, key);
     });
@@ -387,6 +407,67 @@ export function writeDetached(project: ProjectContext, op: SpoolOp, what: string
       } catch (e) {
         reportDetached(project.agent, what, e, "hooks: " + what + " write failed: " + message(e) + "\n"); // D-1477-INPROC-STDERR-1
       }
+    }
+  })();
+}
+
+/**
+ * D-1545-AFTER-ANSWER-1 (#1545): a PostToolUse output over SYNC_INDEX_MAX_BYTES (F1). Its op goes to the spool first,
+ * claimed by this process, then its source row and its progress row (D-1536-SPOOL-PIECES-1) land in one transaction, so
+ * the handle is the source id. Its chunks and line units land after the run's answer, in pieces, inside the run's drain
+ * time; the rest goes back to the queue and the next hooks land it. A kill at any point keeps the file: a later drain
+ * goes on from the progress row (a stale claim goes back to the queue). Returns the source id, or null when the lock
+ * stays busy: then the op waits in the queue and the handle is its label (D-1401-SPOOL-1).
+ */
+export function indexAfterAnswer(project: ProjectContext, db: DbHandle, op: SpoolOp & { t: "src" }, chunks: Chunk[]): number | null {
+  const base = spoolFile(project, op, true);
+  const claimed = base + CLAIM_SUFFIX;
+  const key = SPOOL_DONE_META_PREFIX + basename(base);
+  let id: number;
+  try {
+    id = withWrite(db, (h) => {
+      const sid = reserveSource(h, op.src, chunks);
+      metaSet(h, key, JSON.stringify({ id: sid, c: 0, u: 0 }));
+      return sid;
+    });
+  } catch (err) {
+    renameSync(claimed, base); // the op waits in the queue for the next drain
+    if (!isBusy(err)) throw err;
+    busyUntil = Date.now() + HOOK_BUSY_MS;
+    return null;
+  }
+  const run = hookRun();
+  (run.after ??= []).push(() => landClaimed(project, { ...op, id }, chunks, claimed, key));
+  return id;
+}
+
+// D-1545-AFTER-ANSWER-1: the pieces of this run's own claimed output, from its progress row. The file goes when the
+// output landed whole (or a purge removed its source), and back to the queue when the rest waits for a later run.
+function landClaimed(project: ProjectContext, op: SpoolOp & { t: "src" }, chunks: Chunk[], claimed: string, key: string): void {
+  const base = claimed.slice(0, -CLAIM_SUFFIX.length);
+  void (async () => {
+    try {
+      const db = await hookDb(project);
+      const cur: Cur = { op };
+      if (Date.now() < busyUntil) {
+        renameSync(claimed, base);
+        return;
+      }
+      try {
+        storeSpooled(db, op, chunks, op.units ? buildUnits(op.text) : [], cur, { run: hookRun(), key });
+      } catch (err) {
+        if (!isBusy(err)) {
+          renameSync(claimed, base + BAD_SUFFIX); // kept on disk, as a drain keeps a file it cannot apply
+          throw err;
+        }
+        busyUntil = Date.now() + HOOK_BUSY_MS;
+        renameSync(claimed, base);
+        return;
+      }
+      if (cur.paused === true) renameSync(claimed, base);
+      else unlinkSync(claimed);
+    } catch (err) {
+      reportDetached(project.agent, "index", err, "hooks: index write failed: " + message(err) + "\n"); // D-1477-INPROC-STDERR-1
     }
   })();
 }

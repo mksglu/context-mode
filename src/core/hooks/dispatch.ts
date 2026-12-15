@@ -14,7 +14,7 @@ import {
   SUBAGENT_NO_TYPE, SUBAGENT_RUN_DENY, WORKSPACE_FOLDER_FLAG, PROJECTS_DIR_NAME, CLAUDE_TOOL_RESULTS_DIR_NAME, PERSISTED_OUTPUT_MAX_BYTES,
 } from "../contracts/constants.ts";
 import type {
-  AdapterRow, CanonicalHookEvent, Chunk, Decision, DbHandle, EventKind, HookOutput, ProjectContext, ToolCall, ToolResultInfo,
+  AdapterRow, CanonicalHookEvent, Decision, DbHandle, EventKind, HookOutput, ProjectContext, ToolCall, ToolResultInfo,
 } from "../contracts/types.ts";
 import { getAdapter, hasRecall, hasReplace } from "../../adapters/table.ts";
 import { decide } from "../policy/decide.ts";
@@ -31,14 +31,14 @@ import { hostPidOf, writeHostSession } from "../store/host-session.ts";
 import { betKeyOfLabel, clearLostBets, hasBet, isLostBet, markLostBet, noteBet } from "../store/lost-bet.ts";
 import { canonicalKey } from "../journal/append.ts";
 import { hasAgentRows, hasSessionRows, lastSessionSeq, readLastPrompt, readMaxSeq, readRecallRows, readSessionEvents, readStateRows } from "../journal/read.ts";
-import { queryUnits, readMaxSourceId, recallQueryText, reserveSource, sourceHandle, type SourceDraft } from "../store/fts.ts";
+import { queryUnits, readMaxSourceId, recallQueryText, sourceHandle, type SourceDraft } from "../store/fts.ts";
 import { renderState } from "../compaction/render.ts";
 import { pickRecall } from "../compaction/recall.ts";
 import { chunkText } from "../index/chunk.ts";
 import { moreLine, selectChunksInMemory } from "../index/select.ts";
 import { shapeDigest } from "../index/shape.ts";
 import { appendDetached } from "./detached.ts";
-import { beginHookRun, hookDb, hookRun, isBusy, readSeen, spool, writeDetached, writeOrSpool, type SpoolOp } from "./spool.ts";
+import { answered, beginHookRun, hookDb, hookRun, indexAfterAnswer, readSeen, writeDetached, writeOrSpool, type SpoolOp } from "./spool.ts";
 import { askedWords } from "./handle-query.ts";
 import { answerDecisions, askOptionLabels, optionEchoDecision, type DecisionPart } from "./decision.ts";
 import { shouldHint } from "./throttle.ts";
@@ -127,6 +127,7 @@ export async function handleHook(agent: AgentId, raw: unknown, env: NodeJS.Proce
     fault(env, "policy");
     decision = await dispatch(ev, row, project, env, settle); // step 4
   } catch (err) {
+    answered(); // D-1545-AFTER-ANSWER-1: an output already reserved still lands
     return fail("store", err);
   }
   try {
@@ -137,6 +138,8 @@ export async function handleHook(agent: AgentId, raw: unknown, env: NodeJS.Proce
   } catch (err) {
     settle.run?.(false); // D-STATS-RET-3: the host gets the failure output, the whole tool output
     return fail("encode", err);
+  } finally {
+    answered(); // D-1545-AFTER-ANSWER-1: the run's waiting writes start after this answer
   }
 }
 
@@ -602,6 +605,7 @@ async function postReplace(ev: CanonicalHookEvent, row: AdapterRow, project: Pro
   // D-CR3-HANDLE-1: the handle is the short id of the stored row. Up to SYNC_INDEX_MAX_BYTES the whole write
   // is sync; above it (F1) only the source row is written now (one small row, D-CR3-HANDLE-2) and the
   // chunks and line units follow detached under that id, so the handle never falls back to the long label.
+  // D-1545-AFTER-ANSWER-1 (#1545): they land after the answer, in pieces, from a spool file this run claims first.
   // D-1401-SPOOL-1 (#1401): under another process's write lock the write goes to the project spool and the next
   // hook write applies it. A source row not written yet has no id, so the handle is its label (pickSource reads both).
   const db = await hookDb(project);
@@ -620,8 +624,7 @@ async function postReplace(ev: CanonicalHookEvent, row: AdapterRow, project: Pro
   if (result.bytes <= SYNC_INDEX_MAX_BYTES) {
     sourceId = writeOrSpool(project, db, op, chunks); // r3-ledger: chunks and line units
   } else {
-    sourceId = reserveOrSpool(project, db, op, chunks);
-    if (sourceId !== null) indexDetached(project, { ...op, id: sourceId }, chunks);
+    sourceId = indexAfterAnswer(project, db, op, chunks); // D-1545-AFTER-ANSWER-1
   }
   // D-1402-PLUGIN-CALL-1 (#1402): a plugin mod's MCP call (host id prefix toolu_plugin_) returns to the mod, not to the
   // model, so the mod gets the output whole (it may JSON.parse it). The text is indexed above; model calls stay replaced.
@@ -861,23 +864,6 @@ function mainLabel(tool: ToolCall, ev: CanonicalHookEvent): string {
   const nl = cmd.indexOf("\n");
   const head = (tool.canonicalName + ":" + (nl < 0 ? cmd : cmd.slice(0, nl))).slice(0, SOURCE_LABEL_MAX_CHARS);
   return head + "#" + (tool.callId ?? String(ev.turn ?? 0));
-}
-
-// F1: above SYNC_INDEX_MAX_BYTES the FTS5 chunk write never blocks the decision; same rules as appendDetached.
-// The source row is already reserved (D-CR3-HANDLE-2); chunks and line units land under its id (D-1401-SPOOL-1).
-function indexDetached(project: ProjectContext, op: SpoolOp, chunks: Chunk[]): void {
-  writeDetached(project, op, "index", chunks);
-}
-
-// D-1401-SPOOL-1: reserve the source row now; a busy lock spools the whole write and gives no id.
-function reserveOrSpool(project: ProjectContext, db: DbHandle, op: SpoolOp & { t: "src" }, chunks: Chunk[]): number | null {
-  try {
-    return reserveSource(db, op.src, chunks);
-  } catch (err) {
-    if (!isBusy(err)) throw err;
-    spool(project, op);
-    return null;
-  }
 }
 
 // The source fields a hook output stores (kind "content"). reserveSource and finishReserved take these only;
