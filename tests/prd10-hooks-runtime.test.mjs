@@ -11,6 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import { handleHook } from "../src/core/hooks/dispatch.ts";
 import { ctxSearch } from "../src/core/tools/search.ts";
 import { ctxStats } from "../src/core/tools/stats.ts";
+import { ctxResume } from "../src/core/tools/resume.ts";
 import { chunkText } from "../src/core/index/chunk.ts";
 import { getAdapter, ADAPTERS, hasRecall, hasReplace } from "../src/adapters/table.ts";
 import { SEARCH_TWIN_LINE, PERSISTED_FILE_LINE, SEARCH_WRAPPER_FILE, COMPACT_POINTER_LINE, OUTPUT_CAP, REPLACE_TRIGGER_BYTES, REPLACE_RETURN_BYTES, REPLACE_CHUNK_BYTES, SYNC_INDEX_MAX_BYTES, PENDING_COMPACT_META_PREFIX, DECISION_OPTION_KEY, DECISION_SOURCE, RECALL_BUDGET_BYTES, RECALL_CLOSE_TAG, RECALL_OPEN_TAG, STATE_BUDGET, HOOK_TIMEOUT_MS,D5_LAST_HOOK_ERROR, MCP_HINT_EVERY, PARSE_ERROR_DENY_LINE, POLICY_UNREADABLE_LINE, REPLACE_HANDLE_LINE, REPLACE_READ_LINE, REQUIRE_SECURITY_ENV, TOOL_ORDER, prefixToolNames } from "../src/core/contracts/constants.ts";
@@ -1728,6 +1729,62 @@ describe("PRD-v2 section 10: compaction delivery, recall and decision rows (GP6)
     await waitRows("SELECT 1 FROM line_units WHERE session_id = ?", [s], lines.length);
     const text = context(await handleHook("claude-code", payload(s, { hook_event_name: "UserPromptSubmit", prompt: "why did the walrusbeam deploy roll back on canary-3" }), env));
     assert.ok(text === null || !text.includes(PLANTED), "post-compaction line unit recalled: " + String(text));
+  });
+
+  // #1532 (@BBQ4ever, Claude Code 2.1.347): Claude Code sends a host message through UserPromptSubmit with the same keys
+  // as a typed prompt: a background Bash or Agent end as a whole <task-notification> envelope (live payloads below), a
+  // subagent result as a whole <agent-message> envelope. ADR-0009 §1: `prompt` rows are user prompts. The envelope is
+  // kept whole in the journal (ctx_resume(seq) returns it) and is never `now:` or `asked`. A typed prompt that quotes a
+  // tag stays a prompt.
+  const BG_BASH_1532 = "<task-notification>\n<task-id>b40pkcwnw</task-id>\n<tool-use-id>toolu_1</tool-use-id>\n"
+    + "<output-file>/tmp/claude-501/-repo/59de8f1c-a7e6-46d9-9498-ff5b0fb941d0/tasks/b40pkcwnw.output</output-file>\n"
+    + "<status>completed</status>\n<summary>Background command \"bg job\" completed (exit code 0)</summary>\n</task-notification>";
+  const BG_AGENT_1532 = "<task-notification>\n<task-id>a12590b56e13434e1</task-id>\n<tool-use-id>toolu_2</tool-use-id>\n"
+    + "<output-file>/tmp/claude-501/-repo/f4ff9807-ea3d-4498-a2a4-b0d5e5f8e9c8/tasks/a12590b56e13434e1.output</output-file>\n"
+    + "<status>completed</status>\n<summary>Agent \"bg agent\" finished</summary>\n"
+    + "<note>A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once.</note>\n"
+    + "<result>started</result>\n<usage><subagent_tokens>15</subagent_tokens><tool_uses>2</tool_uses><duration_ms>750</duration_ms></usage>\n</task-notification>";
+  const AGENT_MSG_1532 = "<agent-message from=\"a1\">\nsubagent result: done\n</agent-message>";
+  const ups1532 = (s, prompt, id) => payload(s, { transcript_path: join(root, s + ".jsonl"), prompt_id: id, permission_mode: "default", hook_event_name: "UserPromptSubmit", prompt });
+
+  test("#1532 claude-code: a task-notification or agent-message envelope is kept whole, never now: or asked in the state block", async () => {
+    const s = sid();
+    await handleHook("claude-code", payload(s, { transcript_path: join(root, s + ".jsonl"), hook_event_name: "SessionStart", source: "startup" }), env);
+    await handleHook("claude-code", ups1532(s, "why does <task-notification> show up in my resume block", "p-1"), env);
+    await handleHook("claude-code", ups1532(s, "please run two background jobs", "p-2"), env);
+    for (const [i, e] of [BG_BASH_1532, BG_AGENT_1532, AGENT_MSG_1532].entries()) await handleHook("claude-code", ups1532(s, e, "n-" + i), env);
+    const rows = await waitRows("SELECT seq, kind, body FROM events WHERE session_id = ? ORDER BY seq", [s], 5);
+    const text = context(await handleHook("claude-code", payload(s, { hook_event_name: "SessionStart", source: "compact" }), env));
+    assert.ok(text !== null && isStateBlock(text), String(text));
+    const asks = text.split("\n").filter((l) => l.startsWith("now: ") || l.startsWith("asked #"));
+    assert.equal(asks.length, 2, text);
+    assert.equal(asks[0], "now: please run two background jobs", text);
+    assert.ok(asks[1].endsWith(": why does <task-notification> show up in my resume block"), text);
+    // kept whole: each envelope is one journal row, not a prompt row, and ctx_resume(seq) returns it byte for byte
+    const ctx = { project: resolveProject("claude-code", { env, argv: [], cwd: repo }), sessionId: s, turn: 1, signal: new AbortController().signal };
+    for (const e of [BG_BASH_1532, BG_AGENT_1532, AGENT_MSG_1532]) {
+      const kept = rows.filter((r) => r.body === e);
+      assert.equal(kept.length, 1, "envelope rows: " + JSON.stringify(rows.map((r) => [r.seq, r.kind])));
+      assert.notEqual(kept[0].kind, "prompt", e);
+      const one = await ctxResume.handler({ seq: kept[0].seq }, ctx);
+      assert.deepEqual([one.isError, one.text], [false, e]);
+    }
+  });
+
+  test("#1532 claude-code: an envelope after a compaction runs no recall and leaves the row for the user's own question", async () => {
+    const s = sid();
+    await longSession("claude-code", s, "UserPromptSubmit");
+    const note = (id) => "<task-notification>\n<task-id>" + id + "</task-id>\n<tool-use-id>toolu_" + id + "</tool-use-id>\n<status>failed</status>\n"
+      + "<summary>Background command \"npm run migrate:zebraquux\" failed: zebraquux migration ETIMEDOUT db-replica-7 (exit code 1)</summary>\n</task-notification>";
+    await handleHook("claude-code", ups1532(s, note("b7zq0"), "n-0"), env); // before the compaction
+    await waitRows("SELECT seq FROM events WHERE session_id = ?", [s], 2 * FILLER.length + 2);
+    await handleHook("claude-code", payload(s, { hook_event_name: "SessionStart", source: "compact" }), env);
+    const err = query("SELECT seq FROM events WHERE session_id = ? AND kind = 'toolerr'", s)[0];
+    const out = await handleHook("claude-code", ups1532(s, note("b7zq1"), "n-1"), env);
+    assert.deepEqual(out, { stdout: "", exitCode: 0 });
+    const text = context(await handleHook("claude-code", ups1532(s, ASK_ERROR, "p-1"), env));
+    assert.ok(text !== null && text.includes("#" + err.seq + " toolerr Bash: "), String(text));
+    assert.ok(!text.includes("<task-notification>"), "an envelope recalled as if the user asked it: " + text);
   });
 
   // #1330 (Lcstyle, aron-intframe): the first prompt is 30 KB of the README; a later output holds README lines and
