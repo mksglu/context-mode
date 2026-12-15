@@ -2747,6 +2747,94 @@ exit 0`);
     assert.equal(qwenHooksOff(s.env, s.home, s.root), undefined, "a file qwen itself cannot read is not our finding");
   });
 
+  // #1546: the real Qwen Code 0.30.2 (temp HOME, one turn against a fake provider that asks for `cat big.log`, 192 KB): with
+  // "disableAllHooks": true in the user settings, the first `context-mode setup --agents qwen` said PASS (it links through
+  // setupRow -> verifyRow, which ran no qwen gate), doctor then said FAIL with "Fix: context-mode setup --agents qwen", and
+  // that setup said FAIL again: the model saw the full output. Qwen 0.30.0 and later turn the key off with their own command,
+  // `qwen hooks enable --all [--scope user|workspace]`; 0.29.x has no `hooks` command. Qwen 0.30.2 mergeSettings merges
+  // system defaults, user, the workspace (trusted), then system, so the last scope that sets the key wins: user true with
+  // project false ran our hook (the model saw the 234-byte ctx_execute redirect).
+  // The npm layout: bin/qwen links to @qwen-code/qwen-code/cli-entry.js beside its package.json.
+  function qwenAt(s, version) {
+    const pkg = path.join(s.root, "npm", "lib", "node_modules", "@qwen-code", "qwen-code");
+    const link = path.join(s.root, "bin", "qwen");
+    const entry = path.join(pkg, "cli-entry.js");
+    put(path.join(pkg, "package.json"), JSON.stringify({ name: "@qwen-code/qwen-code", version, bin: { qwen: "cli-entry.js" } }));
+    put(entry, readFileSync(link, "utf8"));
+    chmodSync(entry, 0o755);
+    rmSync(link);
+    symlinkSync(entry, link);
+    return s;
+  }
+  const OFF = '{\n  "disableAllHooks": true\n}\n';
+  const setToFalse = (file) => [`qwen runs no hook: "disableAllHooks" is true in ${file}; set it to false`, `set "disableAllHooks" to false in ${file}`];
+
+  for (const where of ["user", "system"]) {
+    test(`[#1546] setup: a first qwen setup with disableAllHooks true in the ${where} settings links, then FAILs with doctor's detail and fix, takes the link back and keeps the file`, { skip: process.platform === "win32" && "fake agent binaries are sh scripts" }, async (t) => {
+      const s = sandbox(t);
+      const log = path.join(s.root, "qwen.log");
+      const record = fakeQwenR129(s, log, { slow: "none" });
+      const file = put(where === "user" ? path.join(s.home, ".qwen", "settings.json") : path.join(s.root, "sys", "settings.json"), OFF);
+      const env = where === "user" ? s.env : { ...s.env, QWEN_CODE_SYSTEM_SETTINGS_PATH: file };
+      const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env, agents: ["qwen"], runId: "first" });
+      const a = res.agents[0];
+      assert.equal(a.status, "FAIL", JSON.stringify(a, null, 2));
+      const [detail, fix] = setToFalse(file);
+      assert.equal(a.checks.find((c) => c.name === "hook-registered")?.detail, detail, JSON.stringify(a.checks));
+      assert.equal(a.fix, fix, "the fix is the setting, not a setup that gives the same FAIL");
+      assert.ok(readFileSync(log, "utf8").includes(`extensions link ${s.pkgDir}`), "the first setup links");
+      assert.equal(existsSync(record), false, "the rollback takes the link back");
+      assert.equal(readFileSync(file, "utf8"), OFF, "the user's settings file is never edited");
+    });
+  }
+
+  test("[#1546] doctor and a first setup: Qwen 0.30.0 and later name qwen hooks enable --all for the scope; the system file and Qwen 0.29.10 name the setting in that file", { skip: process.platform === "win32" && "fake agent binaries are sh scripts" }, async (t) => {
+    const ON = (scope) => [`run qwen hooks enable --all${scope}`, `qwen hooks enable --all${scope}`];
+    for (const [version, where, tail] of [
+      ["0.30.0", "user", ON("")], ["0.30.2", "user", ON("")], ["0.30.2", "project", ON(" --scope workspace")],
+      ["0.30.2", "system", undefined], ["0.29.10", "user", undefined], ["0.29.10", "project", undefined],
+    ]) {
+      for (const id of ["doctor", "setup"]) {
+        const s = sandbox(t);
+        if (id === "doctor") fakeBin(s.root, "qwen", QWEN_FAKE("true")); else fakeQwenR129(s, path.join(s.root, "qwen.log"), { slow: "none" });
+        qwenAt(s, version);
+        const proj = path.join(s.root, "proj");
+        mkdirSync(proj, { recursive: true });
+        const file = put({ user: path.join(s.home, ".qwen", "settings.json"), project: path.join(proj, ".qwen", "settings.json"), system: path.join(s.root, "sys", "settings.json") }[where], OFF);
+        const env = where === "system" ? { ...s.env, QWEN_CODE_SYSTEM_SETTINGS_PATH: file } : s.env;
+        const o = { home: s.home, pkgDir: s.pkgDir, env, cwd: proj, agents: ["qwen"], runId: "v" };
+        const a = (id === "setup" ? await runSetup(o) : await runDoctor(o)).agents[0];
+        const at = `${id} ${version} ${where}`;
+        assert.equal(a.status, "FAIL", `${at}: ${JSON.stringify(a, null, 2)}`);
+        const [detail, fix] = tail ? [`qwen runs no hook: "disableAllHooks" is true in ${file}; ${tail[0]}`, tail[1]] : setToFalse(file);
+        assert.equal(a.checks.find((c) => c.name === "hook-registered")?.detail, detail, `${at}: ${JSON.stringify(a.checks)}`);
+        assert.equal(a.fix, fix, at);
+        assert.equal(readFileSync(file, "utf8"), OFF, `${at}: the user's settings file is never edited`);
+      }
+    }
+  });
+
+  test("[#1546] qwenHooksOff: the last qwen scope that sets disableAllHooks wins (system defaults, user, project, system), as Qwen Code 0.30.2 mergeSettings", (t) => {
+    const s = sandbox(t);
+    const proj = path.join(s.root, "proj");
+    const files = { defaults: path.join(s.root, "sys", "system-defaults.json"), user: path.join(s.home, ".qwen", "settings.json"),
+      project: path.join(proj, ".qwen", "settings.json"), system: path.join(s.root, "sys", "settings.json") };
+    const env = { ...s.env, QWEN_CODE_SYSTEM_SETTINGS_PATH: files.system };
+    for (const [set, wins] of [
+      [{ user: true, project: false }, undefined], // live 0.30.2: the hook ran
+      [{ user: false, project: true }, "project"],
+      [{ user: true, system: false }, undefined],
+      [{ project: false, system: true }, "system"],
+      [{ defaults: true }, "defaults"],
+      [{ defaults: true, user: false }, undefined],
+      [{ defaults: false, user: true }, "user"],
+    ]) {
+      for (const f of Object.values(files)) rmSync(f, { force: true });
+      for (const [k, v] of Object.entries(set)) put(files[k], JSON.stringify({ disableAllHooks: v }));
+      assert.equal(qwenHooksOff(env, s.home, proj), wins && setToFalse(files[wins])[0], JSON.stringify(set));
+    }
+  });
+
   // GEM-WIN-1, CP-WIN-4 (D-WIN-BOM-2): the BOM + CRLF fixture for the two JSON hook files that are not codex's:
   // gemini's ~/.gemini/settings.json (mode drop) and copilot-cli's ~/.copilot/hooks/context-mode.json (mode rewrite).
   // Windows PowerShell 5 `Set-Content -Encoding UTF8` and Notepad write exactly these bytes.
