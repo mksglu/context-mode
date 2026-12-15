@@ -1399,6 +1399,44 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
     }
   });
 
+  // #1526 (Claude Code, 2.2.20): a whole Read of an ~11 KB, ~200-line instruction file came back as lines 75-77 and
+  // "Cut, 11292 B, stored whole. Call ctx_search(...)", with no line count. The model took the fragment for the whole file
+  // and skipped steps. ADR-0027 D2: a whole Read stub names the file's line count, so the agent knows the shown lines are
+  // part of it and reads the rest. The data stays whole (the ordered read gives all 200 lines back), and the saving stays:
+  // the stub is no bigger than it is today (main 5d3c185a, fresh project, Claude Code prefix, text before the search.mjs
+  // twin): 153 B with no prompt, 141 B with a prompt.
+  test("[#1526] a whole Claude Code Read of a 200-line markdown file: the stub names its 200 lines, stays stored whole, no more bytes than today", async () => {
+    const home = mkdtempSync(join(tmpdir(), "cm-1526-"));
+    const cwd = join(home, "repo");
+    mkdirSync(cwd);
+    execFileSync("git", ["init", "-q", cwd]);
+    const own = { HOME: home, USERPROFILE: home, CLAUDE_PROJECT_DIR: cwd, PATH: process.env.PATH };
+    process.env.HOME = home; process.env.USERPROFILE = home; // resolveConfigDir reads the process env (D-M1-T3-5)
+    try {
+      const lines = Array.from({ length: 200 }, (_, k) => (k % 20 === 0 ? `## Step ${k / 20 + 1}: setup instructions` : `- step ${k + 1}: run the build, check the output, then write the note.`));
+      const text = lines.join("\n");
+      assert.equal(Buffer.byteLength(text), 12738);
+      const filePath = "/home/u/proj/INSTRUCTIONS.md";
+      for (const [sid, prompt, today] of [["s-1526-a", "", 153], ["s-1526-b", "follow the setup instructions step by step", 141]]) {
+        const base = { session_id: sid, transcript_path: join(home, "t.jsonl"), cwd, permission_mode: "default" };
+        if (prompt !== "") await handleHook("claude-code", { ...base, hook_event_name: "UserPromptSubmit", prompt }, own);
+        const file = { filePath, content: text, numLines: 200, startLine: 1, totalLines: 200 };
+        const p = { ...base, hook_event_name: "PostToolUse", tool_name: "Read", tool_use_id: "toolu_" + sid, tool_input: { file_path: filePath }, tool_response: { type: "text", file } };
+        const out = parsed(await handleHook("claude-code", p, own));
+        const f = out.updatedToolOutput.file;
+        const shown = f.content.split("\n");
+        for (let i = 0; i < shown.length - 1; i++) assert.equal(shown[i], lines[f.startLine - 1 + i], `${sid}: line ${f.startLine + i} is that file line`);
+        const stub = f.content.split(" Or run: ")[0];
+        assert.ok(stub.includes("200 lines"), `${sid}: the stub names the file's line count: ${stub}`);
+        assert.ok(stub.includes(CCP + 'ctx_search({queries:[') && stub.includes("stored whole"), `${sid}: the file is stored whole and the read-back call is named: ${stub}`);
+        assert.ok(Buffer.byteLength(stub) <= today, `${sid}: the saving stays: ${Buffer.byteLength(stub)} B > ${today} B today: ${stub}`);
+      }
+    } finally {
+      process.env.HOME = root; process.env.USERPROFILE = root;
+      rmTemp(home);
+    }
+  });
+
   test("D-CR3-HANDLE-1: a subagent replacement carries the same handle line", async () => {
     const text = bigText(40000);
     const p = cc({ hook_event_name: "PostToolUse", tool_name: "Read", agent_id: "a1", agent_type: "general-purpose", tool_input: { file_path: "/tmp/big.log" }, tool_use_id: "toolu_sub", tool_response: text });
