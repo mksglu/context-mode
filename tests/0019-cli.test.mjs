@@ -492,7 +492,7 @@ describe("ADR-0019 cli", () => {
       assert.equal(setup.status, 1, setup.stdout + setup.stderr);
       const dir = path.join(s.home, ".context-mode", "reports");
       const report = readFileSync(path.join(dir, readdirSync(dir)[0]), "utf8");
-      for (const text of [report, doctor.stderr]) assert.match(text, /\.kiro\/settings\/mcp\.json does not parse/, text);
+      for (const text of [report, doctor.stderr]) assert.match(text, /\.kiro[\\/]settings[\\/]mcp\.json does not parse/, text);
       for (const [where, text] of [["setup report file", report], ["setup stderr", setup.stderr], ["setup stdout", setup.stdout],
         ["doctor stderr", doctor.stderr], ["doctor stdout", doctor.stdout]]) {
         for (let i = 0; i + 4 <= secret.length; i++) {
