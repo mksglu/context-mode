@@ -98,7 +98,7 @@ describe("ADR-0018: contracts (concurrent)", { concurrency: CONC }, () => {
     });
 
     const VARS = {
-      NODE_TOO_OLD: { v: "22.1.0" }, NO_SQLITE: {}, DB_GONE: {}, NO_PROJECT: { kind: "spawn-cwd" },
+      NODE_TOO_OLD: { v: "22.1.0", file: "/opt/node22/bin/node" }, NO_SQLITE: {}, DB_GONE: {}, NO_PROJECT: { kind: "spawn-cwd" },
       UNKNOWN_FIELD: { f: "query" }, TIMEOUT: { ms: 600000 }, NO_RUNTIME: { lang: "python" },
       NO_GIT_BASH: {}, FETCH_FAILED: { code: "ENOTFOUND" }, SSRF: { host: "127.0.0.1" }, OUTSIDE_ROOT: { p: "/etc/passwd", root: "/repo" },
       INVALID_ARGS: { field: "offset", action: "drop offset with sort:\"timeline\"" }, ONE_OF_INPUT: { names: "code, file" },
@@ -109,7 +109,7 @@ describe("ADR-0018: contracts (concurrent)", { concurrency: CONC }, () => {
       CONFIG_PARSE_FAILED: { agent: "codex", path: "/home/u/.codex/config.toml", format: "toml" },
     };
     const EXPECTED = {
-      NODE_TOO_OLD: "Context Mode needs Node 24.15.0 or newer; you have 22.1.0. Fix: nvm install 24, or install it from https://nodejs.org.", // #1328
+      NODE_TOO_OLD: "Context Mode needs Node 24.15.0 or newer; you have 22.1.0 (/opt/node22/bin/node). Fix: nvm install 24, or install it from https://nodejs.org; put it first on PATH, then restart the agent.", // #1328, #1530
       NO_SQLITE: "node:sqlite failed to load. Fix: run ctx_doctor.",
       DB_GONE: "context.db is gone and its WAL file is still in place. Fix: run ctx_doctor once; it keeps the WAL file in a dated folder and starts a new index.",
       NO_PROJECT: "Project source spawn-cwd is missing. Fix: run ctx_doctor.",

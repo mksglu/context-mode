@@ -835,7 +835,7 @@ function copyWarn(row: CheckRow, pkgDir: string, refreshNotes: string[]): Check 
 function degradedDetail(node: string, env: SetupContext["env"]): string {
   const r = spawnSync(node, ["-p", "process.version"], { env, encoding: "utf8", timeout: VERIFY_TIMEOUT_MS, windowsHide: true });
   const v = `${r.stdout ?? ""}`.trim();
-  if (v && nodeTooOld(v)) return `Node too old: ${D2_NODE_DETAIL(v)}. Fix: ${D2_NODE_FIX}`;
+  if (v && nodeTooOld(v)) return `Node too old: ${D2_NODE_DETAIL(v, node)}. Fix: ${D2_NODE_FIX}`;
   return `only ctx_doctor is served: ${D2_SQLITE_DETAIL} under ${node}${v ? ` ${v}` : ""}. Fix: ${D2_SQLITE_FIX}`;
 }
 
@@ -1695,7 +1695,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
   // preflight. #1328 D-NODE-OLD-1: Node first. Below NODE_MIN the server serves only ctx_doctor, so every agent
   // would fail verify and roll back; one line names the cause and the fix instead.
   const nodeVersion = opts.nodeVersion ?? process.version;
-  if (nodeTooOld(nodeVersion)) return { exitCode: 1, agents: [], error: formatError("NODE_TOO_OLD", { v: nodeVersion }) };
+  if (nodeTooOld(nodeVersion)) return { exitCode: 1, agents: [], error: formatError("NODE_TOO_OLD", { v: nodeVersion, file: process.execPath }) };
   for (const f of ["server.mjs", "hook.mjs"]) {
     if (!existsSync(path.join(ctx.pkgDir, f))) return { exitCode: 1, agents: [], error: `preflight: ${path.join(ctx.pkgDir, f)} is missing` };
   }

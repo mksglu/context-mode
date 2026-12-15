@@ -169,7 +169,7 @@ function openReadOnly(sqlite: SqliteModule, path: string): DatabaseSync {
 // (it spools on a busy lock, D-1401-SPOOL-1). A plain open (the owner opens, the doctor heal) runs every step.
 export async function openDb(project: ProjectContext, opts?: { readOnly?: boolean; inCall?: boolean; inHook?: boolean }): Promise<DbHandle> {
   // Step 1: Node version gate.
-  if (isBelow(process.version, NODE_MIN)) throw new CtxError("NODE_TOO_OLD", { v: process.version });
+  if (isBelow(process.version, NODE_MIN)) throw new CtxError("NODE_TOO_OLD", { v: process.version, file: process.execPath });
   const sqlite = await loadSqlite();
 
   // Steps 2-3: the project dir and DB path come from ProjectContext (resolve.ts built them).

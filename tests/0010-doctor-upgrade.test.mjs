@@ -1280,11 +1280,11 @@ describe("ADR-0010 doctor D1, D2, D6, D7: version, node, mcp, mode, project", { 
 
   test("[M5] doctor-env/D2-old-node-FAIL-with-NODE_TOO_OLD-text", async () => {
     const row = await checkNode({ nodeVersion: "v24.14.9", bunVersion: undefined });
-    assert.deepEqual(row, { id: "D2", label: "node", status: "FAIL", detail: "Context Mode needs Node 24.15.0 or newer; you have v24.14.9", fixCommand: "nvm install 24, or install it from https://nodejs.org" });
+    assert.deepEqual(row, { id: "D2", label: "node", status: "FAIL", detail: `Context Mode needs Node 24.15.0 or newer; you have v24.14.9 (${process.execPath})`, fixCommand: "nvm install 24, or install it from https://nodejs.org; put it first on PATH, then restart the agent" });
     // #1328 (lisandroprada): the reporter's Node; D2 says the same line as setup, the hook and NODE_TOO_OLD.
     const reporter = await checkNode({ nodeVersion: "v23.9.0", bunVersion: undefined });
     assert.equal(reporter.status, "FAIL");
-    assert.equal(`${reporter.detail}. Fix: ${reporter.fixCommand}.`, formatError("NODE_TOO_OLD", { v: "v23.9.0" }));
+    assert.equal(`${reporter.detail}. Fix: ${reporter.fixCommand}.`, formatError("NODE_TOO_OLD", { v: "v23.9.0", file: process.execPath }));
     const major = await checkNode({ nodeVersion: "v22.20.0", bunVersion: undefined });
     assert.equal(major.status, "FAIL");
   });

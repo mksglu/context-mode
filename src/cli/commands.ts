@@ -288,7 +288,7 @@ async function setup(ui: Ui): Promise<number> {
   if (f.list) return list(ui);
   if (f.remove) return remove(ui);
   // #1328 D-NODE-OLD-1: Node first, before the agent prompt and any write; one line, no rollback, no report.
-  if (nodeTooOld(process.version)) { err(`context-mode: ${formatError("NODE_TOO_OLD", { v: process.version })}`); return EXIT_FAIL; }
+  if (nodeTooOld(process.version)) { err(`context-mode: ${formatError("NODE_TOO_OLD", { v: process.version, file: process.execPath })}`); return EXIT_FAIL; }
   if (f.dryRun) {
     const plan = await apply(ui, f.agents, true);
     if (f.json) out(JSON.stringify({ command: "setup", dryRun: true, ...plan }));
@@ -333,7 +333,7 @@ async function setup(ui: Ui): Promise<number> {
 
 async function doctor(ui: Ui): Promise<number> {
   // #1485: the same one NODE_TOO_OLD line as setup (D-NODE-OLD-1), before any agent check, report or issue hint.
-  if (nodeTooOld(process.version)) { err(`context-mode: ${formatError("NODE_TOO_OLD", { v: process.version })}`); return EXIT_FAIL; }
+  if (nodeTooOld(process.version)) { err(`context-mode: ${formatError("NODE_TOO_OLD", { v: process.version, file: process.execPath })}`); return EXIT_FAIL; }
   const spin = spinner(ui);
   const res = await runDoctor({
     ...ui.ctx, agents: ui.f.agents,

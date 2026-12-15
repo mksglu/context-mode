@@ -133,7 +133,7 @@ export type ErrorCode =
 
 | Code | Text | Source |
 |---|---|---|
-| `NODE_TOO_OLD` | `Context Mode needs Node 24.15.0 or newer; you have <v>. Fix: nvm install 24, or install it from https://nodejs.org.` | S-NODE, PRD §4 |
+| `NODE_TOO_OLD` | `Context Mode needs Node 24.15.0 or newer; you have <v> (<file>). Fix: nvm install 24, or install it from https://nodejs.org; put it first on PATH, then restart the agent.` | S-NODE, PRD §4 |
 | `NO_SQLITE` | `node:sqlite failed to load. Fix: run ctx_doctor.` | PRD §13, 5.1 step 2 |
 | `DB_GONE` | `context.db is gone and its WAL file is still in place. Fix: run ctx_doctor once; it keeps the WAL file in a dated folder and starts a new index.` | ADR-0002 §3 |
 | `NO_PROJECT` | `Project source <kind> is missing. Fix: run ctx_doctor.` | PRD §5, ADR-0007 d4 |
@@ -176,7 +176,7 @@ Steps, `toLine()`:
 export function formatError(code: ErrorCode, vars: Record<string, string | number>): string;
 ```
 
-Inputs: `code` — one of `ErrorCode`; `vars` — the placeholder values the template in `ERROR_TEXT[code]` needs (for example `{ v: "22.1.0" }` for `NODE_TOO_OLD`).
+Inputs: `code` — one of `ErrorCode`; `vars` — the placeholder values the template in `ERROR_TEXT[code]` needs (for example `{ v: "22.1.0", file: "/opt/node22/bin/node" }` for `NODE_TOO_OLD`).
 
 Output: the one-line string with every `<name>` placeholder in `ERROR_TEXT[code]` replaced by `String(vars[name])`.
 

@@ -251,7 +251,7 @@ export async function checkNode(i: NodeInput): Promise<DoctorRow> {
   const version = node?.version ?? i.nodeVersion;
   const bun = [...(node === undefined ? [] : [D2_PATH_NODE_DETAIL(node.version, node.file)]), ...(i.bunVersion === undefined ? [] : [D2_BUN_DETAIL(i.bunVersion)])];
   const withBun = (detail: string): string => [detail, ...bun].join(D4_REASON_JOIN);
-  if (belowMin(version)) return fail("D2", withBun(D2_NODE_DETAIL(version)), D2_NODE_FIX);
+  if (belowMin(version)) return fail("D2", withBun(D2_NODE_DETAIL(version, node?.file ?? process.execPath)), D2_NODE_FIX); // D-1530-NODE-FILE-1
   if (!(await sqliteLoads())) return fail("D2", withBun(D2_SQLITE_DETAIL), D2_SQLITE_FIX);
   return pass("D2", bun.length === 0 ? DOCTOR_PASS_DETAIL : bun.join(D4_REASON_JOIN));
 }

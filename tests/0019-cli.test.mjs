@@ -162,7 +162,7 @@ describe("ADR-0019 cli", () => {
       writeFileSync(pre, "Object.defineProperty(process, 'version', { value: 'v23.9.0' });");
       const r = run(s, ["setup", "--yes", "--agents", "codex"], { env: { NODE_OPTIONS: `--require ${pre}` } });
       assert.equal(r.status, 1, r.stderr);
-      assert.equal(r.stderr, "context-mode: Context Mode needs Node 24.15.0 or newer; you have v23.9.0. Fix: nvm install 24, or install it from https://nodejs.org.\n");
+      assert.equal(r.stderr, `context-mode: Context Mode needs Node 24.15.0 or newer; you have v23.9.0 (${process.execPath}). Fix: nvm install 24, or install it from https://nodejs.org; put it first on PATH, then restart the agent.\n`);
       assert.doesNotMatch(r.stdout + r.stderr, /tools\/list|rolled back|rollback/);
       assert.equal(readFileSync(f, "utf8"), CODEX_V1);
     });
@@ -177,7 +177,7 @@ describe("ADR-0019 cli", () => {
       writeFileSync(pre, "Object.defineProperty(process, 'version', { value: 'v22.19.0' });");
       const r = run(s, ["doctor", "--agents", "codex"], { env: { NODE_OPTIONS: `--require ${pre}` } });
       assert.equal(r.status, 1, r.stderr);
-      assert.equal(r.stderr, "context-mode: Context Mode needs Node 24.15.0 or newer; you have v22.19.0. Fix: nvm install 24, or install it from https://nodejs.org.\n");
+      assert.equal(r.stderr, `context-mode: Context Mode needs Node 24.15.0 or newer; you have v22.19.0 (${process.execPath}). Fix: nvm install 24, or install it from https://nodejs.org; put it first on PATH, then restart the agent.\n`);
       assert.equal(r.stdout, "");
       assert.equal(readFileSync(f, "utf8"), CODEX_V1);
     });

@@ -266,7 +266,7 @@ rl.on("line", (l) => {
     const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["codex"], runId: "r1", nodeVersion: "v23.9.0" });
     assert.equal(res.exitCode, 1);
     assert.deepEqual(res.agents, []);
-    assert.equal(res.error, "Context Mode needs Node 24.15.0 or newer; you have v23.9.0. Fix: nvm install 24, or install it from https://nodejs.org.");
+    assert.equal(res.error, `Context Mode needs Node 24.15.0 or newer; you have v23.9.0 (${process.execPath}). Fix: nvm install 24, or install it from https://nodejs.org; put it first on PATH, then restart the agent.`);
     assert.equal(readFileSync(codexToml, "utf8"), CODEX_V1);
     assert.equal(existsSync(path.join(s.home, ".context-mode")), false, "no backup, no lock");
   });
@@ -281,7 +281,7 @@ rl.on("line", (l) => {
     const res = await runSetup({ home: s.home, pkgDir, env, agents: ["codex"], runId: "r1" });
     const codex = res.agents.find((a) => a.id === "codex");
     assert.equal(codex.status, "FAIL", JSON.stringify(res, null, 2));
-    assert.ok(codex.reason.includes("mcp: Node too old: Context Mode needs Node 24.15.0 or newer; you have v23.9.0. Fix: nvm install 24"), codex.reason);
+    assert.ok(codex.reason.includes(`mcp: Node too old: Context Mode needs Node 24.15.0 or newer; you have v23.9.0 (${NODE}). Fix: nvm install 24, or install it from https://nodejs.org; put it first on PATH, then restart the agent`), codex.reason);
     assert.ok(!codex.reason.includes("tools/list returned"), codex.reason);
   });
 
