@@ -14,7 +14,7 @@ import { ctxStats } from "../src/core/tools/stats.ts";
 import { ctxResume } from "../src/core/tools/resume.ts";
 import { chunkText } from "../src/core/index/chunk.ts";
 import { getAdapter, ADAPTERS, hasRecall, hasReplace } from "../src/adapters/table.ts";
-import { SEARCH_TWIN_LINE, PERSISTED_FILE_LINE, SEARCH_WRAPPER_FILE, COMPACT_POINTER_LINE, OUTPUT_CAP, REPLACE_TRIGGER_BYTES, REPLACE_RETURN_BYTES, REPLACE_CHUNK_BYTES, SYNC_INDEX_MAX_BYTES, PENDING_COMPACT_META_PREFIX, DECISION_OPTION_KEY, DECISION_SOURCE, RECALL_BUDGET_BYTES, RECALL_CLOSE_TAG, RECALL_OPEN_TAG, STATE_BUDGET, HOOK_TIMEOUT_MS,D5_LAST_HOOK_ERROR, MCP_HINT_EVERY, PARSE_ERROR_DENY_LINE, POLICY_UNREADABLE_LINE, REPLACE_HANDLE_LINE, REPLACE_READ_LINE, REQUIRE_SECURITY_ENV, TOOL_ORDER, prefixToolNames } from "../src/core/contracts/constants.ts";
+import { SEARCH_TWIN_LINE, PERSISTED_FILE_LINE, SEARCH_WRAPPER_FILE, COMPACT_POINTER_LINE, OUTPUT_CAP, REPLACE_TRIGGER_BYTES, REPLACE_RETURN_BYTES, REPLACE_CHUNK_BYTES, SYNC_INDEX_MAX_BYTES, PENDING_COMPACT_META_PREFIX, DECISION_OPTION_KEY, DECISION_SOURCE, RECALL_BUDGET_BYTES, RECALL_CLOSE_TAG, RECALL_OPEN_TAG, RECALL_RANK_MARGIN_MS, STATE_BUDGET, HOOK_TIMEOUT_MS,D5_LAST_HOOK_ERROR, MCP_HINT_EVERY, PARSE_ERROR_DENY_LINE, POLICY_UNREADABLE_LINE, REPLACE_HANDLE_LINE, REPLACE_READ_LINE, REQUIRE_SECURITY_ENV, TOOL_ORDER, prefixToolNames } from "../src/core/contracts/constants.ts";
 import { answerDecisions, askOptionLabels, listOptionLabels, optionEchoDecision } from "../src/core/hooks/decision.ts";
 import { decode } from "../src/adapters/claude-code.ts";
 import { openDb, closeDb, withWrite, metaGet } from "../src/core/store/db.ts";
@@ -2784,6 +2784,127 @@ describe("PRD-v2 section 10: hook entry argv and stdin handling (GP7)", () => {
     assert.ok(next === null || !next.includes("#" + err[0].seq + " "), "row sent twice: " + String(next));
     const asked = readRows("SELECT body FROM events WHERE session_id = ? AND kind = 'prompt' AND body = ?", s, ASK_ERROR);
     assert.equal(asked.length, 2, "both prompt rows are in the journal");
+  });
+
+  // #1536 (@abdulkadirozyurt, Windows, 11 node processes on one store): a PostToolUse under another session's write lock
+  // leaves its whole output in the spool (D-1401-SPOOL-1). Each later hook write drained the spool first and indexed every
+  // pending output whole inside the hook, so a compacted-session prompt ended past the host's HOOK_TIMEOUT_MS and the host
+  // dropped its answer. The hook answers and ends inside the host's limit with its recall block, and the next hooks land
+  // each output whole (no output is lost), each of them inside the limit too.
+  const SPOOL_OUT_BYTES = 16 * 1024 * 1024;
+  const SPOOL_OUTS = 2;
+  test("#1536: a compacted-session UserPromptSubmit with large outputs in the spool ends inside the hook limit, and the outputs land whole", { timeout: 600000 }, async () => {
+    const s = "sp1";
+    const ups = (prompt) => JSON.stringify({ session_id: s, cwd: repo, hook_event_name: "UserPromptSubmit", prompt });
+    for (const p of [...FILLER, ...FILLER]) assert.equal(timedRun(ups(p)).status, 0);
+    assert.equal(timedRun(JSON.stringify({ session_id: s, cwd: repo, hook_event_name: "PostToolUse", tool_name: "Bash",
+      tool_use_id: "toolu_sp1", tool_input: { command: "npm run migrate:zebraquux" },
+      tool_response: { stdout: "", stderr: "zebraquux migration failed: ETIMEDOUT connecting to db-replica-7", is_error: true } })).status, 0);
+    let err = [];
+    for (const end = Date.now() + 5000; err.length === 0 && Date.now() < end; await new Promise((r) => setTimeout(r, 20))) {
+      err = readRows("SELECT seq FROM events WHERE session_id = ? AND kind = 'toolerr'", s);
+    }
+    assert.equal(err.length, 1, "the toolerr row is in the journal");
+    assert.equal(timedRun(JSON.stringify({ session_id: s, cwd: repo, hook_event_name: "SessionStart", source: "compact" })).status, 0);
+    // Another session holds the write lock while two large Bash outputs come back: both wait in the spool.
+    const outs = [];
+    const release = await holdWriteLock(projectDb());
+    try {
+      for (let k = 0; k < SPOOL_OUTS; k++) {
+        const lines = [];
+        for (let i = 0, n = 0; n < SPOOL_OUT_BYTES; i++) {
+          const l = "row " + i + " of deploy log " + k + " shard " + (i % 97) + " took " + (i % 13) + " ms";
+          lines.push(l);
+          n += l.length + 1;
+        }
+        lines.push("spoolneedle" + k + " last line of deploy log " + k);
+        const full = lines.join("\n");
+        const r = timedRun(JSON.stringify({ session_id: s, cwd: repo, hook_event_name: "PostToolUse", tool_name: "Bash", tool_use_id: "toolu_sp1_" + k,
+          tool_input: { command: "cat deploy-" + k + ".log", description: "deploy log " + k }, tool_response: { stdout: full, stderr: "", interrupted: false } }));
+        assert.equal(r.status, 0, r.stderr);
+        outs.push({ k, full, lines: lines.length });
+      }
+    } finally {
+      await release();
+    }
+    const pending = join(dirname(projectDb()), "pending");
+    const waiting = () => existsSync(pending) ? readdirSync(pending).filter((n) => n.endsWith(".json") || n.endsWith(".claim")).length : 0;
+    assert.ok(waiting() >= SPOOL_OUTS, "the outputs wait in the spool: " + waiting());
+    const r = timedRun(ups(ASK_ERROR));
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.ms < HOOK_TIMEOUT_MS, `the prompt hook took ${r.ms} ms with ${SPOOL_OUTS} outputs of ${SPOOL_OUT_BYTES} B in the spool; the host kills it at ${HOOK_TIMEOUT_MS} ms`);
+    assert.notEqual(r.stdout, "", "the recall block, not an empty answer: " + r.stderr);
+    const text = JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
+    assert.ok(text.includes("#" + err[0].seq + " toolerr Bash: "), text);
+    // The next hooks of the project land the outputs, each hook inside the host's limit.
+    for (let i = 0; waiting() > 0; i++) {
+      assert.ok(i < 60, "the spool still holds " + waiting() + " files after 60 hooks");
+      const n = timedRun(ups("next step " + i));
+      assert.equal(n.status, 0, n.stderr);
+      assert.ok(n.ms < HOOK_TIMEOUT_MS, `hook ${i} after the prompt took ${n.ms} ms; the host kills it at ${HOOK_TIMEOUT_MS} ms`);
+    }
+    for (const o of outs) {
+      const src = readRows("SELECT id, bytes_total FROM sources WHERE session_id = ? AND label LIKE ?", s, "Bash:cat deploy-" + o.k + ".log#%");
+      assert.deepEqual(src.map((x) => x.bytes_total), [Buffer.byteLength(o.full)], "one source row for output " + o.k);
+      assert.equal(readRows("SELECT ord FROM chunks WHERE source_id = ?", src[0].id).length, chunkText(o.full, "text", REPLACE_CHUNK_BYTES).length, "every chunk of output " + o.k);
+      assert.equal(readRows("SELECT ord FROM line_units WHERE source_id = ?", src[0].id).length, o.lines, "every line unit of output " + o.k);
+      assert.equal(readRows("SELECT source_id FROM chunks WHERE chunks MATCH ?", "spoolneedle" + o.k).map((x) => x.source_id).join(), String(src[0].id), "the last line of output " + o.k + " is searchable");
+    }
+  });
+
+  // #1536: the host's HOOK_TIMEOUT_MS runs from the spawn of the hook process. The unit ranking stopped at
+  // HOOK_TIMEOUT_MS - RECALL_RANK_MARGIN_MS after recall's own start (D-1504-RECALL-ROOM-1), so the time the hook spent
+  // before recall (node start, store opens, pending writes, all slower on the reporter's machine) moved the ranking's end
+  // past the host's limit. Seam: the hook gets its stdin that late after its spawn, so recall starts once the ranking's
+  // time is over: the rows go out with no unit line, inside the limit. With its time, the same prompt ranks the units.
+  function lateRun(input, delayMs) {
+    const env = { PATH: process.env.PATH, HOME: root, USERPROFILE: root, CLAUDE_PROJECT_DIR: repo };
+    return new Promise((resolve) => {
+      const t0 = Date.now();
+      const child = spawn(process.execPath, [ENTRY, "--agent", "claude-code"], { cwd: repo, env });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (d) => { stdout += d; });
+      child.stderr.on("data", (d) => { stderr += d; });
+      child.on("close", (status) => resolve({ status, stdout, stderr, ms: Date.now() - t0 }));
+      setTimeout(() => child.stdin.end(input), delayMs);
+    });
+  }
+
+  test("#1536: the unit ranking deadline counts from the hook process start, so a late recall sends its rows without units", async () => {
+    const s = "sp2";
+    const ASK = "why did the wombatx migration fail with ETIMEDOUT";
+    const ups = (prompt) => JSON.stringify({ session_id: s, cwd: repo, hook_event_name: "UserPromptSubmit", prompt });
+    for (const p of [...FILLER, ...FILLER]) assert.equal(timedRun(ups(p)).status, 0);
+    const lines = [];
+    for (let i = 0, n = 0; n < SYNC_INDEX_MAX_BYTES - 2000; i++) {
+      const l = "step " + i + " of the wombatx migration on db-replica-" + (i % 9) + " waited " + (i % 17) + " s";
+      lines.push(l);
+      n += Buffer.byteLength(l, "utf8") + 1;
+    }
+    assert.equal(timedRun(JSON.stringify({ session_id: s, cwd: repo, hook_event_name: "PostToolUse", tool_name: "Bash", tool_use_id: "toolu_sp2",
+      tool_input: { command: "cat migrate.log", description: "migrate log" }, tool_response: { stdout: lines.join("\n"), stderr: "", interrupted: false } })).status, 0);
+    assert.equal(timedRun(JSON.stringify({ session_id: s, cwd: repo, hook_event_name: "PostToolUse", tool_name: "Bash",
+      tool_use_id: "toolu_sp2e", tool_input: { command: "npm run migrate:wombatx" },
+      tool_response: { stdout: "", stderr: "wombatx migration failed: ETIMEDOUT connecting to db-replica-7", is_error: true } })).status, 0);
+    let err = [];
+    for (const end = Date.now() + 5000; err.length === 0 && Date.now() < end; await new Promise((r) => setTimeout(r, 20))) {
+      err = readRows("SELECT seq FROM events WHERE session_id = ? AND kind = 'toolerr'", s);
+    }
+    assert.equal(err.length, 1, "the toolerr row is in the journal");
+    assert.ok(readRows("SELECT 1 AS x FROM line_units WHERE session_id = ? LIMIT 1", s).length === 1, "the session has line units");
+    assert.equal(timedRun(JSON.stringify({ session_id: s, cwd: repo, hook_event_name: "SessionStart", source: "compact" })).status, 0);
+    const late = await lateRun(ups(ASK), HOOK_TIMEOUT_MS - RECALL_RANK_MARGIN_MS + 200);
+    assert.equal(late.status, 0, late.stderr);
+    assert.ok(late.ms < HOOK_TIMEOUT_MS, `the late hook took ${late.ms} ms; the host kills it at ${HOOK_TIMEOUT_MS} ms`);
+    assert.notEqual(late.stdout, "", "the recall rows were lost: " + late.stderr);
+    const text = JSON.parse(late.stdout).hookSpecificOutput.additionalContext;
+    assert.ok(text.includes("#" + err[0].seq + " toolerr Bash: "), text);
+    assert.ok(!text.split("\n").some((l) => l.startsWith("@")), "a unit line after the ranking's time was over: " + text);
+    const now = timedRun(ups(ASK));
+    assert.equal(now.status, 0, now.stderr);
+    assert.notEqual(now.stdout, "", "the unit lines, not an empty answer: " + now.stderr);
+    assert.ok(JSON.parse(now.stdout).hookSpecificOutput.additionalContext.split("\n").some((l) => l.startsWith("@")), "with its time the prompt ranks the units");
   });
 
   test("GP7/codex-session-project-dir: codex sessions in X and Y write to their own project", () => {
