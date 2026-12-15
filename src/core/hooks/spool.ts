@@ -47,16 +47,42 @@ function message(err: unknown): string {
 
 /** #1516 D-1516-INPROC-HOOKDB-1: the hook handles of one in-process host instance (Pi, OMP, OpenCode), one per store. */
 export interface HookDbs { open: Map<string, Promise<{ db: DbHandle; ino: number }>>; closed: boolean }
-type Scope = { run<T>(store: HookDbs, fn: () => T): T; getStore(): HookDbs | undefined };
-let scope: Scope | undefined; // made by the first in-process host; the hook process never loads node:async_hooks
 
-/** An in-process host runs each hook call in its instance's scope, so the calls share one handle per store. */
+/** D-1536-HOOK-RUN-1 (#1536): one hook run. start: the performance.now() time from which the host's hook limit counts
+ *  (the hook process: 0, its start; an in-process host: the call). pieces: the spool writes this run applied. */
+export interface HookRun { start: number; pieces: number }
+
+interface HookCall { dbs: HookDbs; run: HookRun }
+type Scope = { run<T>(store: HookCall, fn: () => T): T; getStore(): HookCall | undefined };
+let scope: Scope | undefined; // made by the first in-process host; the hook process never loads node:async_hooks
+let processRun: HookRun = { start: performance.now(), pieces: 0 };
+
+/** An in-process host runs each hook call in its instance's scope, so the calls share one handle per store, and each
+ *  call keeps its own run clock (D-1536-HOOK-RUN-1). */
 export function withHookDbs<T>(dbs: HookDbs, fn: () => T): T {
   if (scope === undefined) {
     const { AsyncLocalStorage } = process.getBuiltinModule("node:async_hooks") as typeof import("node:async_hooks");
-    scope = new AsyncLocalStorage<HookDbs>();
+    scope = new AsyncLocalStorage<HookCall>();
   }
-  return scope.run(dbs, fn);
+  return scope.run({ dbs, run: { start: performance.now(), pieces: 0 } }, fn);
+}
+
+/** D-1536-HOOK-RUN-1: handleHook starts the run's clock at `start` (a performance.now() time). The detached writes and
+ *  the recall ranking of this run count their time from it. */
+export function beginHookRun(start: number): void {
+  const run = { start, pieces: 0 };
+  const call = scope?.getStore();
+  if (call === undefined) processRun = run;
+  else call.run = run;
+}
+
+export function hookRun(): HookRun {
+  return scope?.getStore()?.run ?? processRun;
+}
+
+// D-1536-HOOK-RUN-1: the run's drain time is over. A run always applies one piece, so a slow start still moves the queue.
+function spent(run: HookRun): boolean {
+  return run.pieces > 0 && performance.now() >= run.start + SPOOL_DRAIN_MS;
 }
 
 export function hookDbs(): HookDbs {
@@ -84,7 +110,7 @@ const inoOf = (path: string): number => { try { return statSync(path).ino; } cat
  *  exits (A21). #1516 D-1516-INPROC-HOOKDB-1: an in-process host keeps one per store for its instance, and opens again
  *  when that file is gone or replaced (ctx_purge, a store set aside), so a row never lands in a removed file. */
 export async function hookDb(project: ProjectContext): Promise<DbHandle> {
-  const dbs = scope?.getStore();
+  const dbs = scope?.getStore()?.dbs;
   if (dbs === undefined || dbs.closed) return openHookDb(project);
   const key = project.dbPath;
   const kept = dbs.open.get(key);
@@ -293,8 +319,8 @@ function claim(dir: string, name: string): string | null {
 }
 
 /**
- * Apply the pending spool files, oldest first, for at most SPOOL_DRAIN_MS. Returns true when the lock is busy
- * (the file goes back to the queue and the drain stops), false otherwise.
+ * Apply the pending spool files, oldest first, until SPOOL_DRAIN_MS after the hook run's start (D-1536-HOOK-RUN-1).
+ * Returns true when the lock is busy (the file goes back to the queue and the drain stops), false otherwise.
  */
 export function drain(project: ProjectContext, db: DbHandle): boolean {
   const dir = spoolDir(project);
@@ -304,9 +330,9 @@ export function drain(project: ProjectContext, db: DbHandle): boolean {
   } catch {
     return false; // no spool dir: nothing waits
   }
-  const start = Date.now();
+  const run = hookRun();
   for (const name of names.sort()) {
-    if (Date.now() - start > SPOOL_DRAIN_MS) return false;
+    if (spent(run)) return false;
     const claimed = claim(dir, name);
     if (claimed === null) continue;
     const base = claimed.slice(0, -CLAIM_SUFFIX.length);
@@ -337,6 +363,7 @@ export function drain(project: ProjectContext, db: DbHandle): boolean {
       continue;
     }
     unlinkSync(claimed);
+    run.pieces++;
   }
   return false;
 }

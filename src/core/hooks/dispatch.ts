@@ -38,7 +38,7 @@ import { chunkText } from "../index/chunk.ts";
 import { moreLine, selectChunksInMemory } from "../index/select.ts";
 import { shapeDigest } from "../index/shape.ts";
 import { appendDetached } from "./detached.ts";
-import { hookDb, isBusy, readSeen, spool, writeDetached, writeOrSpool, type SpoolOp } from "./spool.ts";
+import { beginHookRun, hookDb, hookRun, isBusy, readSeen, spool, writeDetached, writeOrSpool, type SpoolOp } from "./spool.ts";
 import { askedWords } from "./handle-query.ts";
 import { answerDecisions, askOptionLabels, optionEchoDecision, type DecisionPart } from "./decision.ts";
 import { shouldHint } from "./throttle.ts";
@@ -64,8 +64,11 @@ function str(v: unknown): string {
   return typeof v === "string" ? v : "";
 }
 
-/** impl/09 §4.2. Never throws: decode, project and dispatch failures all end in this agent's allow shape. */
-export async function handleHook(agent: AgentId, raw: unknown, env: NodeJS.ProcessEnv): Promise<HookOutput> {
+/** impl/09 §4.2. Never throws: decode, project and dispatch failures all end in this agent's allow shape.
+ *  startedAt: the performance.now() time from which the host's hook limit counts; the hook process gives 0, its start
+ *  (D-1536-HOOK-RUN-1). An in-process host's call counts from now. */
+export async function handleHook(agent: AgentId, raw: unknown, env: NodeJS.ProcessEnv, startedAt: number = performance.now()): Promise<HookOutput> {
+  beginHookRun(startedAt);
   if (!isAgentId(agent)) {
     process.stderr.write("hooks: unknown agent " + JSON.stringify(agent) + "\n"); // step 1, A22, D-FU-PS-1
     return EMPTY;
@@ -305,9 +308,10 @@ async function recall(ev: CanonicalHookEvent, row: AdapterRow, project: ProjectC
   const unitsKey = RECALL_UNITS_SEEN_META_PREFIX + ev.sessionId;
   const seenUnits = readSeen(project, db, unitsKey).filter((k): k is string => typeof k === "string");
   // D-1504-RECALL-ROOM-1 (#1504): rows first; the unit ranking runs only when the bytes left can hold a unit line, and
-  // stops at a deadline inside the host's hook limit, so the rows always go out. RECALL_RANK_MARGIN_MS keeps the time
-  // before this call (process start, store open) and after the ranking (pick, reply) inside HOOK_TIMEOUT_MS.
-  const deadline = performance.now() + HOOK_TIMEOUT_MS - RECALL_RANK_MARGIN_MS;
+  // stops at a deadline inside the host's hook limit, so the rows always go out. D-1536-HOOK-RUN-1 (#1536): the deadline
+  // counts from the hook run's start (the hook process: its spawn), so the time before recall (node start, store opens,
+  // pending writes) is inside it; RECALL_RANK_MARGIN_MS keeps the time after the ranking (pick, reply) inside HOOK_TIMEOUT_MS.
+  const deadline = hookRun().start + HOOK_TIMEOUT_MS - RECALL_RANK_MARGIN_MS;
   const rows = readRecallRows(db, ev.sessionId, project.worktree, RECALL_MAX_ROWS, boundary.seq);
   const units = (room: number) =>
     queryUnits(db, ev.sessionId, recallQueryText(prompt), RECALL_UNIT_CANDIDATES, boundary.source, { room, deadline });

@@ -49,8 +49,9 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv): Promise<void
     return finish(failed(agent, undefined, "stdin", err, env));
   }
   // Steps 4-5: handleHook guards each stage itself; this catch covers a throw while dispatch loads and anything unforeseen.
+  // D-1536-HOOK-RUN-1: the host's hook limit counts from this process's start, performance.now() 0.
   try {
-    return finish(await handleHook(agent, raw, env));
+    return finish(await handleHook(agent, raw, env, 0));
   } catch (err) {
     return finish(failed(agent, raw, "load", err, env));
   }
