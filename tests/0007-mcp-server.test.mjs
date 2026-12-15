@@ -1043,6 +1043,45 @@ describe("ADR-0007 call shape on every host", () => {
     await client.close();
   });
 
+  // #1529 (@GratefulDave, 2.2.20, darwin-arm64): `context-mode server --agent omp` (and --agent pi), started in the git
+  // workspace, answered every tool call with "Project source pi:ctx.cwd is missing. Fix: run ctx_doctor." (58 B), and
+  // ctx_doctor D7 said FAIL. pi and omp declare pi:ctx.cwd (ADR-0026; docs/architecture/modules/02-store.md project source
+  // table). On the MCP route the dir the server works in is workspaceCwdOf (the host's _meta workspace, else the spawn cwd,
+  // never the bundle dir), the same one source the hook path passes as piCwd (D-HA-PI-PROJECT-1); D7 compares the project
+  // worktree against it (D-R38-PI-D7-1). A server spawned in its own bundle dir still has no project.
+  const hello1529 = async (client, agent) => {
+    await client.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: agent, version: "0" } });
+    client.notify("notifications/initialized");
+  };
+  for (const agent of ["omp", "pi"]) {
+    test(`[#1529] ${agent}: a server started in the workspace resolves the project: ctx_doctor D7 PASS and ctx_index answers`, { timeout: 60000 }, async (t) => {
+      const work = join(root, `ws-1529-${agent}`);
+      mkdirSync(work);
+      execFileSync("git", ["init", "-q", work]);
+      writeFileSync(join(work, "notes-1529.md"), "# Notes\nthe workspace file of #1529\n");
+      const client = spawnBundle(join(bundleDir, "server.mjs"), { HOME: root, USERPROFILE: root, PATH: process.env.PATH ?? "" }, ["--agent", agent], { cwd: work });
+      t.after(() => client.kill());
+      await hello1529(client, agent);
+      const doc = await client.request("tools/call", { name: "ctx_doctor", arguments: {} });
+      const report = doc.content[0].text;
+      assert.ok(report.includes("| D7 project and worktree | PASS |"), `D7 passes for the workspace the server runs in:\n${report}`);
+      assert.ok(!report.includes("pi:ctx.cwd is missing"), report);
+      const idx = await client.request("tools/call", { name: "ctx_index", arguments: { path: "notes-1529.md" } });
+      assert.notEqual(idx.isError, true, idx.content[0].text);
+      await client.close();
+    });
+  }
+
+  test("[#1529] omp: a server spawned in its own bundle dir has no project: NO_PROJECT, never the plugin dir as a project", { timeout: 60000 }, async (t) => {
+    const client = spawnBundle(join(bundleDir, "server.mjs"), { HOME: root, USERPROFILE: root, PATH: process.env.PATH ?? "" }, ["--agent", "omp"], { cwd: bundleDir });
+    t.after(() => client.kill());
+    await hello1529(client, "omp");
+    const idx = await client.request("tools/call", { name: "ctx_index", arguments: { content: "one line", source: "t-1529" } });
+    assert.equal(idx.isError, true, idx.content[0].text);
+    assert.equal(idx.content[0].text, ERROR_TEXT.NO_PROJECT.replace("<kind>", "pi:ctx.cwd"));
+    await client.close();
+  });
+
   // D-WIN-EXIT-1 (CI runs 48820781929, 48527793063: "bundle did not exit in 2000ms" on windows-latest). The trace of all 31
   // red probe runs: stdin EOF, then shutdown's closeDb ran PRAGMA wal_checkpoint(PASSIVE) and the last-connection close,
   // each a sync fsync on the main thread; a throttled runner disk took 0.38-4.9 s, past GP9 "exit < 2 s"
