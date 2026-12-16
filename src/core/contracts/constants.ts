@@ -982,6 +982,8 @@ export const UPGRADE_HOST_COMMAND: Readonly<Record<AgentId, string>> = Object.fr
 // D-1482-OC1-UPDATE-1 (#1482): OpenCode 1.19 (opencode-ai 1.19.6) updates a plugin with `plugin <module> --global --force`;
 // its `plugin update` installs the npm package `update`. The 1.19 loader calls `server`, so the entry knows the line.
 export const OPENCODE1_UPDATE_COMMAND = "opencode plugin context-mode --global --force";
+// D-1549-OC1-INSTALL-1 (#1549): OpenCode 1.19 installs a plugin with `plugin <module> --global`; it has no `plugin add`.
+export const OPENCODE1_INSTALL_COMMAND = "opencode plugin context-mode --global";
 // Old install forms, kept so uninstall and doctor still find and remove them (ADR-0011 Pi and OpenCode rows).
 export const PI_GIT_PACKAGE = "git:github.com/mksglu/context-mode@release"; // old Pi git entry (uninstall removes it)
 export const OPENCODE_GIT_SPEC = "git+https://github.com/mksglu/context-mode.git#release"; // old OpenCode git entry (uninstall removes it)

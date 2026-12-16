@@ -11,14 +11,14 @@ import {
   type UnsupportedHost, BUNDLE_SHA, CONFIG_TOML_FILE, DOCTOR_CONFIG_LINES, DOCTOR_ENV_NAMES, DOCTOR_ENV_PREFIX, DOCTOR_GH_LINE, DOCTOR_GH_NEXT,
   DOCTOR_GIT_VERSION_TIMEOUT_MS, DOCTOR_HOOK_LOG_LINES, DOCTOR_JOURNAL_ROWS, DOCTOR_LOG_TAIL_BYTES, DOCTOR_MASK,
   DOCTOR_PATH_TOOLS, DOCTOR_REPORT_FILE_PREFIX, DOCTOR_REPORT_LINE, DOCTOR_REPORTS_DIR, DOCTOR_SECRET_WORDS, DOCTOR_URL_LINE, DOCTOR_RULES_LINE,
-  D7_NO_PROJECT_DETAIL, EXE_SUFFIX, ISSUE_FORM_HEADINGS, ISSUE_FORM_URL, ISSUE_GUIDE_URL, ISSUE_REPO_SLUG, ISSUE_URL_MAX, NATIVE_INSTALL, SETTINGS_FILE,
+  D7_NO_PROJECT_DETAIL, EXE_SUFFIX, ISSUE_FORM_HEADINGS, ISSUE_FORM_URL, ISSUE_GUIDE_URL, ISSUE_REPO_SLUG, ISSUE_URL_MAX, SETTINGS_FILE,
 } from "../contracts/constants.ts";
 import type { AdapterRow, DoctorRow, ToolContext } from "../contracts/types.ts";
 import { hookLogPath } from "../hooks/fallback.ts";
 import { envValue } from "../sandbox/path-entries.ts";
 import { findRuntime } from "../sandbox/runtimes.ts";
 import { runProcess } from "../sandbox/spawn.ts";
-import { claudeDirOf, codexDirOf, homeDirOf, resolveConfigDir } from "../project/config-dir.ts";
+import { claudeDirOf, codexDirOf, homeDirOf, hostInstallCommands, resolveConfigDir } from "../project/config-dir.ts";
 import { closeDb, openDb } from "../store/db.ts";
 import { configPaths } from "./doctor-config.ts";
 import { projectOrMissing } from "./doctor-env.ts";
@@ -193,7 +193,7 @@ export function summaryOf(agent: string, rows: DoctorRow[], other?: UnsupportedH
 export async function buildIssueBody(i: IssueInput): Promise<string> {
   const tilde = tildeOf(i.env);
   const agent = i.adapter.id;
-  const install = NATIVE_INSTALL[agent] ?? [];
+  const install = hostInstallCommands(agent, i.ctx.hostMajor); // D-1549-OC1-INSTALL-1: the 1.19 line on the 1.19 loader
   const failRows = i.rows.filter((r) => r.status !== "PASS");
   const envNames = DOCTOR_ENV_NAMES.map((n) => (i.env[n] === undefined ? `${n} (unset)` : `${n}=${i.env[n]}`));
   const pathTools = DOCTOR_PATH_TOOLS.map((t) => `PATH holds ${t}: ${onPath(i.env, t).join(", ") || "(absent)"}`);
