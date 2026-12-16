@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { createServer } from "node:http";
 import { unsupportedHostOf, unsupportedHostByName } from "../src/core/ops/unsupported-host.ts";
-import { environmentLine, issueTitle, runtimeInfo, summaryOf } from "../src/core/ops/doctor-issue.ts";
+import { buildIssueBody, environmentLine, issueTitle, runtimeInfo, summaryOf } from "../src/core/ops/doctor-issue.ts";
 import { checkDoubleFire, checkHostConfig, checkV1Leftovers, composeMatcher } from "../src/core/ops/doctor-config.ts";
 import { bundleDirOf, ownBundleDir } from "../src/core/ops/bundle-dir.ts";
 import { hostUpdateCommand } from "../src/core/project/config-dir.ts";
@@ -2819,6 +2819,30 @@ describe("ADR-0010 ctx_upgrade tool", { concurrency: CONC }, () => {
     // #1482: the OpenCode 1.19 loader (hostMajor 1) gets the 1.19 update line; 2.x and no loader keep `opencode plugin update`.
     assert.equal(hostUpdateCommand("opencode", {}, "darwin", 1), "opencode plugin context-mode --global --force");
     assert.equal(hostUpdateCommand("opencode", {}, "darwin", 2), C.UPGRADE_HOST_COMMAND.opencode);
+  });
+
+  // #1549: OpenCode 1.19 has no `plugin add` (opencode-ai 1.19.6 prints its usage, 890 B, and exits 1). The ctx_doctor
+  // report's repro script and install route, and AGENT_ISSUE.md section 2, gave only that line; on the 1.19 loader
+  // (hostMajor 1) the report names the 1.19 install line, as D1 names the 1.19 update line (#1482).
+  test("[M5] doctor-issue: on the OpenCode 1.19 loader the report's repro script and install route name the 1.19 install line (#1549)", async (t) => {
+    const home = tmp(t);
+    const projectDir = path.join(home, ".context-mode", "projects", "0123456789abcdef");
+    const body = (hostMajor) => buildIssueBody({
+      ctx: {
+        project: { projectKey: "0123456789abcdef", projectDir, dbPath: path.join(projectDir, "context.db"), worktree: home, containmentRoot: home, agent: "opencode", source: getAdapter("opencode").projectSource },
+        sessionId: "s1", turn: 1, signal: new AbortController().signal, protocolVersion: "2025-06-18", hostMajor,
+      },
+      adapter: getAdapter("opencode"), env: { HOME: home, USERPROFILE: home, PATH: "" }, bundleDir: home,
+      rows: [{ id: "D3", label: "host config", status: "FAIL", detail: "no entry" }], envLine: "Environment: test", table: "| D3 | FAIL |",
+    });
+    const v1 = await body(1);
+    assert.ok(v1.includes("\nopencode plugin context-mode --global\n"), "the 1.19 repro script installs with the 1.19 line:\n" + v1);
+    assert.ok(v1.includes("Install route: opencode plugin context-mode --global\n"), v1);
+    assert.ok(!v1.includes("opencode plugin add"), "the 1.19 report names the 2.x install line:\n" + v1);
+    const v2 = await body(2);
+    assert.ok(v2.includes("\nopencode plugin add context-mode\n") && v2.includes("Install route: opencode plugin add context-mode\n"), v2);
+    const brief = readFileSync(path.join(import.meta.dirname, "..", ".github", "AGENT_ISSUE.md"), "utf8");
+    assert.ok(brief.includes("- OpenCode: `opencode plugin add context-mode` (OpenCode 1.19: `opencode plugin context-mode --global`)"), "AGENT_ISSUE.md section 2 names both OpenCode install lines");
   });
 
   test("[M5] upgrade/opencode-release-git-entry-becomes-npm-latest, siblings kept (#1309)", async (t) => {
