@@ -1300,7 +1300,14 @@ describe("ADR-0009 section 7: memory recall", { concurrency: CONC }, () => {
       // A deadline a tenth of the way into the ranking: no units, and the call returns well before a full ranking would.
       const got = [];
       // D-CI-TIMING-PAIR-1: the two rankings alternate and each gives its lowest call, so a runner burst lands on both.
-      const { a: full, b: bounded } = pairMs(() => queryUnits(db, "long", ASK, 64), () => { got.push(queryUnits(db, "long", ASK, 64, ALL, { deadline: performance.now() + estimate / 10 })); }, 5);
+      // D-1504-DEADLINE-PAIR-1: each bounded call takes its deadline from the full ranking just before it, so the
+      // deadline and the ratio come from the same runner window (a burst over the estimate moved only the deadline).
+      let last = estimate;
+      const { a: full, b: bounded } = pairMs(() => {
+        const t = performance.now();
+        queryUnits(db, "long", ASK, 64);
+        last = performance.now() - t;
+      }, () => { got.push(queryUnits(db, "long", ASK, 64, ALL, { deadline: performance.now() + last / 10 })); }, 5);
       assert.ok(got.every((g) => Array.isArray(g) && g.length === 0), "a ranking past its deadline gave units: " + got.map((g) => g.length).join(","));
       assert.ok(bounded < full / 2, `bounded ${bounded.toFixed(1)} ms, full ranking ${full.toFixed(1)} ms`);
       assert.deepEqual(queryUnits(db, "long", ASK, 64, ALL, { deadline: performance.now() - 1 }), []);
