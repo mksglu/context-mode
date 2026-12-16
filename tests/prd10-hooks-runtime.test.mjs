@@ -13,8 +13,9 @@ import { ctxSearch } from "../src/core/tools/search.ts";
 import { ctxStats } from "../src/core/tools/stats.ts";
 import { ctxResume } from "../src/core/tools/resume.ts";
 import { chunkText } from "../src/core/index/chunk.ts";
+import { buildUnits } from "../src/core/index/units.ts";
 import { getAdapter, ADAPTERS, hasRecall, hasReplace } from "../src/adapters/table.ts";
-import { SEARCH_TWIN_LINE, PERSISTED_FILE_LINE, SEARCH_WRAPPER_FILE, COMPACT_POINTER_LINE, OUTPUT_CAP, REPLACE_TRIGGER_BYTES, REPLACE_RETURN_BYTES, REPLACE_CHUNK_BYTES, SYNC_INDEX_MAX_BYTES, PENDING_COMPACT_META_PREFIX, DECISION_OPTION_KEY, DECISION_SOURCE, RECALL_BUDGET_BYTES, RECALL_CLOSE_TAG, RECALL_OPEN_TAG, RECALL_RANK_MARGIN_MS, STATE_BUDGET, HOOK_TIMEOUT_MS, DB_TIMEOUT_MS, SPOOL_DONE_META_PREFIX, D5_LAST_HOOK_ERROR, MCP_HINT_EVERY, PARSE_ERROR_DENY_LINE, POLICY_UNREADABLE_LINE, REPLACE_HANDLE_LINE, REPLACE_READ_LINE, REQUIRE_SECURITY_ENV, TOOL_ORDER, prefixToolNames } from "../src/core/contracts/constants.ts";
+import { SEARCH_TWIN_LINE, PERSISTED_FILE_LINE, SEARCH_WRAPPER_FILE, COMPACT_POINTER_LINE, OUTPUT_CAP, REPLACE_TRIGGER_BYTES, REPLACE_RETURN_BYTES, REPLACE_CHUNK_BYTES, SYNC_INDEX_MAX_BYTES, PENDING_COMPACT_META_PREFIX, DECISION_OPTION_KEY, DECISION_SOURCE, RECALL_BUDGET_BYTES, RECALL_CLOSE_TAG, RECALL_OPEN_TAG, RECALL_RANK_MARGIN_MS, STATE_BUDGET, HOOK_TIMEOUT_MS, DB_TIMEOUT_MS, SPOOL_DONE_META_PREFIX, SPOOL_DRAIN_MS, SPOOL_PIECE_BYTES, D5_LAST_HOOK_ERROR, MCP_HINT_EVERY, PARSE_ERROR_DENY_LINE, POLICY_UNREADABLE_LINE, REPLACE_HANDLE_LINE, REPLACE_READ_LINE, REQUIRE_SECURITY_ENV, TOOL_ORDER, prefixToolNames } from "../src/core/contracts/constants.ts";
 import { answerDecisions, askOptionLabels, listOptionLabels, optionEchoDecision } from "../src/core/hooks/decision.ts";
 import { decode } from "../src/adapters/claude-code.ts";
 import { openDb, closeDb, withWrite, metaGet } from "../src/core/store/db.ts";
@@ -3106,6 +3107,41 @@ describe("PRD-v2 section 10: hook entry argv and stdin handling (GP7)", () => {
     assert.equal(kills, 1, "a PostToolUse hook was killed while its output landed");
     landRest(s, "the kill");
     for (const o of outs) assertLanded("Bash:cat postkill-" + o.k + ".log#toolu_bp2_" + o.k, o, "postkillneedle" + o.k);
+    assert.deepEqual(readRows("SELECT key FROM meta WHERE key LIKE ?", SPOOL_DONE_META_PREFIX + "%"), [], "no progress row left");
+  });
+
+  // D-1536-SPOOL-PIECE-TIME-1: a run past its drain time still lands one piece, so the queue moves on any machine; that
+  // piece is the work a late run adds to the hook's time. A 1 MB piece of 48-byte chunks is about 29,000 chunk rows: on a
+  // loaded runner the landing hook ended past HOOK_TIMEOUT_MS (5,740 and 6,751 ms on windows-latest and macos-latest).
+  // An output larger than INDEX_WRITE_CHUNK lands in pieces of at most SPOOL_PIECE_BYTES, and a paused file goes back
+  // to the queue by a rename, not a rewrite of the whole output.
+  test("#1536: a hook that drains past its drain time lands one piece of at most SPOOL_PIECE_BYTES, and the paused spool file goes back to the queue unchanged", { timeout: 600000 }, async () => {
+    const s = "bp3";
+    assert.equal(timedRun(JSON.stringify({ session_id: s, cwd: repo, hook_event_name: "UserPromptSubmit", prompt: "late piece" })).status, 0);
+    const o = bigLog("late piece log", "latepieceneedle");
+    const r = await answerRun(bigPost(s, "toolu_bp3", "cat latepiece.log", o.full), () => ({}));
+    assert.equal(r.status, 0, r.stderr);
+    const pending = join(dirname(projectDb()), "pending");
+    const queued = readdirSync(pending).filter((n) => n.endsWith(".json"));
+    assert.equal(queued.length, 1, "the rest of the output waits in the queue: " + readdirSync(pending).join(", "));
+    const file = join(pending, queued[0]);
+    const progress = () => JSON.parse(readRows("SELECT value FROM meta WHERE key = ?", SPOOL_DONE_META_PREFIX + queued[0])[0].value);
+    const chunks = chunkText(o.full, "text", REPLACE_CHUNK_BYTES);
+    const units = buildUnits(o.full);
+    const ino = statSync(file).ino;
+    const was = progress();
+    // The run's clock starts at the hook process start (D-1536-HOOK-RUN-1): its stdin comes after its drain time.
+    const late = await lateRun(JSON.stringify({ session_id: s, cwd: repo, hook_event_name: "UserPromptSubmit", prompt: "late piece next" }), SPOOL_DRAIN_MS + 500, repo);
+    assert.equal(late.status, 0, late.stderr);
+    const now = progress();
+    let bytes = 0;
+    for (let i = was.c; i < now.c; i++) bytes += chunks[i].bytes;
+    for (let i = was.u; i < now.u; i++) bytes += units[i].body.length;
+    assert.ok(now.c + now.u > was.c + was.u, `the late hook landed no piece: ${JSON.stringify(was)} -> ${JSON.stringify(now)}; stderr: ${late.stderr}`);
+    assert.ok(bytes <= SPOOL_PIECE_BYTES, `the late hook landed ${bytes} B (${now.c - was.c} chunks, ${now.u - was.u} line units); a piece is at most ${SPOOL_PIECE_BYTES} B`);
+    assert.equal(statSync(file).ino, ino, "the paused spool file was written again, not put back in the queue");
+    landRest(s, "the late piece");
+    assertLanded("Bash:cat latepiece.log#toolu_bp3", o, "latepieceneedle");
     assert.deepEqual(readRows("SELECT key FROM meta WHERE key LIKE ?", SPOOL_DONE_META_PREFIX + "%"), [], "no progress row left");
   });
 

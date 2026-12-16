@@ -174,6 +174,9 @@ export const SPOOL_CLAIM_STALE_MS = 30000;
 // D-1401-SPOOL-1: the most time one hook spends writing spool files into the store; the rest waits for the next hook.
 // D-1536-HOOK-RUN-1: counted from the hook run's start, and one run always applies one piece.
 export const SPOOL_DRAIN_MS = 1000;
+// D-1536-SPOOL-PIECE-TIME-1: the most bytes one piece of a large spooled output writes (one transaction). A run writes
+// one piece even past its drain time, so this is the most work a late run does: an eighth of INDEX_WRITE_CHUNK.
+export const SPOOL_PIECE_BYTES = INDEX_WRITE_CHUNK / 8;
 // D-1536-SPOOL-PIECES-1: meta key + spool file name: a large spooled output's source id and how much of it landed.
 export const SPOOL_DONE_META_PREFIX = "spool_done:";
 export const DB_WAL_SUFFIX = "-wal"; // impl/02 §6.1 step 4, DEVIATIONS D-M1-T5-1: WAL sibling of context.db
