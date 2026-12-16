@@ -14,7 +14,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
-import { UPGRADE_HOST_COMMAND } from "../../src/core/contracts/constants.ts";
+import { UPGRADE_HOST_COMMAND, OPENCODE1_UPDATE_COMMAND } from "../../src/core/contracts/constants.ts";
 
 export const LABEL = { name: "fixed-on-main", color: "0E8A16", description: "Fix is on main, ships in the next release" };
 export const FIX_TYPES = ["fix", "feat", "perf"];
@@ -27,6 +27,7 @@ const GIT_REVERT = 'Revert "'; // the subject `git revert` writes
 const AGENT_HEAD = "### Agent"; // feature.yml dropdown field
 const DOCTOR_ENV = "Environment: "; // ctx_doctor env line: "Environment: context-mode 2.1.9 (sha), agent claude-code"
 const DOCTOR_AGENT = ", agent ";
+const SETUP_FAIL = " fail"; // setup report title (src/cli/commands.ts buildIssueReport): "<command> FAIL: <agents> (<fingerprint>)"
 // Names a reporter writes for an agent, lower case, mapped to the agent id (the keys of UPGRADE_HOST_COMMAND).
 export const AGENT_NAMES = [
   ["claude code", "claude-code"], ["claude-code", "claude-code"], ["claude", "claude-code"], ["codex", "codex"],
@@ -209,6 +210,13 @@ export function agentOf({ title = "", body = "" }) {
   }
   const colon = t.indexOf(":");
   if (colon > 0) cands.push(...prefixWords(t.slice(0, colon)));
+  if (colon > 0 && t.slice(0, colon).endsWith(SETUP_FAIL)) {
+    // one failed agent names it; several name no single update command, so the comment links the install guide
+    const rest = t.slice(colon + 1);
+    const open = rest.indexOf(" (");
+    const listed = (open === -1 ? rest : rest.slice(0, open)).split(",").map((a) => a.trim());
+    return listed.length === 1 ? agentId(listed[0]) : null;
+  }
   cands.push(...prefixWords(t).slice(0, 2));
   for (const w of cands) { const id = agentId(w); if (id) return id; }
   for (const l of lines) {
@@ -243,7 +251,9 @@ export function namesVersion(text, version) {
 export function releaseComment(version, agent) {
   const v = "v" + bareVersion(version);
   const cmd = agent ? UPGRADE_HOST_COMMAND[agent] : undefined;
-  const update = cmd ? `Update with \`${cmd}\`.` : `Update with your agent's own update command: ${INSTALL_GUIDE}.`;
+  // D-1482-OC1-UPDATE-1: OpenCode 1.19 reads `plugin update` as the package `update`; the bot cannot see the version.
+  const also = agent === "opencode" ? ` (OpenCode 1.19: \`${OPENCODE1_UPDATE_COMMAND}\`)` : "";
+  const update = cmd ? `Update with \`${cmd}\`${also}.` : `Update with your agent's own update command: ${INSTALL_GUIDE}.`;
   return `${MARKER}\nReleased in ${v}. ${update} If it still happens on ${v}, please reopen this issue.`;
 }
 
