@@ -161,6 +161,7 @@ var KILL_GRACE_MS = 1e3;
 var PIPE_EOF_GRACE_MS = 250;
 var PIPE_DRAIN_MAX_MS = 2e3;
 var DB_TIMEOUT_MS = 5e3;
+var SPOOL_PIECE_BYTES = INDEX_WRITE_CHUNK / 8;
 var DB_WAL_SUFFIX = "-wal";
 var DB_SHM_SUFFIX = "-shm";
 var DB_TMP_SUFFIX = ".tmp";
@@ -186,6 +187,8 @@ var WORKSPACE_FOLDER_FLAG = "--workspace-folder";
 var EXEC_LANGUAGES = Object.freeze(["shell", "powershell", "javascript", "typescript", "python"]);
 var SHELL_FAMILY = Object.freeze(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
 var PATHEXT_DEFAULT = ".COM;.EXE;.BAT;.CMD";
+var WIN_APP_ALIAS_DIR = "windowsapps";
+var APP_ALIAS_PROBE_TIMEOUT_MS = 5e3;
 var SOURCE_LABEL_MAX_CHARS = 80;
 var PLAIN_OUTPUT_ENV = Object.freeze({ NO_COLOR: "1", FORCE_COLOR: "0" });
 var RUN_USAGE_LINE = "Usage: run.mjs <base64>";
@@ -199,6 +202,10 @@ var RUN_WRAPPER_AGENT = "claude-code";
 var RUN_SESSION_PREFIX = "mcp:";
 var HOST_SESSION_ENV = Object.freeze({ "claude-code": "CLAUDE_CODE_SESSION_ID" });
 var HOST_SESSION_META = Object.freeze({ zcode: "session_id" });
+var HOST_MESSAGE_TAGS = Object.freeze({
+  "claude-code": Object.freeze(["task-notification", "agent-message", "cross-session-message", "system-reminder", "system-note", "relay", "wake"])
+});
+var HOST_PID_ENV = Object.freeze({ "claude-code": "CLAUDE_PID" });
 var NODE_MIN = "24.15.0";
 var DATA_ROOT = "~/.context-mode";
 var DATA_DIR_ENV = "CONTEXT_MODE_DATA_DIR";
@@ -247,9 +254,9 @@ var HOOK_FAIL_TOOLS = Object.freeze({
   fetch: Object.freeze(["WebFetch", "web_fetch", "fetch"])
 });
 var HOOK_FAIL_REDIRECT = Object.freeze({
-  read: "Read the file in parts with offset and limit, or process it with ctx_execute(language, code); only what you print comes back.",
-  shell: "Run the command with ctx_execute(language, code) or ctx_batch instead; only the part that matches your intent comes back.",
-  grep: "Search with ctx_execute(language, code), or index the files with ctx_index and query them with ctx_search.",
+  read: 'Read it in parts with offset and limit, or call ctx_execute({language:"shell",code:"head -50 FILE"}); print only the answer.',
+  shell: 'Call ctx_execute({language:"shell",code:"ls"}) or ctx_batch instead; only the part that matches your intent comes back.',
+  grep: 'Call ctx_execute({language:"shell",code:"grep -rn x ."}), or ctx_index the files and query ctx_search.',
   fetch: "Index the URL with ctx_index and query it with ctx_search."
 });
 var BOUNDED_COMMANDS = Object.freeze(["pwd", "whoami", "uname", "id", "realpath", "ln"]);
@@ -273,6 +280,7 @@ var INLINE_HTTP_CALLS = Object.freeze(["requests.get(", "requests.post(", "reque
 var SHELL_DUMP_COMMANDS = Object.freeze(["cat", "head", "tail", "sed", "less", "jq", "bat", "more"]);
 var DUMP_COUNT_COMMANDS = Object.freeze(["head", "tail"]);
 var DUMP_COUNT_FLAGS = Object.freeze(["-n", "-c", "--lines", "--bytes"]);
+var DUMP_BYTE_FLAGS = Object.freeze(["-c", "--bytes"]);
 var SED_COMMAND = "sed";
 var SED_QUIET_FLAGS = Object.freeze(["-n", "--quiet", "--silent"]);
 var JQ_COMMAND = "jq";
@@ -359,7 +367,7 @@ var REPORT_POINTER = `ctx_search({queries:["FAIL","PASS","UNKNOWN"], source:${JS
 var GIT_LS_REMOTE_TAG_ARGS = Object.freeze(["--tags", "--refs"]);
 var RELEASE_TAG_PATTERN = "v*";
 var D1_GIT_CHECK_FIX = `git ls-remote --tags --refs ${RELEASE_REPO_URL} "${RELEASE_TAG_PATTERN}"`;
-var D2_NODE_FIX = `nvm install ${NODE_MIN.split(".")[0]}, or install it from https://nodejs.org`;
+var D2_NODE_FIX = `nvm install ${NODE_MIN.split(".")[0]}, or install it from https://nodejs.org; put it first on PATH, then restart the agent`;
 var D3_PARTS = Object.freeze(["MCP entry", "hook entries", "hook timeout"]);
 var AGENT_HOME_DIR = Object.freeze({
   "claude-code": [".claude"],
@@ -1768,8 +1776,8 @@ function getAdapter(id) {
 
 // src/core/contracts/errors.ts
 var ERROR_TEXT = Object.freeze({
-  NODE_TOO_OLD: "Context Mode needs Node 24.15.0 or newer; you have <v>. Fix: nvm install 24, or install it from https://nodejs.org.",
-  // #1328 D-NODE-OLD-1
+  NODE_TOO_OLD: "Context Mode needs Node 24.15.0 or newer; you have <v> (<file>). Fix: nvm install 24, or install it from https://nodejs.org; put it first on PATH, then restart the agent.",
+  // #1328 D-NODE-OLD-1, #1530 D-1530-NODE-FILE-1
   NO_SQLITE: "node:sqlite failed to load. Fix: run ctx_doctor.",
   DB_GONE: "context.db is gone and its WAL file is still in place. Fix: run ctx_doctor once; it keeps the WAL file in a dated folder and starts a new index.",
   // D-ORPHAN-WAL-1
@@ -2010,10 +2018,10 @@ function applyMigrations(db, fromVersion, opts) {
 }
 
 // src/core/store/open-read.ts
-function openReadOnlyHandle(sqlite, path3, opts = {}) {
+function openReadOnlyHandle(sqlite, path4, opts = {}) {
   const bun = "bun" in opts ? opts.bun : process.versions.bun;
-  if (bun === void 0) return new sqlite.DatabaseSync(path3, { timeout: DB_TIMEOUT_MS, readOnly: true });
-  const raw = new sqlite.DatabaseSync(path3, { timeout: DB_TIMEOUT_MS });
+  if (bun === void 0) return new sqlite.DatabaseSync(path4, { timeout: DB_TIMEOUT_MS, readOnly: true });
+  const raw = new sqlite.DatabaseSync(path4, { timeout: DB_TIMEOUT_MS });
   if (opts.queryOnly !== false) raw.exec("PRAGMA query_only = ON");
   return raw;
 }
@@ -2021,11 +2029,11 @@ function openReadOnlyHandle(sqlite, path3, opts = {}) {
 // src/core/store/deferred.ts
 var pending = /* @__PURE__ */ new Map();
 var running = /* @__PURE__ */ new Map();
-function markPending(path3, version) {
-  pending.set(path3, version);
+function markPending(path4, version) {
+  pending.set(path4, version);
 }
-function settled(path3) {
-  return running.get(path3);
+function settled(path4) {
+  return running.get(path4);
 }
 
 // src/core/store/db.ts
@@ -2064,11 +2072,11 @@ function readUserVersion(raw) {
 function errCode(err) {
   return err.code ?? "";
 }
-function publishWithoutLink(tmp, path3) {
-  const claim = path3 + DB_PUBLISH_CLAIM_SUFFIX;
+function publishWithoutLink(tmp, path4) {
+  const claim = path4 + DB_PUBLISH_CLAIM_SUFFIX;
   const start = Date.now();
   for (; ; ) {
-    if (existsSync(path3)) return;
+    if (existsSync(path4)) return;
     try {
       mkdirSync(claim);
     } catch (err) {
@@ -2082,16 +2090,16 @@ function publishWithoutLink(tmp, path3) {
       throw new Error(`context.db was not published within ${DB_TIMEOUT_MS} ms: ${claim} was held; open again`);
     }
     try {
-      if (!existsSync(path3)) renameSync(tmp, path3);
+      if (!existsSync(path4)) renameSync(tmp, path4);
     } finally {
       rmSync(claim, { recursive: true, force: true });
     }
     return;
   }
 }
-function createAtomically(sqlite, path3) {
+function createAtomically(sqlite, path4) {
   const { randomUUID: randomUUID2 } = process.getBuiltinModule("node:crypto");
-  const tmp = path3 + "." + randomUUID2() + DB_TMP_SUFFIX;
+  const tmp = path4 + "." + randomUUID2() + DB_TMP_SUFFIX;
   try {
     const raw = new sqlite.DatabaseSync(tmp, { timeout: DB_TIMEOUT_MS });
     try {
@@ -2100,21 +2108,21 @@ function createAtomically(sqlite, path3) {
       raw.close();
     }
     try {
-      linkSync(tmp, path3);
+      linkSync(tmp, path4);
     } catch (err) {
       const code = errCode(err);
-      if (DB_LINK_DENIED_CODES.includes(code)) publishWithoutLink(tmp, path3);
+      if (DB_LINK_DENIED_CODES.includes(code)) publishWithoutLink(tmp, path4);
       else if (code !== "EEXIST") throw err;
     }
   } finally {
     for (const suffix of ["", DB_WAL_SUFFIX, DB_SHM_SUFFIX]) rmSync(tmp + suffix, { force: true });
   }
 }
-function openWritable(sqlite, path3, inCall) {
+function openWritable(sqlite, path4, inCall) {
   let raw = null;
   try {
-    if (!existsSync(path3)) createAtomically(sqlite, path3);
-    raw = new sqlite.DatabaseSync(path3, { timeout: DB_TIMEOUT_MS });
+    if (!existsSync(path4)) createAtomically(sqlite, path4);
+    raw = new sqlite.DatabaseSync(path4, { timeout: DB_TIMEOUT_MS });
     applyMigrations(raw, readUserVersion(raw), { inCall });
     return raw;
   } catch (err) {
@@ -2122,8 +2130,8 @@ function openWritable(sqlite, path3, inCall) {
     throw err;
   }
 }
-function openReadOnly(sqlite, path3) {
-  const raw = openReadOnlyHandle(sqlite, path3);
+function openReadOnly(sqlite, path4) {
+  const raw = openReadOnlyHandle(sqlite, path4);
   try {
     const found = readUserVersion(raw);
     if (!readable(found)) throw new CtxError("SCHEMA_STALE", { found, want: SCHEMA_VERSION });
@@ -2134,29 +2142,29 @@ function openReadOnly(sqlite, path3) {
   }
 }
 async function openDb(project, opts) {
-  if (isBelow(process.version, NODE_MIN)) throw new CtxError("NODE_TOO_OLD", { v: process.version });
+  if (isBelow(process.version, NODE_MIN)) throw new CtxError("NODE_TOO_OLD", { v: process.version, file: process.execPath });
   const sqlite = await loadSqlite();
   mkdirSync(project.projectDir, { recursive: true });
-  const path3 = project.dbPath;
+  const path4 = project.dbPath;
   const inCall = opts?.inCall === true && opts.readOnly !== true;
-  if (inCall) await settled(path3);
-  const sibling = existsSync(path3 + DB_WAL_SUFFIX) || existsSync(path3 + DB_SHM_SUFFIX);
-  if (sibling && !existsSync(path3)) {
+  if (inCall) await settled(path4);
+  const sibling = existsSync(path4 + DB_WAL_SUFFIX) || existsSync(path4 + DB_SHM_SUFFIX);
+  if (sibling && !existsSync(path4)) {
     throw new CtxError("DB_GONE");
   }
   try {
     let raw;
     if (opts?.readOnly === true) {
-      if (!existsSync(path3)) openWritable(sqlite, path3, false).close();
-      raw = openReadOnly(sqlite, path3);
+      if (!existsSync(path4)) openWritable(sqlite, path4, false).close();
+      raw = openReadOnly(sqlite, path4);
     } else {
-      raw = openWritable(sqlite, path3, opts?.inHook === true || inCall);
+      raw = openWritable(sqlite, path4, opts?.inHook === true || inCall);
       if (inCall) {
         const at2 = readUserVersion(raw);
-        if (at2 < SCHEMA_VERSION) markPending(path3, at2);
+        if (at2 < SCHEMA_VERSION) markPending(path4, at2);
       }
     }
-    return { raw, projectKey: project.projectKey, path: path3, ...opts?.readOnly === true ? { readOnly: true } : {} };
+    return { raw, projectKey: project.projectKey, path: path4, ...opts?.readOnly === true ? { readOnly: true } : {} };
   } catch (err) {
     if (isCorrupt(err)) throw new CtxError("DB_CORRUPT");
     throw err;
@@ -5403,14 +5411,14 @@ function kiroDirOf(env, home, platform = process.platform) {
   if (!p.isAbsolute(up) && up.split(p.sep)[0] !== "..") return fallback;
   return abs;
 }
-function realOrSelf(path3) {
+function realOrSelf(path4) {
   const tail = [];
-  for (let at2 = path3; ; ) {
+  for (let at2 = path4; ; ) {
     try {
       return join(realpathSync.native(at2), ...tail.reverse());
     } catch {
       const up = dirname(at2);
-      if (up === at2) return path3;
+      if (up === at2) return path4;
       tail.push(basename(at2));
       at2 = up;
     }
@@ -5618,12 +5626,12 @@ var PROJECT_ANCHOR = "./";
 var PARENT = "..";
 var WHITESPACE = " 	\n\r";
 var BASH_SUBJECT = Object.freeze({ tool: BASH_TOOL });
-function tokenize(glob, path3) {
+function tokenize(glob, path4) {
   const toks = [];
   let i = 0;
   while (i < glob.length) {
     const c = glob[i];
-    if (c === "*" && path3 && glob[i + 1] === "*") {
+    if (c === "*" && path4 && glob[i + 1] === "*") {
       const dir = glob[i + "**".length] === "/";
       toks.push({ t: dir ? "globstarDir" : "globstar" });
       i += dir ? "**/".length : "**".length;
@@ -5637,7 +5645,7 @@ function tokenize(glob, path3) {
   }
   return toks;
 }
-function matchStarts(toks, text, path3, ends) {
+function matchStarts(toks, text, path4, ends) {
   const n = text.length;
   let next = ends;
   let cur = new Uint8Array(n + 1);
@@ -5653,10 +5661,10 @@ function matchStarts(toks, text, path3, ends) {
           cur[j] = has2 && ch === tok.c ? next[j + 1] : 0;
           break;
         case "any1":
-          cur[j] = has2 && !(path3 && ch === "/") ? next[j + 1] : 0;
+          cur[j] = has2 && !(path4 && ch === "/") ? next[j + 1] : 0;
           break;
         case "star":
-          cur[j] = next[j] || (has2 && !(path3 && ch === "/") ? cur[j + 1] : 0);
+          cur[j] = next[j] || (has2 && !(path4 && ch === "/") ? cur[j + 1] : 0);
           break;
         case "globstar":
           cur[j] = next[j] || (has2 ? cur[j + 1] : 0);
@@ -5673,13 +5681,13 @@ function matchStarts(toks, text, path3, ends) {
   }
   return next;
 }
-function globMatch(glob, text, path3) {
-  const toks = tokenize(glob, path3);
+function globMatch(glob, text, path4) {
+  const toks = tokenize(glob, path4);
   const first = toks[0];
   if (first !== void 0 && first.t === "lit" && text[0] !== first.c) return false;
   const ends = new Uint8Array(text.length + 1);
   ends[text.length] = 1;
-  return matchStarts(toks, text, path3, ends)[0] === 1;
+  return matchStarts(toks, text, path4, ends)[0] === 1;
 }
 function parsePattern(pattern) {
   const open = pattern.indexOf("(");
@@ -5797,17 +5805,17 @@ var TOOL_DESCRIPTIONS = Object.freeze({
   ctx_upgrade: "Example: `ctx_upgrade({})`. Required: none.\nUpdates context-mode to the latest release for this agent and rewrites only context-mode's own entries in the host config. User entries and user settings such as hook timeouts are kept, and old entries are erased. Returns a table of what changed and whether a restart is needed. Use it only when the user asks to update context-mode.",
   ctx_purge: 'Example: `ctx_purge({source:"old-docs"})`. Required: one of session, source, project.\nDeletes stored data: one session, one indexed source, or everything stored for this project. This cannot be undone. Use it only when the user asks to forget or reset data.'
 });
-var READ_DENY_TEMPLATE = 'context-mode: {size}-byte file, over the one-read limit. Run ctx_execute(language, code, file="{path}") and print only the answer.';
+var READ_DENY_TEMPLATE = 'context-mode: {size} B file, over the one-read limit. Call ctx_execute({language:"shell",code:"head \\"$CTX_FILE\\"",file:"{path}"})';
 var READ_DENY_RANGE_TEMPLATE = `context-mode: {size}-byte file, over the one-read limit. Read "{path}" in parts with offset and limit, or sed -n '1,200p'.`;
 
 // src/core/policy/read-deny.ts
 var SIZE = "{size}";
 var PATH = "{path}";
-function READ_DENY_MESSAGE(path3, size, prefix = "") {
-  return prefixToolNames(READ_DENY_TEMPLATE, prefix).split(SIZE).join(String(size)).split(PATH).join(path3);
+function READ_DENY_MESSAGE(path4, size, prefix = "") {
+  return prefixToolNames(READ_DENY_TEMPLATE, prefix).split(SIZE).join(String(size)).split(PATH).join(JSON.stringify(path4).slice(1, -1));
 }
-function READ_DENY_RANGE_MESSAGE(path3, size) {
-  return READ_DENY_RANGE_TEMPLATE.split(SIZE).join(String(size)).split(PATH).join(path3);
+function READ_DENY_RANGE_MESSAGE(path4, size) {
+  return READ_DENY_RANGE_TEMPLATE.split(SIZE).join(String(size)).split(PATH).join(path4);
 }
 
 // src/core/policy/own-file.ts
@@ -6215,12 +6223,14 @@ function psShellDump(ev, cmd, row, root) {
   return null;
 }
 var allDigits2 = (s) => s !== "" && [...s].every((ch) => ch >= "0" && ch <= "9");
-function countFlag(a) {
-  if (has(DUMP_COUNT_FLAGS, a)) return 1;
+function countFlag(a, next) {
+  const bounds = (flag, n) => !has(DUMP_BYTE_FLAGS, flag) || n !== void 0 && allDigits2(n) && Number(n) <= OUTPUT_CAP;
+  if (has(DUMP_COUNT_FLAGS, a)) return { skip: 1, bounded: bounds(a, next) };
   for (const f of DUMP_COUNT_FLAGS) {
-    if (f.startsWith(LONG_OPT3) ? a.startsWith(f + OPT_VALUE2) : a.startsWith(f)) return 0;
+    const at2 = f.startsWith(LONG_OPT3) ? f + OPT_VALUE2 : f;
+    if (a.startsWith(at2)) return { skip: 0, bounded: bounds(f, a.slice(at2.length)) };
   }
-  return a.startsWith(OPT3) && allDigits2(a.slice(OPT3.length)) ? 0 : -1;
+  return a.startsWith(OPT3) && allDigits2(a.slice(OPT3.length)) ? { skip: 0, bounded: true } : null;
 }
 function sedScript(script) {
   if (script === SED_PRINT) return "all";
@@ -6238,10 +6248,10 @@ function dumpTarget(name, args) {
   for (let k = 0; k < args.length; k++) {
     const a = args[k];
     if (has(DUMP_COUNT_COMMANDS, name)) {
-      const skip = countFlag(a);
-      if (skip >= 0) {
-        bounded = true;
-        k += skip;
+      const count = countFlag(a, args[k + 1]);
+      if (count !== null) {
+        bounded = count.bounded;
+        k += count.skip;
         continue;
       }
     }
@@ -6478,8 +6488,8 @@ function firstLine(file) {
   return line === "" ? null : line;
 }
 function git(dir, args) {
-  const { spawnSync } = process.getBuiltinModule("node:child_process");
-  const r = spawnSync("git", args, { cwd: dir, shell: false, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  const { spawnSync: spawnSync2 } = process.getBuiltinModule("node:child_process");
+  const r = spawnSync2("git", args, { cwd: dir, shell: false, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
   if (r.error !== void 0 || r.status !== 0) throw new CtxError("NO_GIT_DIR", { path: dir });
   return r.stdout.split("\n").filter((l) => l !== "");
 }
@@ -6566,7 +6576,31 @@ function buildChildEnv(parent, extra) {
 
 // src/core/sandbox/runtimes.ts
 import { accessSync, constants as fsConstants, statSync as statSync4 } from "node:fs";
+import path2 from "node:path";
+
+// src/core/sandbox/app-alias.ts
+import { spawnSync } from "node:child_process";
+import { lstatSync as lstatSync2 } from "node:fs";
 import path from "node:path";
+var checked = /* @__PURE__ */ new Map();
+function runsAsAlias(full, env) {
+  if (path.basename(path.dirname(full)).toLowerCase() !== WIN_APP_ALIAS_DIR) return false;
+  let st;
+  try {
+    st = lstatSync2(full, { throwIfNoEntry: false });
+  } catch {
+    return false;
+  }
+  if (st === void 0) return false;
+  const key = process.platform === "win32" ? full.toLowerCase() : full;
+  const stamp = `${st.mtimeMs}:${st.size}`;
+  const seen = checked.get(key);
+  if (seen !== void 0 && seen.stamp === stamp) return seen.runs;
+  const r = spawnSync(full, ["--version"], { env, shell: false, stdio: "ignore", timeout: APP_ALIAS_PROBE_TIMEOUT_MS, windowsHide: true });
+  const runs = r.error === void 0 && r.status === 0;
+  checked.set(key, { stamp, runs });
+  return runs;
+}
 
 // src/core/sandbox/path-entries.ts
 function pathEntries(value, platform = process.platform, delimiter = platform === "win32" ? ";" : ":") {
@@ -6604,7 +6638,7 @@ function candidates(lang) {
   }
 }
 function fileNames(name, pathExt) {
-  if (!isWin() || path.extname(name) !== "") return [name];
+  if (!isWin() || path2.extname(name) !== "") return [name];
   return [...pathExt.map((ext) => name + ext), name];
 }
 function probe(full) {
@@ -6616,7 +6650,7 @@ function probe(full) {
   }
   if (st === void 0 || !st.isFile()) return "absent";
   if (isWin()) {
-    const ext = path.extname(full).toLowerCase();
+    const ext = path2.extname(full).toLowerCase();
     return ext === "" || WIN_STARTABLE_EXT.includes(ext) ? "runnable" : "absent";
   }
   try {
@@ -6635,29 +6669,30 @@ function findRuntime(lang, env = process.env) {
 function lookupRuntime(lang, env = process.env) {
   const unreadable = [];
   if (isWin() && WIN_SHELL_LANGS.includes(lang)) return { found: findGitBash(env), unreadable };
-  const dirs = pathEntries(envValue(env, "PATH") ?? "", process.platform, path.delimiter);
+  const dirs = pathEntries(envValue(env, "PATH") ?? "", process.platform, path2.delimiter);
   const pathExt = isWin() ? (envValue(env, "PATHEXT") ?? PATHEXT_DEFAULT).split(PATHEXT_SEPARATOR).filter((e) => e !== "") : [];
   const names = candidates(lang);
   let shim = null;
   for (const dir of dirs) {
     for (const name of names) {
       for (const file of fileNames(name, pathExt)) {
-        const full = path.join(dir, file);
+        const full = path2.join(dir, file);
         const state = probe(full);
         if (state === "unreadable") unreadable.push(full);
         if (state !== "runnable") continue;
-        if (!isWin() || path.extname(full) !== "") return { found: full, unreadable };
+        if (!isWin() || path2.extname(full) !== "") return { found: full, unreadable };
         if (shim === null) shim = full;
       }
     }
   }
-  return { found: shim, unreadable };
+  if (shim !== null) return { found: shim, unreadable };
+  return { found: unreadable.find((full) => runsAsAlias(full, env)) ?? null, unreadable };
 }
 function findGitBash(env) {
   const git2 = findRuntime(GIT_BIN, env);
   if (git2 === null) return null;
   for (const rel of GIT_BASH_RELATIVE) {
-    const full = path.resolve(path.dirname(git2), ...rel);
+    const full = path2.resolve(path2.dirname(git2), ...rel);
     if (isRunnable(full)) return full;
   }
   return null;
@@ -6671,7 +6706,7 @@ function noRuntimeError(lang) {
 
 // src/core/sandbox/spawn.ts
 import { spawn as spawn2 } from "node:child_process";
-import path2 from "node:path";
+import path3 from "node:path";
 
 // src/core/sandbox/kill.ts
 import { spawn } from "node:child_process";
@@ -6699,7 +6734,7 @@ function killTree(pid) {
 // src/core/sandbox/spawn.ts
 var NOT_STARTED = Object.freeze({ stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), exitCode: null, killed: null });
 function startArgv(argv) {
-  if (process.platform !== "win32" || path2.extname(argv[0]) !== "") return argv;
+  if (process.platform !== "win32" || path3.extname(argv[0]) !== "") return argv;
   const sh = findRuntime("shell");
   return sh === null ? null : [sh, ...argv];
 }
