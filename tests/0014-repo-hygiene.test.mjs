@@ -3007,15 +3007,26 @@ describe("ADR-0014 issue flow: fixed-on-main label on push, close on release (D-
     assert.equal(agentOf({ title: "OpenCode plugin does not load", body: "" }), "opencode");
     assert.equal(agentOf({ title: "x", body: "### Agent\n\ngemini\n\n### Problem\n\ny" }), "gemini");
     assert.equal(agentOf({ title: "ctx_search misses a file", body: "### Agent config\n\n_No response_" }), null);
+    // setup report titles (src/cli/commands.ts buildIssueReport): "<command> FAIL: <agents> (<fingerprint>)" (#1535 #1537 #1522)
+    assert.equal(agentOf({ title: "setup FAIL: qwen (de0a04974b61)", body: "" }), "qwen");
+    assert.equal(agentOf({ title: "setup FAIL: gemini (ca6a653dac82)", body: "" }), "gemini");
+    assert.equal(agentOf({ title: "setup FAIL: copilot-cli (2a12299fcb09)", body: "" }), "copilot-cli");
+    assert.equal(agentOf({ title: "setup FAIL: copilot-cli, zcode (698c8a2cc733)", body: "" }), null);
+    assert.equal(agentOf({ title: "setup FAIL: run (698c8a2cc733)", body: "" }), null);
   });
 
   test("release comment: version, the agent's own update command from UPGRADE_HOST_COMMAND, reopen line; unknown agent links the install guide", async () => {
     const { releaseComment, MARKER, INSTALL_GUIDE } = await bot();
     const { UPGRADE_HOST_COMMAND } = await import("../src/core/contracts/constants.ts");
     for (const [agent, cmd] of Object.entries(UPGRADE_HOST_COMMAND)) {
+      if (agent === "opencode") continue;
       const c = releaseComment("2.1.11", agent);
       assert.equal(c, `${MARKER}\nReleased in v2.1.11. Update with \`${cmd}\`. If it still happens on v2.1.11, please reopen this issue.`);
     }
+    // D-1482-OC1-UPDATE-1: on OpenCode 1.19 `opencode plugin update` installs the npm package `update`; the comment names both lines.
+    const { OPENCODE1_UPDATE_COMMAND } = await import("../src/core/contracts/constants.ts");
+    assert.equal(releaseComment("2.1.11", "opencode"),
+      `${MARKER}\nReleased in v2.1.11. Update with \`${UPGRADE_HOST_COMMAND.opencode}\` (OpenCode 1.19: \`${OPENCODE1_UPDATE_COMMAND}\`). If it still happens on v2.1.11, please reopen this issue.`);
     const u = releaseComment("v2.1.11", null);
     assert.ok(u.includes(INSTALL_GUIDE) && u.startsWith(MARKER + "\nReleased in v2.1.11."), u);
     const src = readRepo(".github/scripts/fixed-on-main.mjs");
