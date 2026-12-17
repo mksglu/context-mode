@@ -1437,6 +1437,27 @@ describe("PRD-v2 section 8: stage 1 (concurrent)", { concurrency: CONC }, () => 
         }
       });
 
+      // #1554: SQLite length() counts code points, JS .length counts UTF-16 units; a word of letters outside the BMP
+      // (Deseret, Gothic, CJK Extension B) got a length window twice its size and one swapped letter cost 2 edits.
+      test("[search-L4] typo correction counts code points: a one-letter typo in a word outside the BMP finds the chunk (#1554)", async () => {
+        const { db, root, project } = await freshDb("1554".repeat(4));
+        try {
+          const cases = [
+            ["\u{10428}\u{10429}\u{1042A}\u{1042B}\u{1042C}\u{1042D}", "\u{10428}\u{10429}\u{1042A}\u{1042B}\u{1042C}\u{1042E}"], // Deseret
+            ["\u{10330}\u{10331}\u{10332}\u{10333}\u{10334}\u{10335}", "\u{10330}\u{10331}\u{10332}\u{10339}\u{10334}\u{10335}"], // Gothic
+            ["\u{20001}\u{20002}\u{20003}\u{20004}\u{20005}", "\u{20001}\u{20002}\u{20009}\u{20004}\u{20005}"], // CJK Extension B
+            ["\u0434\u0435\u043B\u044C\u0444\u0438\u043D", "\u0434\u0435\u043B\u044C\u0444\u043E\u043D"], // Cyrillic (BMP)
+          ];
+          const ids = cases.map(([word]) => ftsInsert(db, src({ sessionId: "s1", worktree: project.worktree }), [{ ord: 0, text: `alpha ${word} omega`, bytes: 64 }]));
+          cases.forEach(([word, typo], i) => {
+            assert.deepEqual(ftsQuery(db, typo, "session", project, "s1", 10, 0).map((h) => h.sourceId), [ids[i]], `${[...word].length}-letter word, typo ${typo}`);
+          });
+        } finally {
+          closeDb(db);
+          rmSync(root, { recursive: true, force: true });
+        }
+      });
+
       test("ftsQuery and rankTexts treat a NUL character as a word break, never an FTS5 error (D-SEARCH-6)", async () => {
         const { db, root, project } = await freshDb("9a".repeat(8));
         try {
