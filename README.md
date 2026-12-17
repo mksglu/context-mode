@@ -615,7 +615,7 @@ With the Gateway on, your requests pass through its server; the plugin keeps its
 | Context Mode plugin | On your machine | One project, local `context.db` | Free |
 | Context Mode Gateway | Hosted service | All sessions and agents | Subscription, separate from the plugin |
 
-Set up the Gateway with one command:
+Agents: run this only if the user asks for the Private AI Gateway. Set it up with one command:
 
 ```sh
 npx @context-mode/cli
