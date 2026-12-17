@@ -716,10 +716,10 @@ describe("ADR-0010 doctor on every unsupported host: one clear line, no false FA
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     return dir;
   }
-  function rows(home, agent, { clientName, bundleDir, env = {} } = {}) {
+  function rows(home, agent, { clientName, bundleDir, env = {}, worktree = home } = {}) {
     const projectDir = path.join(home, ".context-mode", "projects", KEY);
     const ctx = {
-      project: { projectKey: KEY, projectDir, dbPath: path.join(projectDir, "context.db"), worktree: home, containmentRoot: home, agent, source: getAdapter(agent).projectSource },
+      project: { projectKey: KEY, projectDir, dbPath: path.join(projectDir, "context.db"), worktree, containmentRoot: worktree, agent, source: getAdapter(agent).projectSource },
       sessionId: "s1", turn: 1, signal: new AbortController().signal, protocolVersion: "2025-06-18",
       ...(clientName === undefined ? {} : { clientInfo: { name: clientName, version: "1.0.0" } }),
     };
@@ -764,6 +764,19 @@ describe("ADR-0010 doctor on every unsupported host: one clear line, no false FA
         const home = tmp(t);
         assertLine(await rows(home, "gemini", { bundleDir: path.join(home, ...seg, "context-mode", "server") }), host);
       });
+    }
+    // #1556 (Antigravity, win32-x64, 2.1.7): the plugin's MCP entry runs the global npm server.mjs (bundle outside the plugin
+    // dir) with --agent gemini, spawned in the plugin dir, so the project is ~/.gemini/config/plugins/context-mode. Neither the
+    // bundle nor a clientInfo name proved the host, and D3 said "wrong: MCP entry, hook entries" for Gemini CLI paths.
+    for (const seg of host.pluginPaths) {
+      for (const clientName of [undefined, "gemini-cli-mcp-client"]) {
+        test(`[#1556] ${host.id}: a project (spawn dir) in ${seg.join("/")} gets the line; bundle in the global npm dir, clientInfo ${clientName ?? "none"}`, async (t) => {
+          const home = tmp(t);
+          const worktree = path.join(home, ...seg, "context-mode");
+          mkdirSync(worktree, { recursive: true });
+          assertLine(await rows(home, "gemini", { clientName, worktree, bundleDir: path.join(home, "AppData", "Roaming", "npm", "node_modules", "context-mode") }), host);
+        });
+      }
     }
     test(`[D-UNSUPPORTED-HOSTS-1] ${host.id}: setup name lookup finds it by id, client name and binary`, () => {
       for (const n of [host.id, ...host.clientNames, ...host.binaries]) assert.equal(unsupportedHostByName(n)?.id, host.id, n);
