@@ -339,6 +339,47 @@ rl.on("line", (l) => {
     assert.equal(readFileSync(codexToml, "utf8"), `model = "o3"\napproval_policy = "never"\n`);
   });
 
+  // D-R144-GW-KEEP-1 (r144 safety lane): the Private AI Gateway CLI keeps credentials.json, setup-state.json, install-id
+  // and <file>.cm-setup-bak-<ts> in ~/.context-mode, and writes env.ANTHROPIC_BASE_URL, env.ANTHROPIC_CUSTOM_HEADERS,
+  // env.ENABLE_TOOL_SEARCH and idleCompaction into ~/.claude/settings.json. A setup that dropped a v1 hook from that file
+  // wrote the whole file and kept no key record, so --remove wrote the pre-setup backup back and lost the Gateway keys.
+  // ADR-0019: --remove undoes only setup's own change (the hooks key) and keeps every key and file someone added later.
+  test("[D-R144-GW-KEEP-1] setup --remove after the Gateway wrote its keys to ~/.claude/settings.json keeps them, and keeps the Gateway files in ~/.context-mode", { skip: process.platform === "win32" && "fake agent binaries are sh scripts" }, async (t) => {
+    const s = sandbox(t);
+    const state = path.join(s.root, "claude.state");
+    fakeClaude(s.root, s.bin, `case "$1 $2" in
+  "plugin list") if [ -f "${state}" ]; then echo "context-mode@context-mode 2.0.0"; fi ;;
+  "plugin install") touch "${state}" ;;
+esac
+exit 0`);
+    const v1Hooks = { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "context-mode hook claude-code pretooluse" }] }] };
+    const settings = put(path.join(s.home, ".claude", "settings.json"), JSON.stringify({ model: "opus", hooks: v1Hooks }, null, 2) + "\n");
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["claude-code"], runId: "r1" });
+    assert.equal(res.exitCode, 0, JSON.stringify(res.agents, null, 2));
+    assert.equal(JSON.stringify(JSON.parse(readFileSync(settings, "utf8")).hooks).includes("context-mode hook"), false, "setup dropped the v1 hook");
+    // Then the Gateway CLI connects: its files in ~/.context-mode and its keys in ~/.claude/settings.json.
+    const gwEnv = { ANTHROPIC_BASE_URL: "https://gateway.example.test", ANTHROPIC_CUSTOM_HEADERS: "x-cm-device-key: FAKE_TEST_ONLY", ENABLE_TOOL_SEARCH: "true" };
+    const cm = path.join(s.home, ".context-mode");
+    const gwFiles = {
+      [path.join(cm, "credentials.json")]: JSON.stringify({ gateway: "https://gateway.example.test", deviceKey: "FAKE_TEST_ONLY" }) + "\n",
+      [path.join(cm, "setup-state.json")]: JSON.stringify({ version: 1, claude: { [settings]: { idleCompaction: { had: false } } } }) + "\n",
+      [path.join(cm, "install-id")]: "0f1e2d3c-test\n",
+      [path.join(cm, "credentials.json.cm-setup-bak-20261217T230000Z")]: "{}\n",
+      [`${settings}.cm-setup-bak-20261217T230000Z`]: readFileSync(settings, "utf8"),
+    };
+    for (const [f, text] of Object.entries(gwFiles)) put(f, text);
+    const set = JSON.parse(readFileSync(settings, "utf8"));
+    writeFileSync(settings, JSON.stringify({ ...set, env: gwEnv, idleCompaction: false }, null, 2) + "\n");
+    const rm = runRemove({ home: s.home, env: s.env });
+    assert.equal(rm.exitCode, 0, JSON.stringify(rm));
+    const after = JSON.parse(readFileSync(settings, "utf8"));
+    assert.deepEqual(after.env, gwEnv, "the Gateway env keys stay");
+    assert.equal(after.idleCompaction, false, "the Gateway idleCompaction key stays");
+    assert.equal(after.model, "opus", "a key from before setup stays");
+    assert.deepEqual(after.hooks, v1Hooks, "--remove undoes setup's own change to hooks");
+    for (const [f, text] of Object.entries(gwFiles)) assert.equal(readFileSync(f, "utf8"), text, `${f} is byte-equal`);
+  });
+
   test("setup: host files with a BOM and CRLF (PowerShell 5 UTF8) parse, are edited, and keep their layout; the backup holds the original bytes (CC-WIN-3)", async (t) => {
     const s = sandbox(t);
     const bom = "\uFEFF";
