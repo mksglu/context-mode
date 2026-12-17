@@ -1736,6 +1736,39 @@ exit 0`);
     }
   });
 
+  // #1551 (codex, linux-x64, 2.2.21, fingerprint f8de2c65a44f): setup said "codex FAIL (rolled back) | list: codex mcp get
+  // context-mode --json does not find context-mode: Error: failed to load bootstrap configuration Caused by: model_providers
+  // contains reserved built-in provider IDs: `openai`. ... Rename your custom provider (for example, `openai-custom`).", and
+  // its fix line was setup again (a loop). Real @openai/codex 0.178.0 in a temp HOME with [model_providers.openai] in
+  // config.toml: --version exits 0; mcp get, mcp list and mcp add print the text below and exit 1. codex reads its own
+  // config.toml before any command and names the setting, so setup and doctor report SKIPPED with codex's own cause line
+  // (D-SETUP-HOST-BROKEN-1, as #1535) and write nothing.
+  test("[#1551] setup and doctor: a codex that cannot load its own config.toml is SKIPPED with codex's cause line, nothing written (D-SETUP-HOST-BROKEN-1)", SKIP_SH_1413, async (t) => {
+    const BOOT = ["Error: failed to load bootstrap configuration", "", "Caused by:",
+      "    model_providers contains reserved built-in provider IDs: `openai`. Built-in providers cannot be overridden. Rename your custom provider (for example, `openai-custom`).",
+      "    in `model_providers`"].join("\n");
+    const s = sandbox(t);
+    const f = path.join(s.root, "codex.boot");
+    writeFileSync(f, BOOT + "\n");
+    fakeBin(s.root, "codex", `case "$1" in
+  --version) echo "codex-cli 0.178.0" ;;
+  *) cat "${f}" >&2; exit 1 ;;
+esac
+exit 0`);
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["codex"], runId: "r" });
+    const a = res.agents[0];
+    assert.equal(a.status, "SKIPPED", JSON.stringify(a, null, 2));
+    assert.equal(a.rolledBack, undefined, JSON.stringify(a, null, 2));
+    assert.ok(a.reason.startsWith("codex cannot load its config.toml: fix the setting codex names"), a.reason);
+    assert.ok(a.reason.includes("model_providers contains reserved built-in provider IDs: `openai`"), `the reason holds codex's own cause line: ${a.reason}`);
+    assert.equal(a.fix, undefined, `no setup fix line, setup again would loop: ${a.fix}`);
+    assert.equal(res.exitCode, 0);
+    assert.equal(existsSync(path.join(s.home, ".codex", "config.toml")), false, "nothing written for a host that stops on its own config");
+    const doc = await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["codex"] });
+    assert.equal(doc.agents[0].status, "SKIPPED", JSON.stringify(doc.agents[0], null, 2));
+    assert.ok(doc.agents[0].reason.startsWith("codex cannot load its config.toml: fix the setting codex names"), doc.agents[0].reason);
+  });
+
   // #1475 (Windows, node 24.20.0, @openai/codex 0.175.0, @google/gemini-cli 0.73.0): setup said "codex FAIL list: codex
   // mcp get context-mode --json does not find context-mode: file:///C:/.../codex.js:108 throw new Error( ^ (rolled back)"
   // and "gemini FAIL gemini extensions link <pkg> --consent exited 1: node:internal/modules/cjs/loader:1568 ...", each
