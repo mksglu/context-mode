@@ -8,7 +8,8 @@ export const SUPPORTED_AGENTS_LINE = `Supported agents: ${AGENT_IDS.join(", ")} 
 export function UNSUPPORTED_HOST_LINE(name: string): string { return `${name} is not a supported host today. The MCP server runs here; hooks are not checked. ${SUPPORTED_AGENTS_LINE}`; }
 export function UNSUPPORTED_SETUP_LINE(name: string): string { return `${name} is not a supported host today. Setup writes nothing for it. ${SUPPORTED_AGENTS_LINE}`; }
 
-export interface HostSignals { clientName?: string; bundleDir?: string; env?: NodeJS.ProcessEnv; }
+// worktree: the project the server resolved; for a host that spawns the server in its plugin dir, that dir (#1556).
+export interface HostSignals { clientName?: string; bundleDir?: string; worktree?: string; env?: NodeJS.ProcessEnv; }
 
 function segmentsOf(dir: string): string[] {
   let parts = [dir];
@@ -29,8 +30,11 @@ export function unsupportedHostOf(sig: HostSignals): UnsupportedHost | undefined
     const hit = UNSUPPORTED_HOSTS.find((h) => h.clientNames.includes(n));
     if (hit !== undefined) return hit;
   }
-  if (sig.bundleDir !== undefined) {
-    const parts = segmentsOf(sig.bundleDir);
+  // #1556 D-1556-SPAWN-DIR-1: the bundle dir, then the project. Antigravity's plugin entry can run the global npm server.mjs,
+  // spawned in its plugin dir (~/.gemini/config/plugins/context-mode), so the project is the path that names the host.
+  for (const dir of [sig.bundleDir, sig.worktree]) {
+    if (dir === undefined) continue;
+    const parts = segmentsOf(dir);
     const hit = UNSUPPORTED_HOSTS.find((h) => h.pluginPaths.some((p) => hasRun(parts, p)));
     if (hit !== undefined) return hit;
   }

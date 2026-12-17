@@ -124,7 +124,7 @@ export async function runDoctorChecks(ctx: ToolContext, adapter: AdapterRow, hos
   const p = projectOrMissing(ctx);
   if ("missing" in p) return noProjectRows(ctx, adapter, host, p.missing);
   const project = p.project;
-  const other = adapter.installMode === "in-process" ? undefined : unsupportedHostOf({ clientName: ctx.clientInfo?.name, bundleDir: host.bundleDir, env }); // D-UNSUPPORTED-HOSTS-1: the host is known and not supported; Pi and OpenCode run in process, so a terminal env var (CURSOR_TRACE_ID) never names another host
+  const other = adapter.installMode === "in-process" ? undefined : unsupportedHostOf({ clientName: ctx.clientInfo?.name, bundleDir: host.bundleDir, worktree: spawnDirOf(ctx), env }); // D-UNSUPPORTED-HOSTS-1: the host is known and not supported; Pi and OpenCode run in process, so a terminal env var (CURSOR_TRACE_ID) never names another host
   let integrityFailed = false;
   let orphan: DbCheck["orphan"] = [];
   const checks: Record<DoctorCheckId, () => DoctorRow | Promise<DoctorRow>> = {
@@ -164,11 +164,17 @@ export async function runDoctorChecks(ctx: ToolContext, adapter: AdapterRow, hos
   return rows;
 }
 
+/** #1556 D-1556-SPAWN-DIR-1: the dir that names the host: the project, or the spawn cwd when no project resolved. */
+function spawnDirOf(ctx: ToolContext): string {
+  const p = projectOrMissing(ctx);
+  return "project" in p ? p.project.worktree : process.cwd();
+}
+
 /** D-1410-DOCTOR-NO-PROJECT-1: the rows when the project did not resolve. Host-wide checks run as usual (D1 git runs in
  *  the spawn cwd, D4 scans home only); D7 FAILs with the missing source; D3, D5, D5b, D8, D9 wait for the project. */
 async function noProjectRows(ctx: ToolContext, adapter: AdapterRow, host: DoctorHost, missing: string): Promise<DoctorRow[]> {
   const env = host.env;
-  const other = adapter.installMode === "in-process" ? undefined : unsupportedHostOf({ clientName: ctx.clientInfo?.name, bundleDir: host.bundleDir, env });
+  const other = adapter.installMode === "in-process" ? undefined : unsupportedHostOf({ clientName: ctx.clientInfo?.name, bundleDir: host.bundleDir, worktree: spawnDirOf(ctx), env });
   const wait = (id: DoctorCheckId) => () => needsProjectRow(id);
   const checks: Record<DoctorCheckId, () => DoctorRow | Promise<DoctorRow>> = {
     D1: () => checkVersion({ bundleSha: BUNDLE_SHA, version: bundleVersion(host.bundleDir), registryUrl: D1_REGISTRY_URL, timeoutMs: DOCTOR_GIT_TIMEOUT_MS, env: buildChildEnv(env), cwd: process.cwd(), signal: ctx.signal, updateCommand: d1UpdateCommand(adapter.id, env, other, ctx.hostMajor) }),
@@ -219,7 +225,7 @@ export async function doctorReply(ctx: ToolContext, host: DoctorHost): Promise<T
   let notes: string[] = [];
   if (failed) {
     try {
-      notes = await writeIssueReport({ unsupported: adapter.installMode === "in-process" ? undefined : unsupportedHostOf({ clientName: ctx.clientInfo?.name, bundleDir: host.bundleDir, env: host.env }), ctx, adapter, env: host.env, bundleDir: host.bundleDir, rows, envLine, table });
+      notes = await writeIssueReport({ unsupported: adapter.installMode === "in-process" ? undefined : unsupportedHostOf({ clientName: ctx.clientInfo?.name, bundleDir: host.bundleDir, worktree: spawnDirOf(ctx), env: host.env }), ctx, adapter, env: host.env, bundleDir: host.bundleDir, rows, envLine, table });
     } catch (err) {
       notes = [`Report file: ${lineOf(err)}`]; // ADR-0010: doctor always answers
     }
