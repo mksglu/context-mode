@@ -60,10 +60,15 @@ export const REPLACE_CHUNK_BYTES = 48; // D-M7-SV-3: was 256; two whole chunks f
 // its own sentence, "Call" comes right before the call, and the ordered read is a note in brackets after it,
 // ([""] in order): the same call with queries:[""]. The line ends on the call, not on a fragment, and it is 2 B
 // shorter than the D-1454-CUT-CUE-1 line: the stub size stays the same or gets smaller.
+// D-1553-LONG-INTENT-1 (#1553): an intent over ECHO_MAX_BYTES is not echoed (D-NO-LOSSY-CUT-2, as the search.mjs twin):
+// the call is the ordered read, queries:[""] (with the asked words when there are some). The more line the selection is
+// budgeted against names such an intent as "...", so an echoed intent took the whole budget and left no output line.
 export function REPLACE_HANDLE_LINE(intent: string, handle: string, bytes: number, prefix = "", asked = ""): string {
-  const queries = asked === "" ? [intent] : [intent, asked];
+  const named = Buffer.byteLength(intent, "utf8") > ECHO_MAX_BYTES ? [] : [intent];
+  const queries = asked === "" ? named : [...named, asked];
   const source = JSON.stringify(handle);
-  return "Cut, " + bytes + " B. Call " + prefix + "ctx_search({queries:[" + queries.map((q) => JSON.stringify(q)).join(",") + "], source:" + source + "}) ([\"\"] in order)";
+  const list = queries.length === 0 ? '""' : queries.map((q) => JSON.stringify(q)).join(",");
+  return "Cut, " + bytes + " B. Call " + prefix + "ctx_search({queries:[" + list + "], source:" + source + "})" + (queries.length === 0 ? " (in order)" : " ([\"\"] in order)");
 }
 // D-1480-STUB-READ-1 (#1480, ADR-0027 FR2 and line 83): the handle line of a whole Read (RANGE_READ_TOOLS; a ranged Read
 // passes whole). It says the file is stored whole and names the ordered read as the one call: queries:[""] gives the
