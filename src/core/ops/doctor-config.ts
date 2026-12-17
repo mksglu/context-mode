@@ -7,7 +7,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import {
   AGENT_ARG, D3_NO_SETUP_FIX, D3_OPENCODE_JSONC_DETAIL, NATIVE_INSTALL, V1_REASON, D3_ROOT_DETAIL, D3_ROOT_FIX, MCP_ARGS_FIELD, MCP_COMMAND_FIELD, PLUGIN_CACHE_DIR_NAME, SERVER_ENTRY_FILE, SERVER_KEY, CODEX_FEATURES_HOOKS_KEY, CONFIG_TOML_FILE, D3_DETAIL, D3_PARTS, D4_REASON_JOIN,
-  D5B_DETAIL, D5B_FIX, D5B_OPENCODE_DETAIL, D5B_OPENCODE_FIX, DOCTOR_FIX_UPGRADE, DOCTOR_LABEL, DOCTOR_PASS_DETAIL, HOOK_COMMAND_FIELD, HOOK_COMMAND_SEP,
+  D5B_DETAIL, D5B_FIX, D5B_OPENCODE_DETAIL, D5B_OPENCODE_FIX, DOCTOR_FIX_UPGRADE, DOCTOR_LABEL, DOCTOR_PASS_DETAIL, HOOK_ARGS_FIELD, HOOK_COMMAND_FIELD, HOOK_COMMAND_SEP,
   HOOK_ENTRY_FILE, HOOK_SCRIPT_SEPS, HOOK_GROUP_HOOKS_FIELD, HOOKS_JSON_FILE, HOOK_HOST_FILE, HOOK_MATCHER_FIELD, HOST_CONFIG_DIR_NAME, HOST_NODE_COMMAND, EXE_SUFFIX,
   HOOKS_KEY, MCP_ANY_MATCH, POST_TOOL_USE, KIRO_ACTION_FIELD, KIRO_TOOL_MATCHERS, KIRO_TRIGGER_FIELD, MATCHER_ALT, MATCHER_ANY, MATCHER_CLOSE, MATCHER_OPEN,
   OPENCODE_BASE_CONFIG_FILE, OPENCODE_CONFIG_FILES, OPENCODE_GIT_SPEC, OPENCODE_NPM_SPEC_PREFIX, OPENCODE_MCP_COMMAND_FIELD, OPENCODE_PACKAGE_FIELD, OPENCODE_PLUGIN_KEY, OPENCODE_PLUGIN_PATH, OPENCODE_PLUGINS_KEY, OWN_MCP_ENTRY, OWN_TOOL_PREFIX, REGEX_ESCAPE,
@@ -79,8 +79,15 @@ function splitHead(command: string): { head: string; rest: string } | null {
   return end < 0 ? null : { head: command.slice(0, end), rest: command.slice(end + HOOK_COMMAND_SEP.length) };
 }
 
-function isOwnCommand(command: unknown, agent: AgentId): command is string {
+function isOwnCommand(command: unknown, agent: AgentId, args?: unknown): command is string {
   if (typeof command !== "string") return false;
+  // D-1555-EXEC-FORM-1 (#1555): exec form, "command": "<node>" + "args": ["<dir>/hook.mjs", "--agent", "<id>"]; Claude Code
+  // spawns it with no shell. The one-string form is rebuilt with both parts quoted (as setup writes it), so a space in a
+  // path splits nothing.
+  if (Array.isArray(args)) {
+    if (args.length !== 3 || !args.every((a) => typeof a === "string") || args[1] !== AGENT_ARG || args[2] !== agent) return false;
+    return isOwnCommand(SHELL_QUOTE + command + SHELL_QUOTE + HOOK_COMMAND_SEP + SHELL_QUOTE + args[0] + SHELL_QUOTE + HOOK_COMMAND_SEP + AGENT_ARG + HOOK_COMMAND_SEP + agent, agent);
+  }
   const split = splitHead(command);
   if (split === null) return false;
   const exe = lastSegment(split.head).toLowerCase();
@@ -109,7 +116,7 @@ function ownHooks(block: unknown, shape: string, timeoutKey: string, native: str
     if (!isObject(e)) continue;
     if (shape === "nested" || shape === "zcode") { // zcode: matcher groups (D-HF-ZCODE-SHAPE-1)
       for (const h of list(e[HOOK_GROUP_HOOKS_FIELD])) {
-        if (isObject(h) && isOwnCommand(h[HOOK_COMMAND_FIELD], agent)) {
+        if (isObject(h) && isOwnCommand(h[HOOK_COMMAND_FIELD], agent, h[HOOK_ARGS_FIELD])) {
           out.push({ command: h[HOOK_COMMAND_FIELD] as string, matcher: e[HOOK_MATCHER_FIELD], timeout: h[timeoutKey] });
         }
       }
