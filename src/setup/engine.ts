@@ -201,13 +201,29 @@ function parseFail(_row: CheckRow, file: string, cause?: unknown): string {
 
 // ---------- plan ----------
 
-interface FileEdit { file: string; before: string | undefined; after: string; changes: Change[]; plain?: boolean; format?: HostConfigFormat; }
+/** `changes`: the rows the result shows. `keys`: the key edits --remove undoes, when they are not those rows (a hook file
+ *  shows one row per v1 hook command and records the one `hooks` key edit, D-R144-GW-KEEP-1). */
+interface FileEdit { file: string; before: string | undefined; after: string; changes: Change[]; keys?: Change[]; plain?: boolean; format?: HostConfigFormat; }
 interface Plan { edits: FileEdit[]; cli: string[][]; refresh: string[][]; }
 
 type Json = Record<string, unknown>;
 const isObj = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
 
-/** Rewrite (D4) or drop v1 hook commands in a hooks/settings JSON file; other entries stay as they are. */
+/** Chain one more key editor edit of the same file on an earlier edit in this plan. A key the plan already set keeps its
+ *  first `before`, so --remove undoes both edits at once. */
+function chainEdit(prior: FileEdit, text: string, changes: Change[]): void {
+  prior.after = text;
+  prior.changes.push(...changes);
+  for (const c of prior.keys ? changes : []) {
+    const k = prior.keys!.find((x) => x.path === c.path);
+    if (k) k.after = c.after;
+    else prior.keys!.push({ ...c });
+  }
+}
+
+/** Rewrite (D4) or drop v1 hook commands in a hooks/settings JSON file; other entries stay as they are.
+ *  D-R144-GW-KEEP-1: only the `hooks` value is written (key editor span edit), so every other key keeps its bytes and
+ *  --remove can undo `hooks` alone in a file someone changed after setup (the Gateway env keys in ~/.claude/settings.json). */
 function planHookFile(row: CheckRow, hf: HookFile): FileEdit | undefined {
   const before = readOr(hf.file);
   if (before === undefined) return undefined;
@@ -240,7 +256,11 @@ function planHookFile(row: CheckRow, hf: HookFile): FileEdit | undefined {
       if (list.length === 0) groups.splice(g, 1);
     }
   }
-  return changes.length ? { file: hf.file, before, after: JSON.stringify(doc, null, 2) + "\n", changes } : undefined;
+  if (!changes.length) return undefined;
+  let res;
+  try { res = editHostConfigText(row.id, hf.file, before, "json", [[["hooks"], doc.hooks]]); }
+  catch (e) { if (e instanceof CtxError) throw new Error(parseFail(row, hf.file, e)); throw e; }
+  return { file: hf.file, before, after: res.text, changes, keys: res.edits.map((e) => ({ file: hf.file, ...e })), format: "json" };
 }
 
 // Z-WIN-4 (D-WIN-HOOKMERGE-1): an own hook command is found by a stable marker, not by the full command string. The
@@ -297,7 +317,7 @@ function planJsonKeys(row: CheckRow, edits: FileEdit[], file: string, format: Ho
   catch (e) { if (e instanceof CtxError) throw new Error(parseFail(row, file, e)); throw e; }
   if (!res.edits.length) return;
   const changes = res.edits.map((e) => ({ file, ...e }));
-  if (prior) { prior.after = res.text; prior.changes.push(...changes); }
+  if (prior) chainEdit(prior, res.text, changes);
   else edits.push({ file, before: text, after: res.text, changes, format });
 }
 
@@ -315,7 +335,7 @@ function planCodexTrust(row: CheckRow, edits: FileEdit[], hooksFile: string, fil
   catch (e) { if (e instanceof CtxError) throw new Error(parseFail(row, file, e)); throw e; }
   if (!res.edits.length) return;
   const changes = res.edits.map((e) => ({ file, ...e }));
-  if (prior) { prior.after = res.text; prior.changes.push(...changes); }
+  if (prior) chainEdit(prior, res.text, changes);
   else edits.push({ file, before: text, after: res.text, changes, format: "toml" });
 }
 
@@ -1584,8 +1604,8 @@ class Run {
   }
   /** Back up `raw`, then write `text`. For a key editor edit (`format` set) the entry also keeps a digest of `text` and the
    *  keys it set: --remove then tells a file nobody changed since setup from one the host or the user edited (D-OC2-REMOVE-1). */
-  write(agent: AgentId, file: string, raw: string | undefined, text: string, edit: { format?: HostConfigFormat; changes: readonly Change[] }): void {
-    const keys = edit.format === undefined ? undefined : edit.changes.map((c): KeyEdit => ({ path: String(c.path), before: c.before, after: c.after }));
+  write(agent: AgentId, file: string, raw: string | undefined, text: string, edit: { format?: HostConfigFormat; changes: readonly Change[]; keys?: readonly Change[] }): void {
+    const keys = edit.format === undefined ? undefined : (edit.keys ?? edit.changes).map((c): KeyEdit => ({ path: String(c.path), before: c.before, after: c.after }));
     this.record({ agent, file, existed: raw !== undefined, ...(keys ? { wrote: digest(text), format: edit.format, keys } : {}) }, raw);
     atomicWrite(file, text);
   }
