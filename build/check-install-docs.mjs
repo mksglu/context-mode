@@ -20,6 +20,8 @@
 // {env:HOME}, /Users/, /home/, C:\Users); a line in a shell or unlabelled fence is at most 100 chars. checkSimplePages: a
 // README names `npm i -g context-mode` and `context-mode setup` as two fenced lines; an agent page <id>.md names
 // `context-mode setup --agents <id>` (or the two lines), `context-mode setup --print <id>` and `context-mode setup --remove --agents <id>`.
+// D-INSTALL-GUARD-1, checkInstallMd: the root install.md copies each agent's install and remove lines from docs/install, carries
+// the Private AI Gateway guard line and the ~/.context-mode warning; the default run checks it.
 // Usage: node build/check-install-docs.mjs [dir]   (default: docs/install). Prints "PASS|FAIL install-docs <n> files"; exit 1 on FAIL.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
@@ -176,13 +178,53 @@ export function fencedBlocks(text) {
   return blocks;
 }
 
-/** The "## Install" section of a page: from its heading to the next "## " heading. */
-export function installSection(text) {
-  const start = text.indexOf("\n## Install\n");
+/** The "## <heading>" section of a page: from its heading to the next "## " heading. */
+export function pageSection(text, heading) {
+  const start = text.indexOf(`\n## ${heading}\n`);
   if (start < 0) return "";
   const rest = text.slice(start + 1);
   const end = rest.indexOf("\n## ", 3);
   return end < 0 ? rest : rest.slice(0, end);
+}
+
+/** The "## Install" section of a page: from its heading to the next "## " heading. */
+export const installSection = (text) => pageSection(text, "Install");
+
+// D-INSTALL-GUARD-1 (handoff Leak 5, P0.2): the root install.md is the file an agent reads when it is handed the GitHub
+// link. It names this repo as the Local OSS Plugin and copies each agent's own install and remove lines from docs/install,
+// so a fenced line there must be a fenced line of a docs/install page, and the first Install block and the first Remove
+// block of each agent page must be in it. The Private AI Gateway command stands only on the guard line and on the removal
+// line (disconnect, then logout). Never delete ~/.context-mode: both products keep files there. Plain string search, no regex.
+export const INSTALL_GUARD = "Never run `npx @context-mode/cli` unless the user explicitly asked for the Private AI Gateway (hosted or self-hosted).";
+export const KEEP_HOME = "Never run `rm -rf ~/.context-mode`";
+const GATEWAY_CMD = "npx @context-mode/cli";
+
+/** installText: the root install.md. pages: { docs/install file name: text }. Each gap, as a line. */
+export function checkInstallMd(installText, pages) {
+  const bad = [];
+  if (!installText.includes(INSTALL_GUARD)) bad.push(`install.md needs the guard line: ${INSTALL_GUARD}`);
+  if (!installText.includes(KEEP_HOME)) bad.push(`install.md needs the ~/.context-mode warning: ${KEEP_HOME}`);
+  const mine = new Set(fencedBlocks(installText).flat());
+  const known = new Set(Object.values(pages).flatMap((t) => fencedBlocks(t).flat()));
+  for (const line of mine) if (!known.has(line)) bad.push(`install.md fenced line is in no docs/install page: ${line}`);
+  for (const [name, text] of Object.entries(pages)) {
+    if (path.basename(name) === "README.md") continue;
+    for (const heading of ["Install", "Remove"]) {
+      const block = fencedBlocks(pageSection(text, heading))[0] ?? [];
+      if (block.length === 0) bad.push(`${name} has no ${heading} block to copy into install.md`);
+      for (const line of block) if (!mine.has(line)) bad.push(`install.md lacks the ${heading} line of ${name}: ${line}`);
+    }
+  }
+  installText.split("\n").forEach((line, i) => {
+    if (!line.includes(GATEWAY_CMD)) return;
+    const count = line.split(GATEWAY_CMD).length - 1;
+    if (count === 1 && line.includes(INSTALL_GUARD)) return;
+    const off = line.indexOf(`${GATEWAY_CMD} disconnect`);
+    const out = line.indexOf(`${GATEWAY_CMD} logout`);
+    if (count === 2 && off >= 0 && out > off) return;
+    bad.push(`install.md:${i + 1} the Private AI Gateway command may stand only on the guard line or as disconnect, then logout: ${line.trim().slice(0, 100)}`);
+  });
+  return bad;
 }
 
 // D-OC2-NATIVE-CMD-1: OpenCode 2 (@opencode/cli 2.2.5) installs with `opencode plugin add context-mode`, updates with
@@ -267,16 +309,16 @@ function walk(dir, exts, out = []) {
   return out;
 }
 
-/** Docs a user may copy an install command from: README, CONTRIBUTING, docs/*.md, docs/install/**, skills/**. */
+/** Docs a user may copy an install command from: README, install.md, CONTRIBUTING, docs/*.md, docs/install/**, skills/**. */
 export function docFiles(repo) {
-  const top = ["README.md", "CONTRIBUTING.md"].map((f) => path.join(repo, f)).filter(existsSync);
+  const top = ["README.md", "install.md", "CONTRIBUTING.md"].map((f) => path.join(repo, f)).filter(existsSync);
   const docs = readdirSync(path.join(repo, "docs")).filter((f) => f.endsWith(".md")).sort().map((f) => path.join(repo, "docs", f));
   return [...top, ...docs, ...walk(path.join(repo, "docs", "install"), [".md"]), ...walk(path.join(repo, "skills"), [".md"])];
 }
 
 /** Files that must not name v1. */
 export function v1FreeFiles(repo) {
-  const top = ["README.md", "CONTRIBUTING.md"].map((f) => path.join(repo, f)).filter(existsSync);
+  const top = ["README.md", "install.md", "CONTRIBUTING.md"].map((f) => path.join(repo, f)).filter(existsSync);
   const docs = readdirSync(path.join(repo, "docs")).filter((f) => f.endsWith(".md")).sort().map((f) => path.join(repo, "docs", f));
   return [...top, ...docs, ...walk(path.join(repo, "docs", "install"), [".md"]), ...walk(path.join(repo, "skills"), [".md"]),
     ...walk(path.join(repo, "src", "prompt"), [".md"]), ...walk(path.join(repo, "e2e", "golden", "cli"), [".txt"]), ...walk(path.join(repo, ".github", "ISSUE_TEMPLATE"), [".yml", ".yaml", ".md"])];
@@ -293,6 +335,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     bad.push(...v1FreeFiles(repo).flatMap((f) => checkNoV1(path.relative(repo, f), readFileSync(f, "utf8"))));
     bad.push(...docFiles(repo).flatMap((f) => checkSimpleLines(path.relative(repo, f), readFileSync(f, "utf8"))));
     const pages = Object.fromEntries(readdirSync(DIR).filter((f) => f.endsWith(".md")).map((f) => [f, readFileSync(path.join(DIR, f), "utf8")]));
+    // D-INSTALL-GUARD-1: the root install.md, the agent install file, against the docs/install pages.
+    const installMd = readFileSync(path.join(repo, "install.md"), "utf8");
+    bad.push(...checkLines("install.md", installMd), ...checkInstallMd(installMd, pages));
+    files.push("install.md");
     pages["../../README.md"] = readFileSync(readme, "utf8"); // root README: same two-command rule
     bad.push(...checkSimplePages(pages));
     bad.push(...checkNativePages(pages));

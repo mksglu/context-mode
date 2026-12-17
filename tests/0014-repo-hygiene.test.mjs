@@ -1949,7 +1949,8 @@ describe("ADR-0015 repo: README thesis, links and figures (D-README-THESIS-1)", 
     assert.ok(intro.includes("](docs/install/README.md)"), "the Install guide link stays in the repo");
     assert.ok(!intro.includes("contextmode.ai/docs/engine/install"), "the Install intro has no website install guide link");
     assert.ok(intro.includes("](docs/install/README.md#uninstall)"), "the Install intro links the Uninstall steps");
-    assert.ok(intro.includes("Never run `rm -rf ~/.context-mode`"), "the Install intro warns: never rm -rf ~/.context-mode");
+    // Owner 2026-11-01 (positive wording, the NEG word list above): the README says keep, install.md and docs/install say never rm -rf.
+    assert.ok(intro.includes("Keep `~/.context-mode` when you uninstall"), "the Install intro says to keep ~/.context-mode");
     assert.ok(!install.includes("npx @context-mode/cli"), "the Install section holds no Gateway command");
     // Each fence that holds the Gateway command follows a line that names it as the Private AI Gateway setup.
     let fences = 0;

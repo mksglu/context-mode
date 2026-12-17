@@ -134,7 +134,9 @@ const ALLOWED_FILES = [
   // v2 user docs outside docs/architecture and docs/install (cleanup-plan §2).
   "docs/how-it-works.md", "docs/tools.md", "docs/algorithms.md", "docs/performance.md", "docs/UPSTREAM-CREDITS.md",
   // Root files.
-  "README.md", "CONTRIBUTING.md", "LICENSE", "stats.json", "package.json", "tsconfig.json", ".gitignore", ".gitattributes",
+  "README.md", "CONTRIBUTING.md", "LICENSE", "stats.json",
+  "install.md", // D-INSTALL-GUARD-1: the agent install file. Not an instruction file (no agent loads it), so GS5 holds.
+  "package.json", "tsconfig.json", ".gitignore", ".gitattributes",
   ...MAIN_TREE_FILES,
 ];
 
