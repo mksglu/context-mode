@@ -1769,6 +1769,34 @@ exit 0`);
     assert.ok(doc.agents[0].reason.startsWith("codex cannot load its config.toml: fix the setting codex names"), doc.agents[0].reason);
   });
 
+  // #1557 (opencode, win32-x64, 2.2.21, fingerprint 5d828cb4d20a): "opencode FAIL (rolled back) | list: opencode --version
+  // printed no version: This version of ~\\AppData\\Roaming\\npm\\node_modules\\opencode-ai\\bin\\opencode.exe is not compatible with
+  // the version of Windows you're running. ...". That is Windows' own text for an exe it cannot run (ERROR_EXE_MACHINE_TYPE_
+  // MISMATCH): the OpenCode binary itself does not start, so no opencode command works. SKIPPED with the reinstall of the
+  // package the path names (opencode-ai is 1.19, @opencode/cli is 2.x), the host's line, nothing written.
+  const WIN_NOT_COMPATIBLE = (exe) => `This version of ${exe} is not compatible with the version of Windows you're running. Check your computer's system information and then contact the software publisher.`;
+  for (const [pkg, fix] of [["opencode-ai", "npm install -g opencode-ai@latest"], ["@opencode\\cli", "npm install -g @opencode/cli@latest"]]) {
+    test(`[#1557] setup and doctor: an opencode whose ${pkg} exe Windows cannot run is SKIPPED with ${fix} and Windows' line, nothing written (D-SETUP-HOST-BROKEN-1)`, SKIP_SH_1413, async (t) => {
+      const s = sandbox(t);
+      const exe = `C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\${pkg}\\bin\\opencode.exe`;
+      const f = path.join(s.root, "opencode.win");
+      writeFileSync(f, WIN_NOT_COMPATIBLE(exe) + "\n");
+      fakeBin(s.root, "opencode", `cat "${f}"; exit 1`);
+      const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["opencode"], runId: "r" });
+      const a = res.agents[0];
+      assert.equal(a.status, "SKIPPED", JSON.stringify(a, null, 2));
+      assert.equal(a.rolledBack, undefined, JSON.stringify(a, null, 2));
+      assert.ok(a.reason.startsWith(`host broken: run ${fix} (`), a.reason);
+      assert.ok(a.reason.includes("is not compatible with the version of Windows"), `the reason holds Windows' own line: ${a.reason}`);
+      assert.equal(a.fix, undefined, `no setup fix line, setup again would loop: ${a.fix}`);
+      assert.equal(res.exitCode, 0);
+      assert.equal(existsSync(path.join(s.home, ".config", "opencode", "opencode.json")), false, "nothing written for a host that cannot start");
+      const doc = await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["opencode"] });
+      assert.equal(doc.agents[0].status, "SKIPPED", JSON.stringify(doc.agents[0], null, 2));
+      assert.ok(doc.agents[0].reason.startsWith(`host broken: run ${fix} (`), doc.agents[0].reason);
+    });
+  }
+
   // #1475 (Windows, node 24.20.0, @openai/codex 0.175.0, @google/gemini-cli 0.73.0): setup said "codex FAIL list: codex
   // mcp get context-mode --json does not find context-mode: file:///C:/.../codex.js:108 throw new Error( ^ (rolled back)"
   // and "gemini FAIL gemini extensions link <pkg> --consent exited 1: node:internal/modules/cjs/loader:1568 ...", each
