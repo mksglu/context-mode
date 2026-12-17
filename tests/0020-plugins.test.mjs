@@ -15,7 +15,7 @@ import { closeDb, openDb } from "../src/core/store/db.ts";
 import { DatabaseSync } from "node:sqlite";
 import { readSessionEvents } from "../src/core/journal/read.ts";
 import { INSTRUCTIONS } from "../src/entries/server.ts";
-import { RESUME_HINT } from "../src/core/contracts/constants.ts";
+import { RESUME_HINT, ECHO_MAX_BYTES } from "../src/core/contracts/constants.ts";
 import { setTimeout as sleep } from "node:timers/promises";
 
 // Serial: opencode-ported, pi-ops-ported and pi-search-whole-line set process.env.HOME in before()/after(); a concurrent describe would see the wrong HOME.
@@ -1107,6 +1107,62 @@ describe("ADR-0020 plugins", () => {
       }
       assert.ok(text.includes(FATAL), "the whole FATAL line comes back:\n" + text);
       assert.equal(text.split(FATAL).length - 1, 1, "one hit for one matching line:\n" + text);
+    });
+  });
+
+  describe("ADR-0027 replace stub of a long command (#1553)", () => {
+    // #1553 (omp 2.2.21, win32-x64): a multi-step Bash command over ECHO_MAX_BYTES (256 B) with a 6 KB output came back as
+    // the handle line alone: "Cut, 6094 B. Call ctx_search(...)", no output line. The handle line echoed the whole command
+    // as its query, while the more line it is budgeted against names a command over 256 B as "..." (D-NO-LOSSY-CUT-2), so
+    // the selection budget fell to 0. The search.mjs twin already names such a command by "" (the ordered read).
+    let root;
+    let repo;
+    let oldHome;
+    before(() => {
+      root = realpathSync(mkdtempSync(join(tmpdir(), "cm-omp-long-")));
+      repo = join(root, "repo");
+      mkdirSync(repo);
+      execFileSync("git", ["init", "-q", repo]);
+      oldHome = process.env.HOME;
+      process.env.HOME = root; process.env.USERPROFILE = root;
+    });
+    after(() => {
+      process.env.HOME = oldHome;
+      try { rmSync(root, { recursive: true, force: true, maxRetries: 3 }); } catch (err) { if (process.platform !== "win32") throw err; }
+    });
+
+    test("omp: a Bash command over 256 B keeps the selection of a short one; the handle line names the ordered read, not the command (#1553)", async () => {
+      const lines = ["api8000=000", "FAILED: curl api8000=000", "cap=0"];
+      for (let i = 0; lines.join("\n").length < 6000; i++) lines.push(`vite transforming (${i}) src/components/Widget${i}.tsx ok`);
+      lines.push("build=0");
+      const text = lines.join("\n");
+      const base = "cd /repo && curl -s -o /dev/null -w \"api8000=%{http_code}\\n\" http://127.0.0.1:8000/api/regs/functions; node script.cjs 2>&1 | tail -3; echo cap=$?; (cd app && npm run build) && node build.cjs; echo build=$?";
+      const stubOf = async (command, id) => {
+        const handlers = new Map();
+        const tools = new Map();
+        piEntry.hostExtension({ on: (n, f) => handlers.set(n, f), registerTool: (t) => tools.set(t.name, t) }, "omp");
+        const ctx = { cwd: repo, sessionManager: { getSessionId: () => "omp-long-" + id } };
+        await handlers.get("before_agent_start")({ systemPrompt: "" }, ctx);
+        const call = { toolName: "bash", toolCallId: "c-" + id, input: { command } };
+        await handlers.get("tool_call")(call, ctx);
+        const out = await handlers.get("tool_result")({ ...call, content: [{ type: "text", text }], isError: false }, ctx);
+        return { stub: out.content[0].text, search: tools.get("ctx_search") };
+      };
+      const short = (await stubOf(base, "short")).stub;
+      const long = base + "; echo " + "step-".repeat(30);
+      assert.ok(Buffer.byteLength(base) <= ECHO_MAX_BYTES && Buffer.byteLength(long) > ECHO_MAX_BYTES);
+      const { stub, search } = await stubOf(long, "long");
+      const cut = stub.lastIndexOf("Cut, ");
+      const body = stub.slice(0, cut);
+      assert.ok(body.trim() !== "", "the long command keeps a selection:\n" + stub);
+      assert.equal(body, short.slice(0, short.lastIndexOf("Cut, ")), "the same selection as the short command");
+      const line = stub.slice(cut);
+      assert.ok(!line.includes("step-step-"), "the command over 256 B is not echoed: " + line);
+      const source = JSON.parse(line.slice(line.indexOf("source:") + 7, line.indexOf("})")));
+      assert.ok(line.includes('ctx_search({queries:[""], source:' + JSON.stringify(source) + "})"), line);
+      assert.ok(Buffer.byteLength(stub) < Buffer.byteLength(long), "the stub is smaller than the command it no longer echoes");
+      const back = (await search.execute("c-read", { queries: [""], source })).content[0].text;
+      assert.ok(back.includes("FAILED: curl api8000=000\ncap=0"), "the ordered read gives the output back in order:\n" + back.slice(0, 400));
     });
   });
 
