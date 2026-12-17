@@ -274,7 +274,8 @@ function trigramMatch(q: string): string {
 }
 
 // Levenshtein distance with a cut-off: returns max + 1 when the distance is over max.
-function editDistance(a: string, b: string, max: number): number {
+// a and b are strings or code-point arrays (typoTerms passes an array only for a word with a letter outside the BMP).
+function editDistance(a: string | readonly string[], b: string | readonly string[], max: number): number {
   if (Math.abs(a.length - b.length) > max) return max + 1;
   let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
   for (let i = 1; i <= a.length; i++) {
@@ -334,10 +335,12 @@ function typoTerms(db: DbHandle, words: string[]): string[] | null {
   // (same candidates, same term order as one read per stem).
   const near = stmt(db.raw, "SELECT term, doc, length(term) AS n FROM chunks_vocab WHERE length(term) BETWEEN ? AND ?");
   const stems = queryStems(words.join(" "));
-  const miss = stems.map((stem) => has.get(stem) === undefined && [...stem].length >= TYPO_MIN_LEN);
+  // Lengths in code points: the length(term) window below counts characters, not UTF-16 units.
+  const lens = stems.map((stem) => [...stem].length);
+  const miss = stems.map((stem, i) => has.get(stem) === undefined && lens[i] >= TYPO_MIN_LEN);
   if (!miss.includes(true)) return null;
-  const lens = stems.filter((_, i) => miss[i]).map((stem) => stem.length);
-  const rows = near.all(Math.min(...lens) - TYPO_MAX_DIST, Math.max(...lens) + TYPO_MAX_DIST) as unknown as Array<{ term: string; doc: number; n: number }>;
+  const missLens = lens.filter((_, i) => miss[i]);
+  const rows = near.all(Math.min(...missLens) - TYPO_MAX_DIST, Math.max(...missLens) + TYPO_MAX_DIST) as unknown as Array<{ term: string; doc: number; n: number }>;
   let changed = false;
   const out: string[] = [];
   stems.forEach((stem, i) => {
@@ -346,10 +349,12 @@ function typoTerms(db: DbHandle, words: string[]): string[] | null {
       return;
     }
     let best: { term: string; d: number; doc: number } | null = null;
+    // A letter outside the BMP is two UTF-16 units but one character to length(term): compare code points then.
+    const a = stem.length === lens[i] ? stem : [...stem];
     for (const r of rows) {
       const n = Number(r.n);
-      if (n < stem.length - TYPO_MAX_DIST || n > stem.length + TYPO_MAX_DIST) continue;
-      const d = editDistance(stem, r.term, TYPO_MAX_DIST);
+      if (n < lens[i] - TYPO_MAX_DIST || n > lens[i] + TYPO_MAX_DIST) continue;
+      const d = editDistance(a, r.term.length === n ? r.term : [...r.term], TYPO_MAX_DIST);
       if (d > TYPO_MAX_DIST) continue;
       if (best === null || d < best.d || (d === best.d && (r.doc > best.doc || (r.doc === best.doc && r.term < best.term)))) {
         best = { term: r.term, d, doc: Number(r.doc) };
