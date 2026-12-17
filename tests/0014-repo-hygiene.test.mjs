@@ -182,6 +182,7 @@ describe("ADR-0015 repo: removed-file gate (allow-list)", () => {
     ".claude/settings.json": "{}", ".claude-plugin/plugin.json": "{}", ".codex-plugin/mcp.json": "{}",
     ".agents/plugins/marketplace.json": "{}",
     "README.md": "x", "CONTRIBUTING.md": "x", "LICENSE": "x", "tsconfig.json": "{}", ".gitignore": "x", ".gitattributes": "x",
+    "install.md": "x", // D-INSTALL-GUARD-1: the agent install file at the repo root
   };
 
   test("allow-list: the whole target tree passes (every allowed class)", () => {
@@ -207,6 +208,14 @@ describe("ADR-0015 repo: removed-file gate (allow-list)", () => {
       "docs/platform-support.md", "hooks/pretooluse.mjs", "scripts/heal-installed-plugins.mjs", "src/adapters/base.ts",
       "src/adapters/claude-code/index.ts", "src/store.ts", "stray.txt", "tests/adapters/a.test.ts",
     ].map((p) => OUT + p));
+  });
+
+  // D-INSTALL-GUARD-1: install.md is allowed at the root, but no instruction file is (GS5, ADR-0023 rule 5): the repo root is
+  // the Gemini and Qwen extension root, and Qwen loads a root AGENTS.md into every session of a non-marketplace install.
+  test("allow-list: a root AGENTS.md still fails (GS5, ADR-0023 rule 5, D-INSTALL-GUARD-1)", () => {
+    const r = run(fixture({ ...ALLOWED, "AGENTS.md": "x" }));
+    assert.equal(r.status, 1);
+    assert.deepEqual(r.lines.filter((l) => l.includes("AGENTS.md")), ["check-removed: still present: AGENTS.md"]);
   });
 
   test("allow-list: near-miss prefixes are not allowed (src/core-v1/, testsx/, scripts/gate.mjs.bak)", () => {
@@ -1904,7 +1913,8 @@ describe("ADR-0015 repo: README thesis, links and figures (D-README-THESIS-1)", 
     assert.ok(!readme.includes("#already-installed-from-github"), "no switch link: main is the only source");
     // Repo docs links: architecture records only (ADRs, the hook-run record); install guides live on contextmode.ai.
     // D-README-HOW-2: How it works ends with one link to docs/how-it-works.md, the long form of its steps.
-    for (const t of repoDocLinks(readme)) assert.ok(t.startsWith("docs/architecture/") || t === "docs/how-it-works.md", `README links a repo docs page outside docs/architecture: ${t}`);
+    // D-INSTALL-GUARD-1: the install guide and its Uninstall anchor stay in the repo, so an agent that reads the README keeps reading the repo.
+    for (const t of repoDocLinks(readme)) assert.ok(t.startsWith("docs/architecture/") || t === "docs/how-it-works.md" || t === "docs/install/README.md" || t === "docs/install/README.md#uninstall", `README links a repo docs page outside docs/architecture: ${t}`);
     assert.ok(repoDocLinks(readme).some((t) => t.startsWith("docs/architecture/adr/")), "README links an ADR");
     for (const need of ["](bench/README.md", "](CONTRIBUTING.md)"]) assert.ok(readme.includes(need), `README lacks ${need}`);
     assert.ok(out.length <= README_MAX_LINKS, `README has ${out.length} links out; the cap is ${README_MAX_LINKS}`);
@@ -1926,6 +1936,32 @@ describe("ADR-0015 repo: README thesis, links and figures (D-README-THESIS-1)", 
     datedRow("D-README-DWELL-1", "Readme linkleri, oruntulu olsun, organik olsun");
     // D-README-DWELL-1: every contextmode.ai link carries the README UTM source (funnel rule).
     for (const t of out.filter((x) => x.startsWith("https://contextmode.ai"))) assert.ok(t.includes("utm_source=github"), `${t}: lacks utm_source`);
+  });
+
+  test("README points agents at install.md, links the uninstall steps with the ~/.context-mode warning, and labels the Gateway setup (D-INSTALL-GUARD-1)", () => {
+    // Handoff Leak 5 / P1.2: an agent handed the GitHub link must install the Local OSS Plugin with the agent's own command.
+    const readme = readRepo("README.md");
+    const lines = readme.split("\n");
+    assert.ok(lines.slice(3, 6).includes("Agents installing this repo: read [install.md](install.md)."), "the agent line sits right after line 3");
+    const start = readme.indexOf("\n## Install\n");
+    const install = readme.slice(start, readme.indexOf("\n## ", start + 5));
+    const intro = install.slice(0, install.indexOf("<details"));
+    assert.ok(intro.includes("](docs/install/README.md)"), "the Install guide link stays in the repo");
+    assert.ok(!intro.includes("contextmode.ai/docs/engine/install"), "the Install intro has no website install guide link");
+    assert.ok(intro.includes("](docs/install/README.md#uninstall)"), "the Install intro links the Uninstall steps");
+    assert.ok(intro.includes("Never run `rm -rf ~/.context-mode`"), "the Install intro warns: never rm -rf ~/.context-mode");
+    assert.ok(!install.includes("npx @context-mode/cli"), "the Install section holds no Gateway command");
+    // Each fence that holds the Gateway command follows a line that names it as the Private AI Gateway setup.
+    let fences = 0;
+    lines.forEach((l, i) => {
+      if (l.trim() !== "npx @context-mode/cli" || !lines[i - 1].startsWith("```")) return;
+      fences++;
+      let j = i - 2;
+      while (j > 0 && lines[j].trim() === "") j--;
+      assert.ok(lines[j].includes("Private AI Gateway"), `README:${i + 1} Gateway command needs a Private AI Gateway label: ${lines[j]}`);
+    });
+    assert.ok(fences >= 1, "the README shows the Gateway setup once");
+    datedRow("D-INSTALL-GUARD-1", "bizim kurallarimiza gore fixleyelim");
   });
 
   test("README: Gateway screenshots gallery names six existing images and the README holds no email address (D-README-GW-SHOTS-1)", () => {

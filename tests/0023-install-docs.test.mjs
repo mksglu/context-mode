@@ -292,6 +292,74 @@ describe("ADR-0023 native install commands per host", { concurrency: CONC }, () 
     assert.deepEqual(checkPlainCommands(plain), []);
   });
 
+  // D-INSTALL-GUARD-1 (handoff Leak 5, P0.2): an agent handed the GitHub link reads the root install.md. It names this repo
+  // as the Local OSS Plugin, copies each agent's own install and remove lines from docs/install, keeps the Private AI
+  // Gateway command behind a guard line, and says never to delete ~/.context-mode (both products keep files there).
+  const GUARD = "Never run `npx @context-mode/cli` unless the user explicitly asked for the Private AI Gateway (hosted or self-hosted).";
+  const KEEP_HOME = "Never run `rm -rf ~/.context-mode`";
+  const GW_OFF = "`npx @context-mode/cli disconnect`, then `npx @context-mode/cli logout`";
+  const samplePages = {
+    "claude-code.md": "# Claude Code\n\n## Install\n\n```sh\nclaude plugin marketplace add mksglu/context-mode\nclaude plugin install context-mode@context-mode\n```\n\n## Remove\n\n```sh\nclaude plugin marketplace remove context-mode\n```\n",
+    "kiro.md": "# Kiro\n\n## Install\n\n```sh\nnpm i -g context-mode\ncontext-mode setup --agents kiro\n```\n\n## Remove\n\n```sh\ncontext-mode setup --remove --agents kiro\n```\n",
+    "README.md": "# Install\n\n## Uninstall\n\n```sh\ncontext-mode setup --remove\nnpm rm -g context-mode\n```\n",
+  };
+  const sampleInstall = (o = {}) => [
+    "# Install Context Mode (Local OSS Plugin)", "",
+    o.guard ?? GUARD, "That command signs in to a Private AI Gateway account.", "",
+    "## Claude Code", "", "```sh", ...(o.claude ?? ["claude plugin marketplace add mksglu/context-mode", "claude plugin install context-mode@context-mode"]), "```", "",
+    "Remove:", "", "```sh", ...(o.claudeRemove ?? ["claude plugin marketplace remove context-mode"]), "```", "",
+    "## Kiro", "", "```sh", "npm i -g context-mode", "context-mode setup --agents kiro", ...(o.extra ?? []), "```", "",
+    "```sh", "context-mode setup --remove --agents kiro", "```", "",
+    "## Remove", "", "```sh", "context-mode setup --remove", "```", "",
+    o.gwOff ?? `Remove the Private AI Gateway: ${GW_OFF}.`, ...(o.more ?? []),
+    o.home ?? `${KEEP_HOME}: the Local OSS Plugin and the Private AI Gateway CLI both keep files there.`, "",
+  ].join("\n");
+
+  test("install-md: checkInstallMd passes a good sample and fails each gap (D-INSTALL-GUARD-1)", async () => {
+    const { checkInstallMd } = await import("../build/check-install-docs.mjs");
+    assert.equal(typeof checkInstallMd, "function", "build/check-install-docs.mjs exports checkInstallMd");
+    assert.deepEqual(checkInstallMd(sampleInstall(), samplePages), []);
+    const gaps = {
+      "no guard line": { guard: "Use the Gateway when you like." },
+      "no ~/.context-mode warning": { home: "Clean up as you like." },
+      "an agent install line is missing": { claude: ["claude plugin marketplace add mksglu/context-mode"] },
+      "an agent remove line is missing": { claudeRemove: [] },
+      "a fenced line that no docs/install page has": { extra: ["npm i -g context-mode@latest"] },
+      "the Gateway command in a fence": { extra: ["npx @context-mode/cli"] },
+      "logout before disconnect": { gwOff: "Remove the Private AI Gateway: `npx @context-mode/cli logout`, then `npx @context-mode/cli disconnect`." },
+      "the Gateway command on a line that is not the guard or the removal": { more: ["Or run `npx @context-mode/cli` to get the Gateway."] },
+    };
+    for (const [why, o] of Object.entries(gaps)) assert.ok(checkInstallMd(sampleInstall(o), samplePages).length > 0, `${why} must fail`);
+    assert.ok(checkInstallMd(sampleInstall(gaps["an agent install line is missing"]), samplePages).join("\n").includes("claude-code"), "the miss names the agent page");
+  });
+
+  test("install-md: the root install.md names the Local OSS Plugin and carries every agent's own install and remove lines from docs/install (D-INSTALL-GUARD-1)", async () => {
+    const { checkInstallMd } = await import("../build/check-install-docs.mjs");
+    assert.ok(existsSync(path.join(REPO, "install.md")), "the repo root has install.md");
+    const text = read("install.md");
+    assert.equal(text.split("\n")[0], "# Install Context Mode (Local OSS Plugin)");
+    for (const need of [GUARD, KEEP_HOME, GW_OFF, "context-mode setup --remove", "docs/install/README.md#uninstall", "Private AI Gateway"]) assert.ok(text.includes(need), `install.md lacks ${need}`);
+    const pages = Object.fromEntries(readdirSync(path.join(REPO, "docs", "install")).filter((f) => f.endsWith(".md")).map((f) => [f, read("docs", "install", f)]));
+    assert.deepEqual(checkInstallMd(text, pages), []);
+    // Every agent's native install line, word for word (the 11 pages).
+    for (const [id, [install]] of Object.entries(NATIVE)) for (const cmd of install) assert.ok(text.includes(cmd), `install.md lacks ${cmd} (${id})`);
+    for (const id of FALLBACK) assert.ok(text.includes(`context-mode setup --agents ${id}`), `install.md lacks the npm route for ${id}`);
+    // The checker's default run and the simple-line rules cover install.md.
+    assert.ok(docFiles(REPO).map((f) => path.relative(REPO, f)).includes("install.md"), "docFiles includes install.md");
+  });
+
+  test("install-md: the docs/install Uninstall section keeps ~/.context-mode and removes the Gateway with disconnect, then logout (D-INSTALL-GUARD-1)", () => {
+    const text = read("docs", "install", "README.md");
+    const start = text.indexOf("\n## Uninstall\n");
+    assert.ok(start >= 0, "docs/install/README.md has ## Uninstall");
+    const rest = text.slice(start + 1);
+    const section = rest.slice(0, rest.indexOf("\n## ", 3));
+    assert.ok(section.includes(KEEP_HOME), "the Uninstall section warns: never rm -rf ~/.context-mode");
+    const off = section.indexOf("npx @context-mode/cli disconnect");
+    const out = section.indexOf("npx @context-mode/cli logout");
+    assert.ok(off >= 0 && out > off, "the Uninstall section removes the Gateway with disconnect, then logout");
+  });
+
   // Z-WIN-6, D-WIN-ZCODE-HOME-1: ZCode has no Windows page of its own; the install page must say where the files go on Windows.
   test("install-native: the zcode page names the Windows config.json and skills paths and the home rule", () => {
     const text = read("docs", "install", "zcode.md");
@@ -485,7 +553,7 @@ describe("ADR-0023 no v1 text in docs", { concurrency: CONC }, () => {
 
   test("v1-out: the file list covers README, install docs, prompts and issue templates, not benchmarks or docs/architecture", () => {
     const files = v1FreeFiles(REPO).map((f) => path.relative(REPO, f).split(path.sep).join("/"));
-    for (const must of ["README.md", "docs/install/README.md", "docs/install/codex.md", "src/prompt/instructions.md", ".github/ISSUE_TEMPLATE/bug.yml", "e2e/golden/cli/help-main.txt"]) assert.ok(files.includes(must), must);
+    for (const must of ["README.md", "install.md", "docs/install/README.md", "docs/install/codex.md", "src/prompt/instructions.md", ".github/ISSUE_TEMPLATE/bug.yml", "e2e/golden/cli/help-main.txt"]) assert.ok(files.includes(must), must);
     assert.ok(files.every((f) => !f.startsWith("bench/evidence/") && !f.startsWith("docs/architecture/")), files.join(","));
   });
 
