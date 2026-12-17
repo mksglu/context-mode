@@ -376,7 +376,8 @@ describe("PRD-v2 sections 8 and 12: stats and purge (concurrent)", { concurrency
         [top("ctx_index", "216.8 KB", "300 B"), top("hook Bash", "156.3 KB", "421 B"), top("ctx_batch", "117.2 KB", "2.0 KB")].join("\n") + "\n\n"), rep);
       assert.ok(rep.includes("\n  Index and search     3 sources · 144 chunks · 297.9 KB · 1 ctx_search call\n"), rep);
       // D-STATS-FIX-1 (11): the funnel link carries UTM; the repo slug comes from ISSUE_REPO_SLUG.
-      assert.deepEqual(rep.split("\n").slice(-2), ["https://contextmode.ai/?utm_source=ctx_stats&utm_medium=stats&utm_content=footer", "github.com/" + ISSUE_REPO_SLUG]);
+      // D-OSS-GW-LINK-1: the link opens the plugin page (/engine), not the site root that sets up the Private AI Gateway.
+      assert.deepEqual(rep.split("\n").slice(-2), ["https://contextmode.ai/engine?utm_source=ctx_stats&utm_medium=stats", "github.com/" + ISSUE_REPO_SLUG]);
     }));
 
     test("[R8] stats/last-7-days: four cards with spark lines, then one stacked bar per UTC day by way of saving", () => withRoot(async (root) => {

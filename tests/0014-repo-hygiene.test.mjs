@@ -1303,6 +1303,66 @@ describe("ADR-0015 repo: doc facts", () => {
     assert.ok(read("docs/architecture/DEVIATIONS.md").includes("docs/architecture/modules/DEVIATIONS.md"));
     assert.ok(read("docs/architecture/modules/DEVIATIONS.md").includes("docs/architecture/DEVIATIONS.md"));
   });
+
+  // D-OSS-GW-LINK-1 (handoff P0.1, Leak 1, Leak 7): an agent that installs the Local OSS Plugin reads these files. A link
+  // there to the contextmode.ai root or to a Private AI Gateway page (/docs/cli, /pricing) sends it to the Gateway setup.
+  // Plugin links go to /engine or /docs/engine/... instead. plugins/claude-code is the release snapshot: the next release
+  // copies src and the README into it. No regex: plain string scans only.
+  const INSTALL_PATH_FILES = ["README.md", "CONTRIBUTING.md", "package.json", "gemini-extension.json", "qwen-extension.json"];
+  const INSTALL_PATH_DIRS = [".claude-plugin/", ".codex-plugin/", ".agents/", "skills/", "hooks/", "src/", "docs/install/", ".github/ISSUE_TEMPLATE/"];
+  const GATEWAY_ONLY = ["/docs/cli", "/pricing"];
+  // Each contextmode.ai link in a text, as [host-relative path, line]. The path ends at a space, a quote, a bracket or a
+  // backtick; its query and anchor are dropped.
+  function siteLinks(text) {
+    const out = [];
+    const STOP = " \t\n\"'`()<>[],";
+    let at = text.indexOf("contextmode.ai");
+    while (at !== -1) {
+      const before = at === 0 ? "" : text[at - 1];
+      let end = at + "contextmode.ai".length;
+      // A subdomain (console.contextmode.ai) is a separate site; a word that ends in "contextmode.ai" is a separate host.
+      const own = before === "" || before === "/" || STOP.includes(before);
+      while (end < text.length && !STOP.includes(text[end])) end++;
+      if (own) {
+        let p = text.slice(at + "contextmode.ai".length, end);
+        for (const cut of ["?", "#"]) if (p.includes(cut)) p = p.slice(0, p.indexOf(cut));
+        out.push([p, text.slice(0, at).split("\n").length]);
+      }
+      at = text.indexOf("contextmode.ai", end);
+    }
+    return out;
+  }
+
+  test("siteLinks: finds the root, Gateway pages and plugin pages; drops query and anchor; skips subdomains (D-OSS-GW-LINK-1)", () => {
+    const text = 'a "https://contextmode.ai/?utm_source=x" b [d](https://contextmode.ai/docs/engine/doctor#checks)\n' +
+      "c https://console.contextmode.ai and contextmode.ai, then https://contextmode.ai/pricing) e `https://contextmode.ai/docs/cli?x=1`";
+    assert.deepEqual(siteLinks(text), [["/", 1], ["/docs/engine/doctor", 1], ["", 2], ["/pricing", 2], ["/docs/cli", 2]]);
+  });
+
+  test("[D-OSS-GW-LINK-1] no install-path file links the contextmode.ai root or a Gateway-only page", () => {
+    const files = execFileSync("git", ["ls-files"], { cwd: ROOT, encoding: "utf8" }).split("\n").filter((f) =>
+      f !== "" && existsSync(path.join(ROOT, f)) && (INSTALL_PATH_FILES.includes(f) || INSTALL_PATH_DIRS.some((d) => f.startsWith(d)) ||
+        (f.startsWith("docs/") && f.endsWith(".md") && f.indexOf("/", 5) === -1)));
+    assert.ok(files.includes("README.md") && files.includes("src/core/contracts/constants.ts") && files.includes("docs/tools.md"), "the scan covers the README, src and docs");
+    const hits = [];
+    for (const f of files) {
+      for (const [p, line] of siteLinks(readRoot(f))) {
+        const page = p.endsWith("/") ? p.slice(0, -1) : p;
+        if (page === "" || GATEWAY_ONLY.some((g) => page === g || page.startsWith(g + "/"))) hits.push(`${f}:${line}: contextmode.ai${p}`);
+      }
+    }
+    assert.deepEqual(hits, [], "link the plugin page (/engine or /docs/engine/...) or the repo");
+  });
+
+  test("[D-OSS-GW-LINK-1] the README line over the Gateway command tells agents to run it only if the user asks for the Private AI Gateway", () => {
+    const lines = readRoot("README.md").split("\n");
+    const fences = [];
+    for (let i = 1; i + 1 < lines.length; i++) if (lines[i] === "npx @context-mode/cli" && lines[i - 1].startsWith("```")) fences.push(i - 1);
+    assert.equal(fences.length, 1, "the README has one Gateway command fence");
+    let above = fences[0] - 1;
+    while (above > 0 && lines[above].trim() === "") above--;
+    assert.ok(lines[above].includes("only if the user asks for the Private AI Gateway"), `the line over the fence frames it for agents: ${lines[above]}`);
+  });
 });
 
 describe("ADR-0015 repo: README agent lines", () => {
