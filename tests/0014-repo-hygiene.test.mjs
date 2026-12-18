@@ -3131,6 +3131,31 @@ describe("ADR-0014 issue flow: fixed-on-main label on push, close on release (D-
     for (const w of ["weekly", "next week", "Weekly"]) assert.ok(!(releaseComment("2.1.11", "pi") + u).includes(w), w);
   });
 
+  // D-RELEASE-COMMENT-CLI-1 (v2.2.22 close run): a setup or doctor report ("<command> FAIL: <agents> (<fp>)") came from the
+  // context-mode CLI, so its fix reaches the reporter through the npm package, not the agent's plugin update. #1551
+  // (`context-mode setup`, codex) got `codex plugin marketplace upgrade context-mode`; #1557 (`context-mode doctor`, an
+  // opencode.exe that does not start) got `opencode plugin update`.
+  test("release comment for a setup or doctor report: update the CLI with npm, then run the same command again", async () => {
+    const { closePlan, MARKER } = await bot();
+    const { CLI_UPDATE_COMMAND } = await import("../src/core/contracts/constants.ts");
+    const L = ["bug", "fixed-on-main"];
+    const issues = [
+      { number: 1551, title: "setup FAIL: codex (f8de2c65a44f)", body: "command: context-mode setup", labels: L, comments: [] },
+      { number: 1557, title: "doctor FAIL: opencode (5d828cb4d20a)", body: "", labels: L, comments: [] },
+      { number: 1537, title: "setup FAIL: copilot-cli, zcode (698c8a2cc733)", body: "", labels: L, comments: [] },
+      { number: 1373, title: "[claude-code] hook fails", body: "", labels: L, comments: [] },
+    ];
+    const live = new Map(issues.map((i) => [i.number, ["abc"]]));
+    const bodies = closePlan({ version: "2.2.22", issues, live, inTag: () => true }).actions.filter((a) => a.op === "comment-create").map((a) => a.body);
+    const head = `${MARKER}\nReleased in v2.2.22. This report came from the context-mode CLI: update it with \`${CLI_UPDATE_COMMAND}\`, then run`;
+    const tail = " again. If it still happens on v2.2.22, please reopen this issue.";
+    assert.equal(CLI_UPDATE_COMMAND, "npm i -g context-mode");
+    assert.equal(bodies[0], head + " `context-mode setup --agents codex`" + tail);
+    assert.equal(bodies[1], head + " `context-mode doctor --agents opencode`" + tail);
+    assert.equal(bodies[2], head + " `context-mode setup`" + tail);
+    assert.ok(bodies[3].includes("claude plugin update context-mode@context-mode"), "an agent's own issue keeps its update command");
+  });
+
   test("close plan against the v2.1.10 tag stub: in-tag fixes close with one comment; later fixes, maintainer comments, no fix skip", async () => {
     const { closePlan, liveFixes, MARKER, namesVersion } = await bot();
     const live = liveFixes(await mainLog());
