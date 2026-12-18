@@ -24,6 +24,7 @@ import { appendEvent } from "../src/core/journal/append.ts";
 import { ownJournal } from "../src/core/journal/own-call.ts";
 import { writeOrSpool } from "../src/core/hooks/spool.ts";
 import { listLiveOwners, removeOwnerPid, writeOwnerPid } from "../src/core/store/owners.ts";
+import { writeHostSession } from "../src/core/store/host-session.ts";
 import { cleanupProject, sweepDeadProjects } from "../src/core/store/cleanup.ts";
 import { ctxStats } from "../src/core/tools/stats.ts";
 import { ctxSearch } from "../src/core/tools/search.ts";
@@ -1497,17 +1498,53 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
     }
   });
 
+  // #1559 D-1559-RETENTION-SESSION-1: the session is tied to a live host by its host record (PRD: a row stays warm while
+  // its session is still open), not by any live owner of the project.
   test("cleanupProject keeps a row whose session is tied to a live owner, regardless of age", async () => {
     const root = mkdtempSync(join(tmpdir(), "cm-cleanup-"));
     const configDir = join(root, "cm-config");
     try {
-      const project = fakeProject(root, "b".repeat(16));
+      const project = fakeProjectUnderConfig(configDir, "b".repeat(16));
       const db = await openDb(project);
       writeOwnerPid(configDir, project.projectKey, "srv-live");
+      writeHostSession(project.projectDir, process.pid, "s1");
       const oldTs = Date.now() - (C.RETENTION_IDLE_DAYS + 10) * C.MS_PER_DAY;
       insertSource(db, { session_id: "s1", accessed_ts: oldTs });
       const result = cleanupProject(db, configDir);
       assert.equal(result.deletedSources, 0);
+      closeDb(db);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // #1559 (Claude Code agents in parallel worktrees of one repo, 2.2.14-2.2.20): one store per repo, and with overlapping
+  // sessions some owner pid was nearly always live, so retention never ran: 3.5 GB in a month, then "database is locked"
+  // and Internal errors. PRD §4: a row stays warm while ITS session is still open. A session is open when a live host
+  // record names it, or when it has a row since the oldest live owner started; the rows of every other session age out
+  // and count against the size cap as with no live owner.
+  test("#1559: with a live owner, retention deletes the expired and over-cap rows of sessions no live host works in, and keeps the open sessions", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-cleanup-1559-"));
+    const configDir = join(root, "cm-config");
+    try {
+      const project = fakeProjectUnderConfig(configDir, "f".repeat(16));
+      const db = await openDb(project);
+      const now = Date.now();
+      writeOwnerPid(configDir, project.projectKey, "srv-live");
+      const ownerFile = join(configDir, "projects", project.projectKey, "owners", "srv-live.pid");
+      utimesSync(ownerFile, new Date(now - 3600_000), new Date(now - 3600_000)); // the live server started an hour ago
+      const old = now - (C.RETENTION_IDLE_DAYS + 10) * C.MS_PER_DAY;
+      insertSource(db, { session_id: "cold-old", accessed_ts: old });
+      insertSource(db, { session_id: "cold-big", bytes_total: C.RETENTION_SIZE_CAP_BYTES, accessed_ts: now - 7200_000 });
+      insertSource(db, { session_id: "hosted", accessed_ts: old });
+      writeHostSession(project.projectDir, process.pid, "hosted");
+      insertSource(db, { session_id: "active", accessed_ts: old });
+      db.raw.prepare("INSERT INTO events(session_id, worktree, agent, kind, turn, created_at, accessed_at) VALUES ('active', 'w', 'claude-code', 'prompt', 1, ?, ?)").run(now, now);
+      insertSource(db, { session_id: "fresh", accessed_ts: now });
+      const result = cleanupProject(db, configDir);
+      const left = db.raw.prepare("SELECT session_id FROM sources ORDER BY session_id").all().map((r) => r.session_id);
+      assert.deepEqual(left, ["active", "fresh", "hosted"], "deleted " + result.deletedSources);
+      assert.equal(result.deletedSources, 2);
       closeDb(db);
     } finally {
       rmSync(root, { recursive: true, force: true });
