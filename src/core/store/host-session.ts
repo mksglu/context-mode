@@ -4,7 +4,7 @@
 // the claude process, which is the server's parent. One small file per host pid: <projectDir>/hosts/<pid>.json, holding
 // {"session": id, "at": epoch ms}. A record older than the server process is another process's (a pid used again).
 // D-CI-PERF-7: node:fs through getBuiltinModule; a static ESM import of node:fs also loads fs/promises, readline and streams.
-const { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } = process.getBuiltinModule("node:fs") as typeof import("node:fs");
+const { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } = process.getBuiltinModule("node:fs") as typeof import("node:fs");
 import { join } from "node:path";
 import { HOST_SESSIONS_DIR_NAME, HOST_SESSION_FILE_EXT } from "../contracts/constants.ts";
 
@@ -66,4 +66,23 @@ function parseRecord(file: string): { session: string | undefined; at: number } 
     // replaced or removed between the stat and the read, or not a record: no session from it
   }
   return { session: undefined, at: Number.NEGATIVE_INFINITY };
+}
+
+/** D-1559-RETENTION-SESSION-1: every host record of the project as {pid, session}, read once (retention at a server start). */
+export function hostSessions(projectDir: string): { pid: number; session: string }[] {
+  let names: string[];
+  try {
+    names = readdirSync(join(projectDir, HOST_SESSIONS_DIR_NAME));
+  } catch {
+    return []; // no SessionStart wrote a record in this project
+  }
+  const out: { pid: number; session: string }[] = [];
+  for (const name of names) {
+    if (!name.endsWith(HOST_SESSION_FILE_EXT)) continue; // a writer's private .tmp name
+    const pid = hostPidOf(name.slice(0, name.length - HOST_SESSION_FILE_EXT.length));
+    if (pid === undefined) continue;
+    const { session } = parseRecord(join(projectDir, HOST_SESSIONS_DIR_NAME, name));
+    if (session !== undefined) out.push({ pid, session });
+  }
+  return out;
 }

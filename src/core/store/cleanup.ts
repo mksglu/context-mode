@@ -23,46 +23,91 @@ import { CtxError } from "../contracts/errors.ts";
 import type { DbHandle } from "../contracts/types.ts";
 import { closeDb, withWrite } from "./db.ts";
 import { setChunkDeletes } from "./fts.ts";
-import { listLiveOwners } from "./owners.ts";
+import { hostSessions } from "./host-session.ts";
+import { isLive, listLiveOwners, liveOwnersSince } from "./owners.ts";
 import { applyMigrations } from "./schema.ts";
 
 /** One retention statement and its bound values; the after-reply worker runs the same list (store/deferred.ts). */
-export interface RetentionStatement { sql: string; args: number[] }
+export interface RetentionStatement { sql: string; args: (number | string)[] }
 
 const GONE = "temp.retention_gone";
 const DELETE_SOURCES = "DELETE FROM sources WHERE id IN (SELECT id FROM " + GONE + ")";
 // Step 4 (D-R4-RETENTION-1: the source bytes and the line units' bytes): after the step 2 ids, the oldest accessed_ts
 // first while the bytes left are over the cap, the same sources the one-by-one loop took.
 // b: the bytes of each id left (a line unit whose source is gone still counts in the total, as before).
-const SIZE_CAP = `WITH b AS (SELECT id, SUM(n) AS n FROM (
+// `where`: which sources the cap may take (D-1559-RETENTION-SESSION-1: under a live owner, only the cold sessions').
+const sizeCap = (where: string): string => `WITH b AS (SELECT id, SUM(n) AS n FROM (
     SELECT id, bytes_total AS n FROM sources UNION ALL SELECT source_id, LENGTH(CAST(body AS BLOB)) FROM line_units
   ) WHERE id NOT IN (SELECT id FROM ${GONE}) GROUP BY id),
 t AS (SELECT COALESCE(SUM(n), 0) AS total FROM b)
 INSERT INTO ${GONE} SELECT id FROM (
   SELECT s.id AS id, t.total - COALESCE(SUM(b.n)
     OVER (ORDER BY s.accessed_ts, s.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS left_bytes
-  FROM b JOIN sources s ON s.id = b.id CROSS JOIN t
+  FROM b JOIN sources s ON s.id = b.id CROSS JOIN t${where}
 ) WHERE left_bytes > ?`;
+
+// D-1559-RETENTION-SESSION-1 (#1559, reported by @keparlak): PRD §4 and ADR-0010 keep a row warm while ITS session is
+// still open, not while any server of the project runs. Many agents in one repo share one store, and some owner pid was
+// nearly always live, so the old project-wide gate never let retention run (3.5 GB in a month). With a live owner, the
+// warm sessions go in a temp table: a session a live host's record names, and a session with a row since the oldest live
+// owner started (sources by idx_sources_accessed; events by a binary search over seq, the rowid, as created_at grows
+// with it, then the rows from there on, NOT INDEXED so the planner takes the rowid range: 0.5 ms on 1M events, where
+// a created_at filter scans them all in 0.9 s). Steps 2 and 4 then take only the other sessions' sources; the size cap still
+// counts every byte, so the cold sessions go first, oldest accessed first.
+const WARM = "temp.retention_warm";
+const NOT_WARM = " session_id NOT IN (SELECT session_id FROM " + WARM + ")";
+const WARM_EVENTS = `WITH RECURSIVE bs(lo, hi) AS (
+  SELECT (SELECT MIN(seq) FROM events), (SELECT MAX(seq) FROM events) + 1
+  UNION ALL
+  SELECT
+    CASE WHEN (SELECT created_at FROM events WHERE seq >= (lo + hi) / 2 ORDER BY seq LIMIT 1) >= ?1 THEN lo ELSE (lo + hi) / 2 + 1 END,
+    CASE WHEN (SELECT created_at FROM events WHERE seq >= (lo + hi) / 2 ORDER BY seq LIMIT 1) >= ?1 THEN (lo + hi) / 2 ELSE hi END
+  FROM bs WHERE lo < hi
+)
+INSERT OR IGNORE INTO ${WARM} SELECT session_id FROM events NOT INDEXED
+WHERE seq >= (SELECT lo FROM bs WHERE lo >= hi) AND created_at >= ?1`;
 
 // D-1524-RETENTION-SET-1 (#1524, reported by @Lcstyle): impl/02 §8.1 as set passes. Steps 2 and 4 put the ids in a temp
 // table; step 3 deletes their chunks, trigram rows and line units with one pass per table, then the source rows.
 // The one-by-one form scanned each FTS table once per expired source (12-18 minutes on a large store).
-export function retentionStatements(now: number): RetentionStatement[] {
+// `warm` (D-1559-RETENTION-SESSION-1): with a live owner, the sessions it keeps out of steps 2 and 4.
+export function retentionStatements(now: number, warm?: { since: number; sessions: string[] }): RetentionStatement[] {
+  const idle = now - RETENTION_IDLE_DAYS * MS_PER_DAY;
+  const select: RetentionStatement[] = warm === undefined
+    ? [
+        { sql: "INSERT INTO " + GONE + " SELECT id FROM sources WHERE accessed_ts < ?", args: [idle] },
+        { sql: sizeCap(""), args: [RETENTION_SIZE_CAP_BYTES] },
+      ]
+    : [
+        { sql: "CREATE TEMP TABLE IF NOT EXISTS retention_warm(session_id TEXT PRIMARY KEY)", args: [] },
+        { sql: "DELETE FROM " + WARM, args: [] },
+        { sql: "INSERT OR IGNORE INTO " + WARM + " SELECT value FROM json_each(?)", args: [JSON.stringify(warm.sessions)] },
+        { sql: "INSERT OR IGNORE INTO " + WARM + " SELECT session_id FROM sources WHERE accessed_ts >= ?", args: [warm.since] },
+        { sql: WARM_EVENTS, args: [warm.since] },
+        { sql: "INSERT INTO " + GONE + " SELECT id FROM sources WHERE accessed_ts < ? AND" + NOT_WARM, args: [idle] },
+        { sql: sizeCap(" WHERE s." + NOT_WARM.slice(1)), args: [RETENTION_SIZE_CAP_BYTES] },
+        { sql: "DROP TABLE " + WARM, args: [] },
+      ];
   return [
     { sql: "CREATE TEMP TABLE IF NOT EXISTS retention_gone(id INTEGER PRIMARY KEY)", args: [] },
     { sql: "DELETE FROM " + GONE, args: [] },
-    { sql: "INSERT INTO " + GONE + " SELECT id FROM sources WHERE accessed_ts < ?", args: [now - RETENTION_IDLE_DAYS * MS_PER_DAY] },
-    { sql: SIZE_CAP, args: [RETENTION_SIZE_CAP_BYTES] },
+    ...select,
     ...setChunkDeletes(GONE).map((sql) => ({ sql, args: [] })),
     { sql: DELETE_SOURCES, args: [] },
     { sql: "DROP TABLE " + GONE, args: [] },
   ];
 }
 
-/** D-M1-11, D-M1-T7-1: the retention of the open project, or none while it has a live owner (a live owner keeps every
- *  session warm: no row maps a session to a server). The server asks before it writes its own owner file. */
+/** D-M1-11, D-M1-T7-1, D-1559-RETENTION-SESSION-1: the retention of the open project. With a live owner, the sessions
+ *  still open stay warm (a live host's record, or a row since the oldest live owner started). The server asks before
+ *  it writes its own owner file. */
 export function retentionPlan(configDir: string, projectKey: string): RetentionStatement[] | undefined {
-  return listLiveOwners(configDir, projectKey).length > 0 ? undefined : retentionStatements(Date.now());
+  const now = Date.now();
+  const since = liveOwnersSince(configDir, projectKey);
+  if (since === undefined) return retentionStatements(now);
+  const projectDir = join(configDir, PROJECTS_DIR_NAME, projectKey);
+  const sessions = hostSessions(projectDir).filter((h) => isLive(h.pid)).map((h) => h.session);
+  return retentionStatements(now, { since, sessions });
 }
 
 /** impl/02 §8.1: row-level retention, all inside one withWrite. The MCP server runs the same statements after its
