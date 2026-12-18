@@ -1122,6 +1122,32 @@ describe("ADR-0007 call shape on every host", () => {
     }
   });
 
+  // #1561 D-1561-EXIT-DRAIN-1 (DeepSeek Harness batch client, 2.2.21 regression from 2.2.20): a client writes initialize,
+  // notifications/initialized and a tools/call, then closes stdin. Since the own-call journal row went to a writer thread
+  // (f9c55474), the call awaits a thread round trip, so stdin 'end' ran first: the transport closed and the guard sent
+  // SIGTERM before the accepted call's reply was written. Every request read before EOF gets its reply, then the exit.
+  test("[D-1561-EXIT-DRAIN-1] a request read before stdin EOF gets its reply before the exit (write, then close stdin)", { timeout: 60000 }, () => {
+    const work = join(root, "eof-drain");
+    mkdirSync(work);
+    execFileSync("git", ["init", "-q", work]);
+    const input = [
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "eof-drain", version: "0" } } },
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      { jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "ctx_search", arguments: { queries: ["marker"] } } },
+      { jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "ctx_index", arguments: { content: "EOF_DRAIN_CANARY", source: "eof-drain" } } },
+    ].map((m) => JSON.stringify(m) + "\n").join("");
+    for (let run = 0; run < 3; run++) {
+      const t0 = Date.now();
+      const r = spawnSync(process.execPath, [join(bundleDir, "server.mjs"), "--agent", "opencode"], {
+        input, cwd: work, encoding: "utf8", timeout: 30000, env: { ...process.env, HOME: root, USERPROFILE: root },
+      });
+      const ms = Date.now() - t0;
+      const ids = r.stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l).id).filter((id) => id !== undefined);
+      assert.deepEqual(ids.sort((a, b) => a - b), [1, 10, 11], `run ${run}: replies ${ids} (stderr ${r.stderr})`);
+      assert.ok(ms < 1000 + C.EXIT_SIGTERM_MS, `run ${run}: exit took ${ms} ms`);
+    }
+  });
+
   // D-WIN-EXIT-1 open item, T-F5 (CI probe run 49312616594: 1 in 350 Windows closes over 2000 ms). The trace of all 4 slow
   // closes: the own-call journal row of a cancelled ctx_execute was in its COMMIT (one WAL fsync, synchronous FULL) when
   // stdin EOF came; that COMMIT took 1.6-4.6 s on the main thread, so 'end' and SIGTERM waited for it. The preload stands
