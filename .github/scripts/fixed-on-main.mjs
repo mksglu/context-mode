@@ -14,7 +14,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
-import { UPGRADE_HOST_COMMAND, OPENCODE1_UPDATE_COMMAND } from "../../src/core/contracts/constants.ts";
+import { CLI_UPDATE_COMMAND, UPGRADE_HOST_COMMAND, OPENCODE1_UPDATE_COMMAND } from "../../src/core/contracts/constants.ts";
 
 export const LABEL = { name: "fixed-on-main", color: "0E8A16", description: "Fix is on main, ships in the next release" };
 export const FIX_TYPES = ["fix", "feat", "perf"];
@@ -28,6 +28,7 @@ const AGENT_HEAD = "### Agent"; // feature.yml dropdown field
 const DOCTOR_ENV = "Environment: "; // ctx_doctor env line: "Environment: context-mode 2.1.9 (sha), agent claude-code"
 const DOCTOR_AGENT = ", agent ";
 const SETUP_FAIL = " fail"; // setup report title (src/cli/commands.ts buildIssueReport): "<command> FAIL: <agents> (<fingerprint>)"
+const REPORT_COMMANDS = ["setup", "doctor"]; // the CLI commands that write that report (D-RELEASE-COMMENT-CLI-1)
 // Names a reporter writes for an agent, lower case, mapped to the agent id (the keys of UPGRADE_HOST_COMMAND).
 export const AGENT_NAMES = [
   ["claude code", "claude-code"], ["claude-code", "claude-code"], ["claude", "claude-code"], ["codex", "codex"],
@@ -247,9 +248,21 @@ export function namesVersion(text, version) {
   return false;
 }
 
-/** The one release comment: version, the agent's own update command, how to reopen. */
-export function releaseComment(version, agent) {
+/** The command of a setup or doctor report title ("<command> FAIL: <agents> (<fp>)", buildIssueReport), else null. */
+export function reportCommand(title = "") {
+  const t = title.trim().toLowerCase();
+  for (const command of REPORT_COMMANDS) if (t.startsWith(command + SETUP_FAIL + ":")) return command;
+  return null;
+}
+
+/** The one release comment: version, the agent's own update command, how to reopen. D-RELEASE-COMMENT-CLI-1: a setup or
+ *  doctor report came from the context-mode CLI, so it names the CLI update, then the same command again. */
+export function releaseComment(version, agent, report = null) {
   const v = "v" + bareVersion(version);
+  if (report) {
+    const again = "context-mode " + report + (agent ? " --agents " + agent : "");
+    return `${MARKER}\nReleased in ${v}. This report came from the context-mode CLI: update it with \`${CLI_UPDATE_COMMAND}\`, then run \`${again}\` again. If it still happens on ${v}, please reopen this issue.`;
+  }
   const cmd = agent ? UPGRADE_HOST_COMMAND[agent] : undefined;
   // D-1482-OC1-UPDATE-1: OpenCode 1.19 reads `plugin update` as the package `update`; the bot cannot see the version.
   const also = agent === "opencode" ? ` (OpenCode 1.19: \`${OPENCODE1_UPDATE_COMMAND}\`)` : "";
@@ -278,7 +291,7 @@ export function closePlan({ version, issues, live, inTag }) {
       continue;
     }
     if (!comments.some((c) => c.body.includes(MARKER) && namesVersion(c.body, version))) {
-      actions.push({ op: "comment-create", issue: i.number, body: releaseComment(version, agentOf(i)) });
+      actions.push({ op: "comment-create", issue: i.number, body: releaseComment(version, agentOf(i), reportCommand(i.title)) });
     }
     actions.push({ op: "label-remove", issue: i.number, name: LABEL.name }, { op: "close", issue: i.number });
   }
