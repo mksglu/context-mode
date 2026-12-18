@@ -357,6 +357,9 @@ export const DENY_RUN_HERE_LINE = "Run it here instead; the full output is index
 export const DENY_TOOL_LABEL = "Tool: ";
 export const DENY_INTENT_DEFAULT = "state what you need";
 export const DENY_EXEC_TOOL = "ctx_execute"; // curl/http/build alternative
+// D-1558-NO-CTX-TOOLS-1 (#1558): the tools a replace (ctx_search) and a redirect (ctx_execute) send the caller to. An
+// in-process host that did not take both gets neither: the output reaches it whole and the call runs.
+export const ROUTE_TOOLS = Object.freeze(["ctx_search", DENY_EXEC_TOOL] as const);
 // WebFetch alternative: index the URL, then search it. impl/08 B1: v2 names only (ctx_index absorbs the retired v1 fetch tool).
 export const DENY_WEBFETCH_TOOLS = Object.freeze(["ctx_index", "ctx_search"] as const);
 

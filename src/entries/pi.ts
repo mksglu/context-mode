@@ -6,11 +6,12 @@
 // reload leaves nothing behind (#983). No console writes: Pi owns the terminal (#868).
 import { z } from "zod/v4";
 import { TOOL_NAME_PREFIX, checkPermission } from "../adapters/pi.ts";
-import { INTERNAL_ERROR_LINE, RESUME_HINT, TOOL_PREFIX_SLOT } from "../core/contracts/constants.ts";
+import { INTERNAL_ERROR_LINE, RESUME_HINT, ROUTE_TOOLS, TOOL_PREFIX_SLOT } from "../core/contracts/constants.ts";
 import { CtxError } from "../core/contracts/errors.ts";
 import type { AgentId } from "../core/contracts/agents.ts";
 import type { HookOutput, ProjectContext, ToolContext, ToolReply } from "../core/contracts/types.ts";
 import { handleHook } from "../core/hooks/dispatch.ts";
+import { logHookError } from "../core/hooks/fallback.ts";
 import { closeHookDbs, hookDbs, withHookDbs } from "../core/hooks/spool.ts";
 import { ownJournal } from "../core/journal/own-call.ts";
 import { resolveProject } from "../core/project/resolve.ts";
@@ -233,15 +234,30 @@ export function hostExtension(pi: PiApi, host: PiHostId = "pi"): void {
     };
   }
 
+  // D-1558-NO-CTX-TOOLS-1 (#1558): each tool registers on its own; a host that fixes its tool list (a Paseo-hosted seat)
+  // throws. The names it took decide the hooks: without ROUTE_TOOLS no replace or redirect names a tool the agent lacks.
+  // #1098: a tool left out registers on the next before_agent_start. The first refusal is logged once (doctor D5).
+  const taken = new Set<string>();
+  let refusalLogged = false;
   function registerTools(): void {
     if (toolsRegistered) return;
-    try {
-      for (const tool of TOOLS) pi.registerTool(piTool(tool));
-      toolsRegistered = true;
-    } catch {
-      // #1098: left unregistered; the next before_agent_start registers again.
+    let refused: unknown;
+    for (const tool of TOOLS) {
+      if (taken.has(tool.name)) continue;
+      try {
+        pi.registerTool(piTool(tool));
+        taken.add(tool.name);
+      } catch (err) {
+        refused ??= err;
+      }
+    }
+    toolsRegistered = taken.size === TOOLS.length;
+    if (refused !== undefined && !refusalLogged) {
+      refusalLogged = true;
+      logHookError(env, agent, "register-tools", refused);
     }
   }
+  const routed = (): Record<string, false> => (ROUTE_TOOLS.every((n) => taken.has(n)) ? {} : { ctxTools: false });
 
   // impl/12 §3.3: SessionStart (startup, or compact after a session_compact), then the system prompt.
   pi.on("before_agent_start", async (event, ctx) => {
@@ -289,7 +305,7 @@ export function hostExtension(pi: PiApi, host: PiHostId = "pi"): void {
   // impl/12 §3.4: allow returns nothing; a deny is Pi's {block, reason} (impl/10 §10).
   pi.on("tool_call", async (event, ctx) => {
     identify(ctx);
-    const out = await hook({ type: "tool_call", toolName: event.toolName, toolCallId: event.toolCallId, input: event.input }, turn, ctx);
+    const out = await hook({ type: "tool_call", toolName: event.toolName, toolCallId: event.toolCallId, input: event.input, ...routed() }, turn, ctx);
     return checkPermission(out);
   });
 
@@ -301,7 +317,7 @@ export function hostExtension(pi: PiApi, host: PiHostId = "pi"): void {
     const out = await hook({
       type: "tool_result", toolName: event.toolName, toolCallId: event.toolCallId, input: event.input,
       content: textOf(event.content), isError: event.isError === true,
-      keep: excludedTools(pi, host).includes(str(event.toolName)),
+      keep: excludedTools(pi, host).includes(str(event.toolName)), ...routed(),
     }, turn, ctx);
     if (out.stdout === "") return undefined;
     const patch: PiResultPatch = { content: [{ type: "text", text: out.stdout }] };

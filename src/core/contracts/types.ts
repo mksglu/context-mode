@@ -14,6 +14,7 @@ export interface CanonicalHookEvent {
   agentId?: string;        // subagent marker; presence = subagent (Q23)
   agentType?: string;      // selects tool-set row only
   agentTools?: string[];   // in-process hosts (OpenCode 2): the agent's tool set read at spawn time (ADR-0016 l.23, #1348)
+  ctxTools?: false;        // in-process hosts (Pi, OMP): the host did not take ROUTE_TOOLS, so no replace or redirect (#1558)
   source?: "startup" | "resume" | "clear" | "compact"; // SessionStart
   prompt?: string;         // UserPromptSubmit
   tool?: ToolCall;         // Pre/PostToolUse

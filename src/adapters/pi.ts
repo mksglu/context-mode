@@ -63,6 +63,7 @@ export function decode(raw: unknown): CanonicalHookEvent {
     if (typeof p.toolCallId === "string") ev.tool.callId = p.toolCallId;
   }
   if (row.event === "PostToolUse") ev.result = readResult(p);
+  if (p.ctxTools === false) ev.ctxTools = false; // D-1558-NO-CTX-TOOLS-1: the entry names a host that refused ROUTE_TOOLS
   if (typeof p.turn === "number") ev.turn = p.turn;
   return ev;
 }

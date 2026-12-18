@@ -425,6 +425,9 @@ async function preToolUse(ev: CanonicalHookEvent, row: AdapterRow, project: Proj
     if (subCase === "B" && tool !== undefined && isShell(tool, row)) decision = caseB(ev, row, decision0, userDeny);
     else if (subCase !== "A" && runs) decision = ALLOW;
   }
+  // D-1558-NO-CTX-TOOLS-1 (#1558): a redirect names ctx_execute; a host that did not take it runs the call. The user's own
+  // rules stay (D-M3-H2-5).
+  if (decision.kind === "deny" && ev.ctxTools === false && !isUserPolicyDeny(decision.reason, row)) return ALLOW;
   return decision; // no PreToolUse hint, so no throttle marker and no DB touch (D-M7-RR-2)
 }
 
@@ -571,6 +574,9 @@ async function postReplace(ev: CanonicalHookEvent, row: AdapterRow, project: Pro
   // ADR-0001: one path per row, no runtime fallback. A row with no replace channel gets no replace decision on
   // any path, the subagent one too (D-STATS-RET-2): its encoder drops it, so the model gets the whole output.
   if (!hasReplace(row)) return ALLOW;
+  // D-1558-NO-CTX-TOOLS-1 (#1558, as D-1382-NO-ROUTE-1): a host that did not take ctx_search has no call that opens the
+  // handle, so the replace is a dead end: the output reaches it whole.
+  if (ev.ctxTools === false) return ALLOW;
   // D-CC-POINTER-1 (#1342, ADR-0016 line 16): every caller keeps the same replace budget; case A is no passthrough.
   // The pointer names only what the caller can call: ctx_search for the main session and case A, the plain
   // SUBAGENT_HANDLE_LINE for case B and C. D-CC-POINTER-4: the subagent label carries the call id, as mainLabel does.

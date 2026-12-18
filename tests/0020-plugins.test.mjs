@@ -751,14 +751,14 @@ describe("ADR-0020 plugins", () => {
       assert.ok(out.systemPrompt.startsWith("base\n\n") && out.systemPrompt.includes(INSTRUCTIONS));
     });
 
+    // D-1558-NO-CTX-TOOLS-1: each tool registers on its own, so one refusal no longer drops the tools after it.
     test("before_agent_start: a registerTool failure is retried on the next turn (#1098)", async () => {
-      const { pi, handlers, tools } = fakePi({ failRegister: { n: 2 } }); // #1435: load and turn 1 both fail
+      const { TOOLS } = await import("../src/core/tools/registry.ts");
+      const { pi, handlers, tools } = fakePi({ failRegister: { n: 2 } }); // the first two registrations at load fail
       piExtension(pi);
-      assert.equal(tools.size, 0, "the load registration failed");
+      assert.equal(tools.size, TOOLS.length - 2, "the load registration left the two refused tools out");
       await handlers.get("before_agent_start")({ systemPrompt: "" }, ctxFor("s3"));
-      assert.equal(tools.size, 0);
-      await handlers.get("before_agent_start")({ systemPrompt: "" }, ctxFor("s3"));
-      assert.ok(tools.size > 0, "the next before_agent_start registers again");
+      assert.equal(tools.size, TOOLS.length, "the next before_agent_start registers the refused tools again");
     });
 
     test("tool_call: an ordinary bash command and a read are allowed (undefined, no block)", async () => {
