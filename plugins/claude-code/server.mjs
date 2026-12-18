@@ -7,7 +7,7 @@ var __export = (target, all) => {
 
 // src/entries/server.ts
 import { createHash as createHash2, randomUUID } from "node:crypto";
-import { existsSync as existsSync24, lstatSync as lstatSync3, readdirSync as readdirSync11, realpathSync as realpathSync12, rmSync as rmSync9 } from "node:fs";
+import { existsSync as existsSync24, lstatSync as lstatSync3, readdirSync as readdirSync12, realpathSync as realpathSync12, rmSync as rmSync9 } from "node:fs";
 import { dirname as dirname14, join as join27 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 
@@ -28326,6 +28326,8 @@ var DENY_WHAT = Object.freeze({
   build: "This build command",
   webfetch: "WebFetch"
 });
+var DENY_EXEC_TOOL = "ctx_execute";
+var ROUTE_TOOLS = Object.freeze(["ctx_search", DENY_EXEC_TOOL]);
 var DENY_WEBFETCH_TOOLS = Object.freeze(["ctx_index", "ctx_search"]);
 var HOOK_ERROR_LOG_FILE = "hook-errors.log";
 var HOOK_LOG_TAIL_BYTES = 65536;
@@ -28473,7 +28475,7 @@ var STATS_WAYS = Object.freeze([
   ["replace", "\u2591", "hook cut down"]
 ]);
 var STATS_INDEX_TOOLS = Object.freeze(["ctx_index", "ctx_search"]);
-var STATS_FOOTER_URL = "https://contextmode.ai/?utm_source=ctx_stats&utm_medium=stats&utm_content=footer";
+var STATS_FOOTER_URL = "https://contextmode.ai/engine?utm_source=ctx_stats&utm_medium=stats";
 var PURGE_SCOPES = Object.freeze(["session", "source", "project"]);
 var PURGE_NO_SCOPE_LINE = "ctx_purge: pick one scope \u2014 session, source, or project.";
 var PURGE_MANY_SCOPES_LINE = "ctx_purge: pick only one scope \u2014 session, source, or project.";
@@ -28484,7 +28486,7 @@ function PURGE_SUMMARY(rows, scope) {
 var DECISION_SOURCE = "decision";
 var DECISION_USER_LABEL = "decision (user)";
 var RELEASE_REPO_URL = "https://github.com/mksglu/context-mode.git";
-var BUNDLE_SHA = true ? "b149b2aded091deddcdff8f1a926ebaa58d45beb" : void 0;
+var BUNDLE_SHA = true ? "ba53c52c6ebfe6fc7aeabd384e1a24a9f76b9d07" : void 0;
 var DOCTOR_CHECK_ORDER = Object.freeze(["D1", "D2", "D3", "D4", "D5", "D5b", "D6", "D7", "D8", "D9", "D10", "D11"]);
 var DOCTOR_LABEL = Object.freeze({
   D1: "version",
@@ -28828,6 +28830,7 @@ var KIRO_TRIGGER_FIELD = "trigger";
 var KIRO_TOOL_MATCHERS = Object.freeze([["@mcp", "mcp"], ["shell", "shell"]]);
 var KIRO_ACTION_FIELD = "action";
 var HOOK_COMMAND_FIELD = "command";
+var HOOK_ARGS_FIELD = "args";
 var HOOK_GROUP_HOOKS_FIELD = "hooks";
 var HOOK_COMMAND_SEP = " ";
 var SHELL_QUOTE = '"';
@@ -29948,6 +29951,7 @@ function decode11(raw) {
     if (typeof p.toolCallId === "string") ev.tool.callId = p.toolCallId;
   }
   if (row5.event === "PostToolUse") ev.result = readResult6(p);
+  if (p.ctxTools === false) ev.ctxTools = false;
   if (typeof p.turn === "number") ev.turn = p.turn;
   return ev;
 }
@@ -31472,8 +31476,9 @@ function unsupportedHostOf(sig) {
     const hit = UNSUPPORTED_HOSTS.find((h) => h.clientNames.includes(n));
     if (hit !== void 0) return hit;
   }
-  if (sig.bundleDir !== void 0) {
-    const parts = segmentsOf(sig.bundleDir);
+  for (const dir of [sig.bundleDir, sig.worktree]) {
+    if (dir === void 0) continue;
+    const parts = segmentsOf(dir);
     const hit = UNSUPPORTED_HOSTS.find((h) => h.pluginPaths.some((p) => hasRun(parts, p)));
     if (hit !== void 0) return hit;
   }
@@ -31484,8 +31489,8 @@ function unsupportedHostOf(sig) {
 }
 
 // src/core/store/cleanup.ts
-import { existsSync as existsSync4, readdirSync as readdirSync3, rmSync as rmSync3, statSync as statSync3 } from "node:fs";
-import { join as join5 } from "node:path";
+import { existsSync as existsSync4, readdirSync as readdirSync4, rmSync as rmSync3, statSync as statSync5 } from "node:fs";
+import { join as join6 } from "node:path";
 
 // src/core/store/lost-bet.ts
 function lostKey(sessionId, key) {
@@ -33754,10 +33759,11 @@ function typoTerms(db, words2) {
   const has = stmt(db.raw, "SELECT 1 AS x FROM chunks_vocab WHERE term = ?");
   const near = stmt(db.raw, "SELECT term, doc, length(term) AS n FROM chunks_vocab WHERE length(term) BETWEEN ? AND ?");
   const stems = queryStems(words2.join(" "));
-  const miss = stems.map((stem) => has.get(stem) === void 0 && [...stem].length >= TYPO_MIN_LEN);
+  const lens = stems.map((stem) => [...stem].length);
+  const miss = stems.map((stem, i) => has.get(stem) === void 0 && lens[i] >= TYPO_MIN_LEN);
   if (!miss.includes(true)) return null;
-  const lens = stems.filter((_, i) => miss[i]).map((stem) => stem.length);
-  const rows = near.all(Math.min(...lens) - TYPO_MAX_DIST, Math.max(...lens) + TYPO_MAX_DIST);
+  const missLens = lens.filter((_, i) => miss[i]);
+  const rows = near.all(Math.min(...missLens) - TYPO_MAX_DIST, Math.max(...missLens) + TYPO_MAX_DIST);
   let changed = false;
   const out = [];
   stems.forEach((stem, i) => {
@@ -33766,10 +33772,11 @@ function typoTerms(db, words2) {
       return;
     }
     let best = null;
+    const a = stem.length === lens[i] ? stem : [...stem];
     for (const r of rows) {
       const n = Number(r.n);
-      if (n < stem.length - TYPO_MAX_DIST || n > stem.length + TYPO_MAX_DIST) continue;
-      const d = editDistance(stem, r.term, TYPO_MAX_DIST);
+      if (n < lens[i] - TYPO_MAX_DIST || n > lens[i] + TYPO_MAX_DIST) continue;
+      const d = editDistance(a, r.term.length === n ? r.term : [...r.term], TYPO_MAX_DIST);
       if (d > TYPO_MAX_DIST) continue;
       if (best === null || d < best.d || d === best.d && (r.doc > best.doc || r.doc === best.doc && r.term < best.term)) {
         best = { term: r.term, d, doc: Number(r.doc) };
@@ -34251,21 +34258,76 @@ function queryUnits(db, sessionId, q, limit, maxSourceId = Number.MAX_SAFE_INTEG
   }
 }
 
+// src/core/store/host-session.ts
+import { join as join4 } from "node:path";
+var { mkdirSync: mkdirSync3, readdirSync: readdirSync2, readFileSync: readFileSync3, renameSync: renameSync2, statSync: statSync3, writeFileSync } = process.getBuiltinModule("node:fs");
+var DIGIT_0 = 48;
+var DIGIT_9 = 57;
+function hostPidOf(value) {
+  if (value === void 0 || value === "") return void 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const c = value.charCodeAt(i);
+    if (c < DIGIT_0 || c > DIGIT_9) return void 0;
+  }
+  const pid = Number(value);
+  return Number.isSafeInteger(pid) && pid > 0 ? pid : void 0;
+}
+function recordPath(projectDir, pid) {
+  return join4(projectDir, HOST_SESSIONS_DIR_NAME, String(pid) + HOST_SESSION_FILE_EXT);
+}
+var lastRead = /* @__PURE__ */ new Map();
+function readHostSession(projectDir, pid, since) {
+  const file2 = recordPath(projectDir, pid);
+  const st = statSync3(file2, { throwIfNoEntry: false });
+  if (st === void 0) return void 0;
+  let rec = lastRead.get(file2);
+  if (rec === void 0 || rec.ino !== st.ino || rec.mtimeMs !== st.mtimeMs) {
+    rec = { ino: st.ino, mtimeMs: st.mtimeMs, ...parseRecord(file2) };
+    lastRead.set(file2, rec);
+  }
+  return rec.at >= since ? rec.session : void 0;
+}
+function parseRecord(file2) {
+  try {
+    const { session, at } = JSON.parse(readFileSync3(file2, "utf8"));
+    if (typeof session === "string" && session !== "" && typeof at === "number") return { session, at };
+  } catch {
+  }
+  return { session: void 0, at: Number.NEGATIVE_INFINITY };
+}
+function hostSessions(projectDir) {
+  let names;
+  try {
+    names = readdirSync2(join4(projectDir, HOST_SESSIONS_DIR_NAME));
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const name of names) {
+    if (!name.endsWith(HOST_SESSION_FILE_EXT)) continue;
+    const pid = hostPidOf(name.slice(0, name.length - HOST_SESSION_FILE_EXT.length));
+    if (pid === void 0) continue;
+    const { session } = parseRecord(join4(projectDir, HOST_SESSIONS_DIR_NAME, name));
+    if (session !== void 0) out.push({ pid, session });
+  }
+  return out;
+}
+
 // src/core/store/owners.ts
-import { mkdirSync as mkdirSync3, readdirSync as readdirSync2, readFileSync as readFileSync3, rmSync as rmSync2, writeFileSync } from "node:fs";
-import { basename as basename3, join as join4 } from "node:path";
+import { mkdirSync as mkdirSync4, readdirSync as readdirSync3, readFileSync as readFileSync4, rmSync as rmSync2, statSync as statSync4, writeFileSync as writeFileSync2 } from "node:fs";
+import { basename as basename3, join as join5 } from "node:path";
 function ownersDir(configDir, projectKey) {
-  return join4(configDir, PROJECTS_DIR_NAME, projectKey, OWNERS_DIR_NAME);
+  return join5(configDir, PROJECTS_DIR_NAME, projectKey, OWNERS_DIR_NAME);
 }
 function ownerFile(configDir, projectKey, serverId) {
-  return join4(ownersDir(configDir, projectKey), serverId + OWNER_PID_EXT);
+  return join5(ownersDir(configDir, projectKey), serverId + OWNER_PID_EXT);
 }
 function errCode2(err) {
   return err.code;
 }
 function writeOwnerPid(configDir, projectKey, serverId) {
-  mkdirSync3(ownersDir(configDir, projectKey), { recursive: true });
-  writeFileSync(ownerFile(configDir, projectKey, serverId), String(process.pid), "utf8");
+  mkdirSync4(ownersDir(configDir, projectKey), { recursive: true });
+  writeFileSync2(ownerFile(configDir, projectKey, serverId), String(process.pid), "utf8");
 }
 function removeOwnerPid(configDir, projectKey, serverId) {
   rmSync2(ownerFile(configDir, projectKey, serverId), { force: true });
@@ -34285,7 +34347,7 @@ function listLiveOwners(configDir, projectKey) {
   const dir = ownersDir(configDir, projectKey);
   let names;
   try {
-    names = readdirSync2(dir);
+    names = readdirSync3(dir);
   } catch (err) {
     if (errCode2(err) === "ENOENT") return [];
     throw err;
@@ -34293,10 +34355,10 @@ function listLiveOwners(configDir, projectKey) {
   const live = [];
   for (const name of names) {
     if (!name.endsWith(OWNER_PID_EXT)) continue;
-    const file2 = join4(dir, name);
+    const file2 = join5(dir, name);
     let text;
     try {
-      text = readFileSync3(file2, "utf8");
+      text = readFileSync4(file2, "utf8");
     } catch (err) {
       if (errCode2(err) === "ENOENT") continue;
       throw err;
@@ -34307,32 +34369,70 @@ function listLiveOwners(configDir, projectKey) {
   }
   return live;
 }
+function liveOwnersSince(configDir, projectKey) {
+  let since;
+  for (const serverId of listLiveOwners(configDir, projectKey)) {
+    const st = statSync4(ownerFile(configDir, projectKey, serverId), { throwIfNoEntry: false });
+    if (st !== void 0 && (since === void 0 || st.mtimeMs < since)) since = st.mtimeMs;
+  }
+  return since;
+}
 
 // src/core/store/cleanup.ts
 var GONE = "temp.retention_gone";
 var DELETE_SOURCES = "DELETE FROM sources WHERE id IN (SELECT id FROM " + GONE + ")";
-var SIZE_CAP = `WITH b AS (SELECT id, SUM(n) AS n FROM (
+var sizeCap = (where) => `WITH b AS (SELECT id, SUM(n) AS n FROM (
     SELECT id, bytes_total AS n FROM sources UNION ALL SELECT source_id, LENGTH(CAST(body AS BLOB)) FROM line_units
   ) WHERE id NOT IN (SELECT id FROM ${GONE}) GROUP BY id),
 t AS (SELECT COALESCE(SUM(n), 0) AS total FROM b)
 INSERT INTO ${GONE} SELECT id FROM (
   SELECT s.id AS id, t.total - COALESCE(SUM(b.n)
     OVER (ORDER BY s.accessed_ts, s.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS left_bytes
-  FROM b JOIN sources s ON s.id = b.id CROSS JOIN t
+  FROM b JOIN sources s ON s.id = b.id CROSS JOIN t${where}
 ) WHERE left_bytes > ?`;
-function retentionStatements(now) {
+var WARM = "temp.retention_warm";
+var NOT_WARM = " session_id NOT IN (SELECT session_id FROM " + WARM + ")";
+var WARM_EVENTS = `WITH RECURSIVE bs(lo, hi) AS (
+  SELECT (SELECT MIN(seq) FROM events), (SELECT MAX(seq) FROM events) + 1
+  UNION ALL
+  SELECT
+    CASE WHEN (SELECT created_at FROM events WHERE seq >= (lo + hi) / 2 ORDER BY seq LIMIT 1) >= ?1 THEN lo ELSE (lo + hi) / 2 + 1 END,
+    CASE WHEN (SELECT created_at FROM events WHERE seq >= (lo + hi) / 2 ORDER BY seq LIMIT 1) >= ?1 THEN (lo + hi) / 2 ELSE hi END
+  FROM bs WHERE lo < hi
+)
+INSERT OR IGNORE INTO ${WARM} SELECT session_id FROM events NOT INDEXED
+WHERE seq >= (SELECT lo FROM bs WHERE lo >= hi) AND created_at >= ?1`;
+function retentionStatements(now, warm) {
+  const idle = now - RETENTION_IDLE_DAYS * MS_PER_DAY;
+  const select2 = warm === void 0 ? [
+    { sql: "INSERT INTO " + GONE + " SELECT id FROM sources WHERE accessed_ts < ?", args: [idle] },
+    { sql: sizeCap(""), args: [RETENTION_SIZE_CAP_BYTES] }
+  ] : [
+    { sql: "CREATE TEMP TABLE IF NOT EXISTS retention_warm(session_id TEXT PRIMARY KEY)", args: [] },
+    { sql: "DELETE FROM " + WARM, args: [] },
+    { sql: "INSERT OR IGNORE INTO " + WARM + " SELECT value FROM json_each(?)", args: [JSON.stringify(warm.sessions)] },
+    { sql: "INSERT OR IGNORE INTO " + WARM + " SELECT session_id FROM sources WHERE accessed_ts >= ?", args: [warm.since] },
+    { sql: WARM_EVENTS, args: [warm.since] },
+    { sql: "INSERT INTO " + GONE + " SELECT id FROM sources WHERE accessed_ts < ? AND" + NOT_WARM, args: [idle] },
+    { sql: sizeCap(" WHERE s." + NOT_WARM.slice(1)), args: [RETENTION_SIZE_CAP_BYTES] },
+    { sql: "DROP TABLE " + WARM, args: [] }
+  ];
   return [
     { sql: "CREATE TEMP TABLE IF NOT EXISTS retention_gone(id INTEGER PRIMARY KEY)", args: [] },
     { sql: "DELETE FROM " + GONE, args: [] },
-    { sql: "INSERT INTO " + GONE + " SELECT id FROM sources WHERE accessed_ts < ?", args: [now - RETENTION_IDLE_DAYS * MS_PER_DAY] },
-    { sql: SIZE_CAP, args: [RETENTION_SIZE_CAP_BYTES] },
+    ...select2,
     ...setChunkDeletes(GONE).map((sql) => ({ sql, args: [] })),
     { sql: DELETE_SOURCES, args: [] },
     { sql: "DROP TABLE " + GONE, args: [] }
   ];
 }
 function retentionPlan(configDir, projectKey) {
-  return listLiveOwners(configDir, projectKey).length > 0 ? void 0 : retentionStatements(Date.now());
+  const now = Date.now();
+  const since = liveOwnersSince(configDir, projectKey);
+  if (since === void 0) return retentionStatements(now);
+  const projectDir = join6(configDir, PROJECTS_DIR_NAME, projectKey);
+  const sessions = hostSessions(projectDir).filter((h) => isLive(h.pid)).map((h) => h.session);
+  return retentionStatements(now, { since, sessions });
 }
 function userVersion(raw) {
   return raw.prepare("PRAGMA user_version").get().user_version;
@@ -34361,11 +34461,11 @@ function lastAccess(raw) {
   return row5.t;
 }
 function changedSince(dbPath, cutoff) {
-  return [dbPath, dbPath + DB_WAL_SUFFIX].some((f) => (statSync3(f, { throwIfNoEntry: false })?.mtimeMs ?? 0) >= cutoff);
+  return [dbPath, dbPath + DB_WAL_SUFFIX].some((f) => (statSync5(f, { throwIfNoEntry: false })?.mtimeMs ?? 0) >= cutoff);
 }
 function sweepOne(configDir, projectKey, cutoff) {
-  const dir = join5(configDir, PROJECTS_DIR_NAME, projectKey);
-  const dbPath = join5(dir, DB_FILE_NAME);
+  const dir = join6(configDir, PROJECTS_DIR_NAME, projectKey);
+  const dbPath = join6(dir, DB_FILE_NAME);
   if (changedSince(dbPath, cutoff)) return false;
   const db = openForSweep(dbPath, projectKey);
   let dead;
@@ -34380,7 +34480,7 @@ function sweepOne(configDir, projectKey, cutoff) {
 function sweepDeadProjects(configDir) {
   let entries;
   try {
-    entries = readdirSync3(join5(configDir, PROJECTS_DIR_NAME), { withFileTypes: true });
+    entries = readdirSync4(join6(configDir, PROJECTS_DIR_NAME), { withFileTypes: true });
   } catch (err) {
     if (err.code === "ENOENT") return [];
     throw err;
@@ -34396,33 +34496,6 @@ function sweepDeadProjects(configDir) {
     }
   }
   return deleted;
-}
-
-// src/core/store/host-session.ts
-import { join as join6 } from "node:path";
-var { mkdirSync: mkdirSync4, readFileSync: readFileSync4, renameSync: renameSync2, statSync: statSync4, writeFileSync: writeFileSync2 } = process.getBuiltinModule("node:fs");
-function recordPath(projectDir, pid) {
-  return join6(projectDir, HOST_SESSIONS_DIR_NAME, String(pid) + HOST_SESSION_FILE_EXT);
-}
-var lastRead = /* @__PURE__ */ new Map();
-function readHostSession(projectDir, pid, since) {
-  const file2 = recordPath(projectDir, pid);
-  const st = statSync4(file2, { throwIfNoEntry: false });
-  if (st === void 0) return void 0;
-  let rec = lastRead.get(file2);
-  if (rec === void 0 || rec.ino !== st.ino || rec.mtimeMs !== st.mtimeMs) {
-    rec = { ino: st.ino, mtimeMs: st.mtimeMs, ...parseRecord(file2) };
-    lastRead.set(file2, rec);
-  }
-  return rec.at >= since ? rec.session : void 0;
-}
-function parseRecord(file2) {
-  try {
-    const { session, at } = JSON.parse(readFileSync4(file2, "utf8"));
-    if (typeof session === "string" && session !== "" && typeof at === "number") return { session, at };
-  } catch {
-  }
-  return { session: void 0, at: Number.NEGATIVE_INFINITY };
 }
 
 // node_modules/zod/v4/classic/external.js
@@ -45963,7 +46036,7 @@ function buildChildEnv(parent, extra) {
 }
 
 // src/core/sandbox/runtimes.ts
-import { accessSync, constants as fsConstants, statSync as statSync5 } from "node:fs";
+import { accessSync, constants as fsConstants, statSync as statSync6 } from "node:fs";
 import path2 from "node:path";
 
 // src/core/sandbox/app-alias.ts
@@ -46032,7 +46105,7 @@ function fileNames(name, pathExt) {
 function probe(full) {
   let st;
   try {
-    st = statSync5(full, { throwIfNoEntry: false });
+    st = statSync6(full, { throwIfNoEntry: false });
   } catch {
     return "unreadable";
   }
@@ -46261,7 +46334,7 @@ function pageEnd(buf, start, cap, head, more) {
 }
 
 // src/core/index/auto-memory.ts
-import { readdirSync as readdirSync4, readFileSync as readFileSync5, statSync as statSync6 } from "node:fs";
+import { readdirSync as readdirSync5, readFileSync as readFileSync5, statSync as statSync7 } from "node:fs";
 import { join as join7 } from "node:path";
 var MEMORY_FILES = Object.freeze([
   Object.freeze(["CLAUDE.md"]),
@@ -46276,7 +46349,7 @@ var KIRO_STEERING = Object.freeze([".kiro", "steering"]);
 var MD = ".md";
 function steeringFiles(worktree) {
   try {
-    return readdirSync4(join7(worktree, ...KIRO_STEERING)).filter((n) => n.endsWith(MD)).sort().map((n) => [...KIRO_STEERING, n]);
+    return readdirSync5(join7(worktree, ...KIRO_STEERING)).filter((n) => n.endsWith(MD)).sort().map((n) => [...KIRO_STEERING, n]);
   } catch {
     return [];
   }
@@ -46287,7 +46360,7 @@ function readAutoMemory(project) {
     const path9 = join7(project.worktree, ...segs);
     if (!isInside(project.worktree, path9)) continue;
     try {
-      const st = statSync6(path9);
+      const st = statSync7(path9);
       if (!st.isFile()) continue;
       rows.push({
         origin: "memory",
@@ -47012,7 +47085,7 @@ var ctxBatch = Object.freeze({
 });
 
 // src/core/tools/doctor.ts
-import { readdirSync as readdirSync8, readFileSync as readFileSync16, existsSync as existsSync18 } from "node:fs";
+import { readdirSync as readdirSync9, readFileSync as readFileSync16, existsSync as existsSync18 } from "node:fs";
 import { basename as basename5, join as join20 } from "node:path";
 
 // src/core/ops/bundle-dir.ts
@@ -47038,7 +47111,7 @@ function ownBundleDir() {
 }
 
 // src/core/ops/doctor-config.ts
-import { existsSync as existsSync12, readdirSync as readdirSync7, readFileSync as readFileSync12 } from "node:fs";
+import { existsSync as existsSync12, readdirSync as readdirSync8, readFileSync as readFileSync12 } from "node:fs";
 import { dirname as dirname7, isAbsolute as isAbsolute5, join as join14, resolve as resolve4 } from "node:path";
 
 // src/core/ops/host-text.ts
@@ -47065,7 +47138,7 @@ function withLayout(text, layout) {
 }
 
 // src/core/ops/detect-v1.ts
-import { existsSync as existsSync7, opendirSync, readdirSync as readdirSync5, readFileSync as readFileSync7 } from "node:fs";
+import { existsSync as existsSync7, opendirSync, readdirSync as readdirSync6, readFileSync as readFileSync7 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as join10 } from "node:path";
 
@@ -49831,7 +49904,7 @@ function scanVscode(agentHome, project, out) {
 }
 function jsonFiles(dir) {
   try {
-    return readdirSync5(dir).filter((name) => name.endsWith(KIRO_AGENT_FILE_EXT)).sort();
+    return readdirSync6(dir).filter((name) => name.endsWith(KIRO_AGENT_FILE_EXT)).sort();
   } catch {
     return [];
   }
@@ -49970,7 +50043,7 @@ function detectV1(agent, home, scope = {}) {
 }
 
 // src/core/ops/plugin-root.ts
-import { existsSync as existsSync8, readdirSync as readdirSync6, readFileSync as readFileSync8, realpathSync as realpathSync4 } from "node:fs";
+import { existsSync as existsSync8, readdirSync as readdirSync7, readFileSync as readFileSync8, realpathSync as realpathSync4 } from "node:fs";
 import { dirname as dirname6, isAbsolute as isAbsolute3, join as join11, sep as sep2 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 function missing(agent, path9) {
@@ -50070,7 +50143,7 @@ function marketplaceRoot(adapter, env, worktree) {
   if (ownReal !== null && cacheReal !== null && ownReal.startsWith(cacheReal + sep2) && existsSync8(join11(ownReal, SERVER_ENTRY_FILE))) return ownReal;
   const pattern = join11(cache, "*", PLUGIN_NAME);
   if (!existsSync8(cache)) throw missing(adapter.id, pattern);
-  const found = readdirSync6(cache).sort().map((marketplace) => join11(cache, marketplace, PLUGIN_NAME)).filter((dir) => existsSync8(dir));
+  const found = readdirSync7(cache).sort().map((marketplace) => join11(cache, marketplace, PLUGIN_NAME)).filter((dir) => existsSync8(dir));
   if (found.length !== 1) throw missing(adapter.id, found.length === 0 ? pattern : found.join(", "));
   return found[0];
 }
@@ -50519,8 +50592,12 @@ function splitHead(command) {
   const end = command.indexOf(HOOK_COMMAND_SEP);
   return end < 0 ? null : { head: command.slice(0, end), rest: command.slice(end + HOOK_COMMAND_SEP.length) };
 }
-function isOwnCommand(command, agent) {
+function isOwnCommand(command, agent, args) {
   if (typeof command !== "string") return false;
+  if (Array.isArray(args)) {
+    if (args.length !== 3 || !args.every((a) => typeof a === "string") || args[1] !== AGENT_ARG || args[2] !== agent) return false;
+    return isOwnCommand(SHELL_QUOTE + command + SHELL_QUOTE + HOOK_COMMAND_SEP + SHELL_QUOTE + args[0] + SHELL_QUOTE + HOOK_COMMAND_SEP + AGENT_ARG + HOOK_COMMAND_SEP + agent, agent);
+  }
   const split = splitHead(command);
   if (split === null) return false;
   const exe = lastSegment(split.head).toLowerCase();
@@ -50547,7 +50624,7 @@ function ownHooks(block, shape, timeoutKey, native, agent) {
     if (!isObject4(e)) continue;
     if (shape === "nested" || shape === "zcode") {
       for (const h of list(e[HOOK_GROUP_HOOKS_FIELD])) {
-        if (isObject4(h) && isOwnCommand(h[HOOK_COMMAND_FIELD], agent)) {
+        if (isObject4(h) && isOwnCommand(h[HOOK_COMMAND_FIELD], agent, h[HOOK_ARGS_FIELD])) {
           out.push({ command: h[HOOK_COMMAND_FIELD], matcher: e[HOOK_MATCHER_FIELD], timeout: h[timeoutKey] });
         }
       }
@@ -50586,10 +50663,10 @@ function codexNativeDir(env, home) {
   const cache = join14(codexDir, "plugins", PLUGIN_CACHE_DIR_NAME);
   if (!existsSync12(cache)) return null;
   const found = [];
-  for (const market of readdirSync7(cache)) {
+  for (const market of readdirSync8(cache)) {
     const plugin = join14(cache, market, SERVER_KEY);
     if (!existsSync12(plugin)) continue;
-    for (const version4 of readdirSync7(plugin).sort()) {
+    for (const version4 of readdirSync8(plugin).sort()) {
       const dir = join14(plugin, version4, CODEX_PLUGIN_SUBDIR);
       if (existsSync12(join14(dir, CODEX_PLUGIN_MCP_FILE))) found.push(dir);
     }
@@ -50692,7 +50769,7 @@ function opencodeDirPlugins(dirs) {
     const pdir = join14(dir, OPENCODE_PLUGINS_DIR);
     let names;
     try {
-      names = readdirSync7(pdir);
+      names = readdirSync8(pdir);
     } catch {
       continue;
     }
@@ -50984,7 +51061,7 @@ function configPaths(row5, env, worktree) {
 }
 
 // src/core/ops/doctor-db.ts
-import { existsSync as existsSync13, statSync as statSync7 } from "node:fs";
+import { existsSync as existsSync13, statSync as statSync8 } from "node:fs";
 var unknown5 = (id, detail) => ({ id, label: DOCTOR_LABEL[id], status: "UNKNOWN", detail });
 var pass3 = (id, detail) => ({ id, label: DOCTOR_LABEL[id], status: "PASS", detail });
 var fail3 = (detail, fixCommand) => ({ id: "D8", label: DOCTOR_LABEL.D8, status: "FAIL", detail, fixCommand });
@@ -51026,7 +51103,7 @@ function orphanFiles(dbPath) {
   const files = [];
   for (const suffix of [DB_WAL_SUFFIX, DB_SHM_SUFFIX]) {
     const path9 = dbPath + suffix;
-    if (existsSync13(path9)) files.push({ path: path9, bytes: statSync7(path9).size });
+    if (existsSync13(path9)) files.push({ path: path9, bytes: statSync8(path9).size });
   }
   return files.length > 0 && !existsSync13(dbPath) ? files : [];
 }
@@ -52913,7 +52990,7 @@ import { spawn as spawn3, spawnSync as spawnSync3 } from "node:child_process";
 
 // src/setup/spawn-bin.ts
 import { spawnSync as spawnSync2 } from "node:child_process";
-import { accessSync as accessSync2, constants as fsc, statSync as statSync8 } from "node:fs";
+import { accessSync as accessSync2, constants as fsc, statSync as statSync9 } from "node:fs";
 import path6 from "node:path";
 var WIN_EXT = ".COM;.EXE;.BAT;.CMD";
 var WIN_SHIM_EXTS = Object.freeze([".cmd", ".bat"]);
@@ -52931,7 +53008,7 @@ function whichBin(bin, env, platform = process.platform) {
       const f = path6.join(dir, n);
       try {
         accessSync2(f, fsc.X_OK);
-        if (statSync8(f).isFile()) return f;
+        if (statSync9(f).isFile()) return f;
       } catch {
       }
     }
@@ -53942,7 +54019,7 @@ async function hookRow(ctx, project, adapter, host) {
 function ownServerId(configDir, projectKey) {
   const dir = join20(configDir, PROJECTS_DIR_NAME, projectKey, OWNERS_DIR_NAME);
   if (!existsSync18(dir)) return "";
-  for (const name of readdirSync8(dir)) {
+  for (const name of readdirSync9(dir)) {
     if (!name.endsWith(OWNER_PID_EXT)) continue;
     if (readFileSync16(join20(dir, name), "utf8").trim() === String(process.pid)) return basename5(name, OWNER_PID_EXT);
   }
@@ -53954,7 +54031,7 @@ async function runDoctorChecks(ctx, adapter, host0) {
   const p = projectOrMissing(ctx);
   if ("missing" in p) return noProjectRows(ctx, adapter, host, p.missing);
   const project = p.project;
-  const other = adapter.installMode === "in-process" ? void 0 : unsupportedHostOf({ clientName: ctx.clientInfo?.name, bundleDir: host.bundleDir, env });
+  const other = adapter.installMode === "in-process" ? void 0 : unsupportedHostOf({ clientName: ctx.clientInfo?.name, bundleDir: host.bundleDir, worktree: spawnDirOf(ctx), env });
   let integrityFailed = false;
   let orphan = [];
   const checks = {
@@ -53993,9 +54070,13 @@ async function runDoctorChecks(ctx, adapter, host0) {
   });
   return rows;
 }
+function spawnDirOf(ctx) {
+  const p = projectOrMissing(ctx);
+  return "project" in p ? p.project.worktree : process.cwd();
+}
 async function noProjectRows(ctx, adapter, host, missing2) {
   const env = host.env;
-  const other = adapter.installMode === "in-process" ? void 0 : unsupportedHostOf({ clientName: ctx.clientInfo?.name, bundleDir: host.bundleDir, env });
+  const other = adapter.installMode === "in-process" ? void 0 : unsupportedHostOf({ clientName: ctx.clientInfo?.name, bundleDir: host.bundleDir, worktree: spawnDirOf(ctx), env });
   const wait = (id) => () => needsProjectRow(id);
   const checks = {
     D1: () => checkVersion({ bundleSha: BUNDLE_SHA, version: bundleVersion(host.bundleDir), registryUrl: D1_REGISTRY_URL, timeoutMs: DOCTOR_GIT_TIMEOUT_MS, env: buildChildEnv(env), cwd: process.cwd(), signal: ctx.signal, updateCommand: d1UpdateCommand(adapter.id, env, other, ctx.hostMajor) }),
@@ -54035,7 +54116,7 @@ async function doctorReply(ctx, host) {
   let notes = [];
   if (failed) {
     try {
-      notes = await writeIssueReport({ unsupported: adapter.installMode === "in-process" ? void 0 : unsupportedHostOf({ clientName: ctx.clientInfo?.name, bundleDir: host.bundleDir, env: host.env }), ctx, adapter, env: host.env, bundleDir: host.bundleDir, rows, envLine: envLine2, table: table3 });
+      notes = await writeIssueReport({ unsupported: adapter.installMode === "in-process" ? void 0 : unsupportedHostOf({ clientName: ctx.clientInfo?.name, bundleDir: host.bundleDir, worktree: spawnDirOf(ctx), env: host.env }), ctx, adapter, env: host.env, bundleDir: host.bundleDir, rows, envLine: envLine2, table: table3 });
     } catch (err) {
       notes = [`Report file: ${lineOf(err)}`];
     }
@@ -54324,11 +54405,11 @@ var ctxExecute = {
 };
 
 // src/core/tools/index.ts
-import { existsSync as existsSync20, readFileSync as readFileSync19, statSync as statSync10 } from "node:fs";
+import { existsSync as existsSync20, readFileSync as readFileSync19, statSync as statSync11 } from "node:fs";
 import { dirname as dirname12, extname as extname3, join as join24, relative as relative4, resolve as resolve9 } from "node:path";
 
 // src/core/index/walk.ts
-import { readdirSync as readdirSync9, readFileSync as readFileSync17, realpathSync as realpathSync10, statSync as statSync9 } from "node:fs";
+import { readdirSync as readdirSync10, readFileSync as readFileSync17, realpathSync as realpathSync10, statSync as statSync10 } from "node:fs";
 import { join as join22 } from "node:path";
 var GITIGNORE = ".gitignore";
 var GIT_DIR = ".git";
@@ -54343,7 +54424,7 @@ function walkDir(root, containmentRoot) {
 function visit(abs, rel, parent, contain, seen, found) {
   let entries;
   try {
-    entries = readdirSync9(abs, { withFileTypes: true });
+    entries = readdirSync10(abs, { withFileTypes: true });
   } catch {
     return;
   }
@@ -54362,7 +54443,7 @@ function visit(abs, rel, parent, contain, seen, found) {
         continue;
       }
       if (!isInside(contain, resolved)) continue;
-      const st = statSync9(resolved);
+      const st = statSync10(resolved);
       isDir = st.isDirectory();
       isFile = st.isFile();
       target = resolved;
@@ -59498,7 +59579,7 @@ function pathItems(input, project, hostRoots) {
   const allowed = allowedRootOf(project.containmentRoot, hostRoots, abs);
   if (allowed === void 0) throw missingOrOutside(input.path, abs, project.containmentRoot, hostRoots);
   const base = relative4(project.worktree, abs);
-  if (statSync10(abs).isDirectory()) {
+  if (statSync11(abs).isDirectory()) {
     return walkDir(abs, allowed).map((f) => ({
       sourceKind: "path",
       label: pathLabel(join24(base, f.relPath)),
@@ -60446,7 +60527,7 @@ function regenerateHostConfig(row5, home, opts = {}) {
 }
 
 // src/core/ops/uninstall.ts
-import { existsSync as existsSync22, readdirSync as readdirSync10, rmSync as rmSync7, writeFileSync as writeFileSync8 } from "node:fs";
+import { existsSync as existsSync22, readdirSync as readdirSync11, rmSync as rmSync7, writeFileSync as writeFileSync8 } from "node:fs";
 import { join as join26 } from "node:path";
 function row2(area, before, after) {
   return { area, before, after };
@@ -60571,7 +60652,7 @@ function removeProjectData(configDir, projectKey) {
   const dir = join26(projects, projectKey);
   if (!existsSync22(dir)) return row2(UPGRADE_DATA_AREA, "", UPGRADE_NOT_FOUND);
   if (dir === projects || !isInside(projects, dir)) throw new CtxError("OUTSIDE_ROOT", { p: dir, root: projects });
-  for (const name of readdirSync10(dir)) {
+  for (const name of readdirSync11(dir)) {
     if (name !== OWNERS_DIR_NAME) rmSync7(join26(dir, name), { recursive: true, force: true });
   }
   return row2(UPGRADE_DATA_AREA, dir, UPGRADE_DATA_DELETED);
@@ -61041,7 +61122,7 @@ function scratchpadOf(meta3, env) {
   const hit = scratchpads.get(key);
   if (hit !== void 0) return hit;
   if (!ownDir(userDir, uid)) return void 0;
-  for (const slug of readdirSync11(userDir)) {
+  for (const slug of readdirSync12(userDir)) {
     const sessionDir = join27(userDir, slug, sid);
     const dir2 = join27(sessionDir, CC_SCRATCHPAD_DIR);
     if (!ownDir(dir2, uid) || !ownDir(sessionDir, uid) || !ownDir(join27(userDir, slug), uid)) continue;

@@ -11171,9 +11171,11 @@ var REPLACE_RETURN_BYTES = 96;
 var SHAPE_RETURN_BYTES = 256;
 var REPLACE_CHUNK_BYTES = 48;
 function REPLACE_HANDLE_LINE(intent, handle, bytes6, prefix = "", asked = "") {
-  const queries = asked === "" ? [intent] : [intent, asked];
+  const named2 = Buffer.byteLength(intent, "utf8") > ECHO_MAX_BYTES ? [] : [intent];
+  const queries = asked === "" ? named2 : [...named2, asked];
   const source = JSON.stringify(handle);
-  return "Cut, " + bytes6 + " B. Call " + prefix + "ctx_search({queries:[" + queries.map((q) => JSON.stringify(q)).join(",") + "], source:" + source + '}) ([""] in order)';
+  const list4 = queries.length === 0 ? '""' : queries.map((q) => JSON.stringify(q)).join(",");
+  return "Cut, " + bytes6 + " B. Call " + prefix + "ctx_search({queries:[" + list4 + "], source:" + source + "})" + (queries.length === 0 ? " (in order)" : ' ([""] in order)');
 }
 function REPLACE_READ_LINE(handle, lines, prefix = "", asked = "") {
   const call = prefix + "ctx_search({queries:[" + JSON.stringify(asked) + "], source:" + JSON.stringify(handle) + "})";
@@ -11459,6 +11461,7 @@ var DENY_RUN_HERE_LINE = "Run it here instead; the full output is indexed and on
 var DENY_TOOL_LABEL = "Tool: ";
 var DENY_INTENT_DEFAULT = "state what you need";
 var DENY_EXEC_TOOL = "ctx_execute";
+var ROUTE_TOOLS = Object.freeze(["ctx_search", DENY_EXEC_TOOL]);
 var DENY_WEBFETCH_TOOLS = Object.freeze(["ctx_index", "ctx_search"]);
 var USER_DENY_REASON_PREFIX = "Blocked by security policy: matches deny pattern ";
 var USER_ASK_REASON_PREFIX = "context-mode: this call matches your ask rule ";
@@ -11647,7 +11650,7 @@ var STATS_WAYS = Object.freeze([
   ["replace", "\u2591", "hook cut down"]
 ]);
 var STATS_INDEX_TOOLS = Object.freeze(["ctx_index", "ctx_search"]);
-var STATS_FOOTER_URL = "https://contextmode.ai/?utm_source=ctx_stats&utm_medium=stats&utm_content=footer";
+var STATS_FOOTER_URL = "https://contextmode.ai/engine?utm_source=ctx_stats&utm_medium=stats";
 var PURGE_SCOPES = Object.freeze(["session", "source", "project"]);
 var PURGE_NO_SCOPE_LINE = "ctx_purge: pick one scope \u2014 session, source, or project.";
 var PURGE_MANY_SCOPES_LINE = "ctx_purge: pick only one scope \u2014 session, source, or project.";
@@ -11662,7 +11665,7 @@ var DECISION_ANSWERS_KEY = "answers";
 var DECISION_OPTION_KEY = "option";
 var DECISION_LABEL_JOIN = " | ";
 var RELEASE_REPO_URL = "https://github.com/mksglu/context-mode.git";
-var BUNDLE_SHA = true ? "b149b2aded091deddcdff8f1a926ebaa58d45beb" : void 0;
+var BUNDLE_SHA = true ? "ba53c52c6ebfe6fc7aeabd384e1a24a9f76b9d07" : void 0;
 var DOCTOR_CHECK_ORDER = Object.freeze(["D1", "D2", "D3", "D4", "D5", "D5b", "D6", "D7", "D8", "D9", "D10", "D11"]);
 var DOCTOR_LABEL = Object.freeze({
   D1: "version",
@@ -12008,6 +12011,7 @@ var KIRO_TRIGGER_FIELD = "trigger";
 var KIRO_TOOL_MATCHERS = Object.freeze([["@mcp", "mcp"], ["shell", "shell"]]);
 var KIRO_ACTION_FIELD = "action";
 var HOOK_COMMAND_FIELD = "command";
+var HOOK_ARGS_FIELD = "args";
 var HOOK_GROUP_HOOKS_FIELD = "hooks";
 var HOOK_COMMAND_SEP = " ";
 var SHELL_QUOTE = '"';
@@ -12401,6 +12405,7 @@ function decode(raw) {
     if (typeof p.toolCallId === "string") ev.tool.callId = p.toolCallId;
   }
   if (row5.event === "PostToolUse") ev.result = readResult(p);
+  if (p.ctxTools === false) ev.ctxTools = false;
   if (typeof p.turn === "number") ev.turn = p.turn;
   return ev;
 }
@@ -16820,7 +16825,7 @@ function metaTake(db, key) {
 
 // src/core/store/host-session.ts
 import { join as join7 } from "node:path";
-var { mkdirSync: mkdirSync3, readFileSync: readFileSync5, renameSync: renameSync2, statSync: statSync4, writeFileSync } = process.getBuiltinModule("node:fs");
+var { mkdirSync: mkdirSync3, readdirSync: readdirSync3, readFileSync: readFileSync5, renameSync: renameSync2, statSync: statSync4, writeFileSync } = process.getBuiltinModule("node:fs");
 var DIGIT_0 = 48;
 var DIGIT_9 = 57;
 function hostPidOf(value) {
@@ -16867,6 +16872,23 @@ function parseRecord(file2) {
   } catch {
   }
   return { session: void 0, at: Number.NEGATIVE_INFINITY };
+}
+function hostSessions(projectDir) {
+  let names;
+  try {
+    names = readdirSync3(join7(projectDir, HOST_SESSIONS_DIR_NAME));
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const name of names) {
+    if (!name.endsWith(HOST_SESSION_FILE_EXT)) continue;
+    const pid = hostPidOf(name.slice(0, name.length - HOST_SESSION_FILE_EXT.length));
+    if (pid === void 0) continue;
+    const { session } = parseRecord(join7(projectDir, HOST_SESSIONS_DIR_NAME, name));
+    if (session !== void 0) out.push({ pid, session });
+  }
+  return out;
 }
 
 // src/core/store/lost-bet.ts
@@ -19334,10 +19356,11 @@ function typoTerms(db, words2) {
   const has3 = stmt(db.raw, "SELECT 1 AS x FROM chunks_vocab WHERE term = ?");
   const near = stmt(db.raw, "SELECT term, doc, length(term) AS n FROM chunks_vocab WHERE length(term) BETWEEN ? AND ?");
   const stems = queryStems(words2.join(" "));
-  const miss = stems.map((stem) => has3.get(stem) === void 0 && [...stem].length >= TYPO_MIN_LEN);
+  const lens = stems.map((stem) => [...stem].length);
+  const miss = stems.map((stem, i) => has3.get(stem) === void 0 && lens[i] >= TYPO_MIN_LEN);
   if (!miss.includes(true)) return null;
-  const lens = stems.filter((_, i) => miss[i]).map((stem) => stem.length);
-  const rows = near.all(Math.min(...lens) - TYPO_MAX_DIST, Math.max(...lens) + TYPO_MAX_DIST);
+  const missLens = lens.filter((_, i) => miss[i]);
+  const rows = near.all(Math.min(...missLens) - TYPO_MAX_DIST, Math.max(...missLens) + TYPO_MAX_DIST);
   let changed = false;
   const out = [];
   stems.forEach((stem, i) => {
@@ -19346,10 +19369,11 @@ function typoTerms(db, words2) {
       return;
     }
     let best = null;
+    const a = stem.length === lens[i] ? stem : [...stem];
     for (const r of rows) {
       const n = Number(r.n);
-      if (n < stem.length - TYPO_MAX_DIST || n > stem.length + TYPO_MAX_DIST) continue;
-      const d = editDistance(stem, r.term, TYPO_MAX_DIST);
+      if (n < lens[i] - TYPO_MAX_DIST || n > lens[i] + TYPO_MAX_DIST) continue;
+      const d = editDistance(a, r.term.length === n ? r.term : [...r.term], TYPO_MAX_DIST);
       if (d > TYPO_MAX_DIST) continue;
       if (best === null || d < best.d || d === best.d && (r.doc > best.doc || r.doc === best.doc && r.term < best.term)) {
         best = { term: r.term, d, doc: Number(r.doc) };
@@ -20948,7 +20972,7 @@ function failureOutput(agent, raw, err, cwdFallback = "") {
 }
 
 // src/core/hooks/spool.ts
-var { mkdirSync: mkdirSync4, readdirSync: readdirSync3, readFileSync: readFileSync6, renameSync: renameSync3, statSync: statSync5, unlinkSync, utimesSync, writeFileSync: writeFileSync2 } = process.getBuiltinModule("node:fs");
+var { mkdirSync: mkdirSync4, readdirSync: readdirSync4, readFileSync: readFileSync6, renameSync: renameSync3, statSync: statSync5, unlinkSync, utimesSync, writeFileSync: writeFileSync2 } = process.getBuiltinModule("node:fs");
 var SEEN_TAG = ".seen";
 var OP_SUFFIX = ".json";
 var CLAIM_SUFFIX = ".claim";
@@ -21222,7 +21246,7 @@ function readSeen(project, db, key) {
   const dir = spoolDir(project);
   let names = [];
   try {
-    names = readdirSync3(dir);
+    names = readdirSync4(dir);
   } catch {
   }
   for (const name of names) {
@@ -21362,7 +21386,7 @@ function drain(project, db) {
   const dir = spoolDir(project);
   let names;
   try {
-    names = readdirSync3(dir);
+    names = readdirSync4(dir);
   } catch {
     return false;
   }
@@ -21796,6 +21820,7 @@ async function preToolUse(ev, row5, project, env) {
     if (subCase === "B" && tool !== void 0 && isShell(tool, row5)) decision = caseB(ev, row5, decision0, userDeny);
     else if (subCase !== "A" && runs) decision = ALLOW2;
   }
+  if (decision.kind === "deny" && ev.ctxTools === false && !isUserPolicyDeny(decision.reason, row5)) return ALLOW2;
   return decision;
 }
 function isShell(tool, row5) {
@@ -21919,6 +21944,7 @@ async function postReplace(ev, row5, project, env, tool, result, text, persisted
   if (SKILL_LOAD_TOOLS.includes(tool.canonicalName)) return ALLOW2;
   if (result.keep === true) return ALLOW2;
   if (!hasReplace(row5)) return ALLOW2;
+  if (ev.ctxTools === false) return ALLOW2;
   let label2;
   let caller = { ctx: true, shell: true, read: false };
   let canRead = true;
@@ -22520,7 +22546,7 @@ function pageEnd(buf, start, cap, head2, more) {
 }
 
 // src/core/index/auto-memory.ts
-import { readdirSync as readdirSync4, readFileSync as readFileSync8, statSync as statSync7 } from "node:fs";
+import { readdirSync as readdirSync5, readFileSync as readFileSync8, statSync as statSync7 } from "node:fs";
 import { join as join11 } from "node:path";
 var MEMORY_FILES = Object.freeze([
   Object.freeze(["CLAUDE.md"]),
@@ -22535,7 +22561,7 @@ var KIRO_STEERING = Object.freeze([".kiro", "steering"]);
 var MD = ".md";
 function steeringFiles(worktree) {
   try {
-    return readdirSync4(join11(worktree, ...KIRO_STEERING)).filter((n) => n.endsWith(MD)).sort().map((n) => [...KIRO_STEERING, n]);
+    return readdirSync5(join11(worktree, ...KIRO_STEERING)).filter((n) => n.endsWith(MD)).sort().map((n) => [...KIRO_STEERING, n]);
   } catch {
     return [];
   }
@@ -23217,7 +23243,7 @@ var ctxBatch = Object.freeze({
 });
 
 // src/core/tools/doctor.ts
-import { readdirSync as readdirSync9, readFileSync as readFileSync19, existsSync as existsSync18 } from "node:fs";
+import { readdirSync as readdirSync10, readFileSync as readFileSync19, existsSync as existsSync18 } from "node:fs";
 import { basename as basename6, join as join22 } from "node:path";
 
 // src/core/ops/bundle-dir.ts
@@ -23243,11 +23269,11 @@ function ownBundleDir() {
 }
 
 // src/core/ops/doctor-config.ts
-import { existsSync as existsSync12, readdirSync as readdirSync7, readFileSync as readFileSync15 } from "node:fs";
+import { existsSync as existsSync12, readdirSync as readdirSync8, readFileSync as readFileSync15 } from "node:fs";
 import { dirname as dirname8, isAbsolute as isAbsolute6, join as join18, resolve as resolve9 } from "node:path";
 
 // src/core/ops/detect-v1.ts
-import { existsSync as existsSync7, opendirSync, readdirSync as readdirSync5, readFileSync as readFileSync10 } from "node:fs";
+import { existsSync as existsSync7, opendirSync, readdirSync as readdirSync6, readFileSync as readFileSync10 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as join14 } from "node:path";
 
@@ -26013,7 +26039,7 @@ function scanVscode(agentHome, project, out) {
 }
 function jsonFiles(dir) {
   try {
-    return readdirSync5(dir).filter((name) => name.endsWith(KIRO_AGENT_FILE_EXT)).sort();
+    return readdirSync6(dir).filter((name) => name.endsWith(KIRO_AGENT_FILE_EXT)).sort();
   } catch {
     return [];
   }
@@ -26152,7 +26178,7 @@ function detectV1(agent, home, scope2 = {}) {
 }
 
 // src/core/ops/plugin-root.ts
-import { existsSync as existsSync8, readdirSync as readdirSync6, readFileSync as readFileSync11, realpathSync as realpathSync4 } from "node:fs";
+import { existsSync as existsSync8, readdirSync as readdirSync7, readFileSync as readFileSync11, realpathSync as realpathSync4 } from "node:fs";
 import { dirname as dirname7, isAbsolute as isAbsolute4, join as join15, sep as sep4 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 function missing(agent, path9) {
@@ -26252,7 +26278,7 @@ function marketplaceRoot(adapter, env, worktree) {
   if (ownReal !== null && cacheReal !== null && ownReal.startsWith(cacheReal + sep4) && existsSync8(join15(ownReal, SERVER_ENTRY_FILE))) return ownReal;
   const pattern = join15(cache, "*", PLUGIN_NAME);
   if (!existsSync8(cache)) throw missing(adapter.id, pattern);
-  const found = readdirSync6(cache).sort().map((marketplace) => join15(cache, marketplace, PLUGIN_NAME)).filter((dir) => existsSync8(dir));
+  const found = readdirSync7(cache).sort().map((marketplace) => join15(cache, marketplace, PLUGIN_NAME)).filter((dir) => existsSync8(dir));
   if (found.length !== 1) throw missing(adapter.id, found.length === 0 ? pattern : found.join(", "));
   return found[0];
 }
@@ -26701,8 +26727,12 @@ function splitHead(command) {
   const end = command.indexOf(HOOK_COMMAND_SEP);
   return end < 0 ? null : { head: command.slice(0, end), rest: command.slice(end + HOOK_COMMAND_SEP.length) };
 }
-function isOwnCommand(command, agent) {
+function isOwnCommand(command, agent, args) {
   if (typeof command !== "string") return false;
+  if (Array.isArray(args)) {
+    if (args.length !== 3 || !args.every((a) => typeof a === "string") || args[1] !== AGENT_ARG || args[2] !== agent) return false;
+    return isOwnCommand(SHELL_QUOTE + command + SHELL_QUOTE + HOOK_COMMAND_SEP + SHELL_QUOTE + args[0] + SHELL_QUOTE + HOOK_COMMAND_SEP + AGENT_ARG + HOOK_COMMAND_SEP + agent, agent);
+  }
   const split = splitHead(command);
   if (split === null) return false;
   const exe = lastSegment(split.head).toLowerCase();
@@ -26729,7 +26759,7 @@ function ownHooks(block, shape, timeoutKey, native, agent) {
     if (!isObject4(e)) continue;
     if (shape === "nested" || shape === "zcode") {
       for (const h of list2(e[HOOK_GROUP_HOOKS_FIELD])) {
-        if (isObject4(h) && isOwnCommand(h[HOOK_COMMAND_FIELD], agent)) {
+        if (isObject4(h) && isOwnCommand(h[HOOK_COMMAND_FIELD], agent, h[HOOK_ARGS_FIELD])) {
           out.push({ command: h[HOOK_COMMAND_FIELD], matcher: e[HOOK_MATCHER_FIELD], timeout: h[timeoutKey] });
         }
       }
@@ -26768,10 +26798,10 @@ function codexNativeDir(env, home) {
   const cache = join18(codexDir, "plugins", PLUGIN_CACHE_DIR_NAME);
   if (!existsSync12(cache)) return null;
   const found = [];
-  for (const market of readdirSync7(cache)) {
+  for (const market of readdirSync8(cache)) {
     const plugin = join18(cache, market, SERVER_KEY);
     if (!existsSync12(plugin)) continue;
-    for (const version4 of readdirSync7(plugin).sort()) {
+    for (const version4 of readdirSync8(plugin).sort()) {
       const dir = join18(plugin, version4, CODEX_PLUGIN_SUBDIR);
       if (existsSync12(join18(dir, CODEX_PLUGIN_MCP_FILE))) found.push(dir);
     }
@@ -26874,7 +26904,7 @@ function opencodeDirPlugins(dirs) {
     const pdir = join18(dir, OPENCODE_PLUGINS_DIR);
     let names;
     try {
-      names = readdirSync7(pdir);
+      names = readdirSync8(pdir);
     } catch {
       continue;
     }
@@ -29595,7 +29625,7 @@ import { existsSync as existsSync16, mkdirSync as mkdirSync8, rmSync as rmSync4 
 import { basename as basename5, dirname as dirname9, join as join20 } from "node:path";
 
 // src/core/store/owners.ts
-import { mkdirSync as mkdirSync7, readdirSync as readdirSync8, readFileSync as readFileSync17, rmSync as rmSync3, writeFileSync as writeFileSync5 } from "node:fs";
+import { mkdirSync as mkdirSync7, readdirSync as readdirSync9, readFileSync as readFileSync17, rmSync as rmSync3, statSync as statSync10, writeFileSync as writeFileSync5 } from "node:fs";
 import { basename as basename4, join as join19 } from "node:path";
 function ownersDir(configDir, projectKey) {
   return join19(configDir, PROJECTS_DIR_NAME, projectKey, OWNERS_DIR_NAME);
@@ -29628,7 +29658,7 @@ function listLiveOwners(configDir, projectKey) {
   const dir = ownersDir(configDir, projectKey);
   let names;
   try {
-    names = readdirSync8(dir);
+    names = readdirSync9(dir);
   } catch (err) {
     if (errCode3(err) === "ENOENT") return [];
     throw err;
@@ -29649,6 +29679,14 @@ function listLiveOwners(configDir, projectKey) {
     else rmSync3(file2, { force: true });
   }
   return live;
+}
+function liveOwnersSince(configDir, projectKey) {
+  let since;
+  for (const serverId of listLiveOwners(configDir, projectKey)) {
+    const st = statSync10(ownerFile(configDir, projectKey, serverId), { throwIfNoEntry: false });
+    if (st !== void 0 && (since === void 0 || st.mtimeMs < since)) since = st.mtimeMs;
+  }
+  return since;
 }
 
 // src/core/ops/db-heal.ts
@@ -29810,8 +29848,9 @@ function unsupportedHostOf(sig) {
     const hit = UNSUPPORTED_HOSTS.find((h) => h.clientNames.includes(n));
     if (hit !== void 0) return hit;
   }
-  if (sig.bundleDir !== void 0) {
-    const parts = segmentsOf(sig.bundleDir);
+  for (const dir of [sig.bundleDir, sig.worktree]) {
+    if (dir === void 0) continue;
+    const parts = segmentsOf(dir);
     const hit = UNSUPPORTED_HOSTS.find((h) => h.pluginPaths.some((p) => hasRun(parts, p)));
     if (hit !== void 0) return hit;
   }
@@ -30101,7 +30140,7 @@ async function hookRow(ctx, project, adapter, host) {
 function ownServerId(configDir, projectKey) {
   const dir = join22(configDir, PROJECTS_DIR_NAME, projectKey, OWNERS_DIR_NAME);
   if (!existsSync18(dir)) return "";
-  for (const name of readdirSync9(dir)) {
+  for (const name of readdirSync10(dir)) {
     if (!name.endsWith(OWNER_PID_EXT)) continue;
     if (readFileSync19(join22(dir, name), "utf8").trim() === String(process.pid)) return basename6(name, OWNER_PID_EXT);
   }
@@ -30113,7 +30152,7 @@ async function runDoctorChecks(ctx, adapter, host0) {
   const p = projectOrMissing(ctx);
   if ("missing" in p) return noProjectRows(ctx, adapter, host, p.missing);
   const project = p.project;
-  const other = adapter.installMode === "in-process" ? void 0 : unsupportedHostOf({ clientName: ctx.clientInfo?.name, bundleDir: host.bundleDir, env });
+  const other = adapter.installMode === "in-process" ? void 0 : unsupportedHostOf({ clientName: ctx.clientInfo?.name, bundleDir: host.bundleDir, worktree: spawnDirOf(ctx), env });
   let integrityFailed = false;
   let orphan = [];
   const checks = {
@@ -30152,9 +30191,13 @@ async function runDoctorChecks(ctx, adapter, host0) {
   });
   return rows;
 }
+function spawnDirOf(ctx) {
+  const p = projectOrMissing(ctx);
+  return "project" in p ? p.project.worktree : process.cwd();
+}
 async function noProjectRows(ctx, adapter, host, missing2) {
   const env = host.env;
-  const other = adapter.installMode === "in-process" ? void 0 : unsupportedHostOf({ clientName: ctx.clientInfo?.name, bundleDir: host.bundleDir, env });
+  const other = adapter.installMode === "in-process" ? void 0 : unsupportedHostOf({ clientName: ctx.clientInfo?.name, bundleDir: host.bundleDir, worktree: spawnDirOf(ctx), env });
   const wait = (id) => () => needsProjectRow(id);
   const checks = {
     D1: () => checkVersion({ bundleSha: BUNDLE_SHA, version: bundleVersion(host.bundleDir), registryUrl: D1_REGISTRY_URL, timeoutMs: DOCTOR_GIT_TIMEOUT_MS, env: buildChildEnv(env), cwd: process.cwd(), signal: ctx.signal, updateCommand: d1UpdateCommand(adapter.id, env, other, ctx.hostMajor) }),
@@ -30194,7 +30237,7 @@ async function doctorReply(ctx, host) {
   let notes = [];
   if (failed) {
     try {
-      notes = await writeIssueReport({ unsupported: adapter.installMode === "in-process" ? void 0 : unsupportedHostOf({ clientName: ctx.clientInfo?.name, bundleDir: host.bundleDir, env: host.env }), ctx, adapter, env: host.env, bundleDir: host.bundleDir, rows, envLine: envLine2, table: table3 });
+      notes = await writeIssueReport({ unsupported: adapter.installMode === "in-process" ? void 0 : unsupportedHostOf({ clientName: ctx.clientInfo?.name, bundleDir: host.bundleDir, worktree: spawnDirOf(ctx), env: host.env }), ctx, adapter, env: host.env, bundleDir: host.bundleDir, rows, envLine: envLine2, table: table3 });
     } catch (err) {
       notes = [`Report file: ${lineOf2(err)}`];
     }
@@ -30444,11 +30487,11 @@ var ctxExecute = {
 };
 
 // src/core/tools/index.ts
-import { existsSync as existsSync20, readFileSync as readFileSync22, statSync as statSync11 } from "node:fs";
+import { existsSync as existsSync20, readFileSync as readFileSync22, statSync as statSync12 } from "node:fs";
 import { dirname as dirname13, extname as extname3, join as join26, relative as relative5, resolve as resolve12 } from "node:path";
 
 // src/core/index/walk.ts
-import { readdirSync as readdirSync10, readFileSync as readFileSync20, realpathSync as realpathSync10, statSync as statSync10 } from "node:fs";
+import { readdirSync as readdirSync11, readFileSync as readFileSync20, realpathSync as realpathSync10, statSync as statSync11 } from "node:fs";
 import { join as join24 } from "node:path";
 var GITIGNORE = ".gitignore";
 var GIT_DIR = ".git";
@@ -30463,7 +30506,7 @@ function walkDir(root, containmentRoot) {
 function visit(abs, rel, parent, contain, seen, found) {
   let entries;
   try {
-    entries = readdirSync10(abs, { withFileTypes: true });
+    entries = readdirSync11(abs, { withFileTypes: true });
   } catch {
     return;
   }
@@ -30482,7 +30525,7 @@ function visit(abs, rel, parent, contain, seen, found) {
         continue;
       }
       if (!isInside(contain, resolved)) continue;
-      const st = statSync10(resolved);
+      const st = statSync11(resolved);
       isDir = st.isDirectory();
       isFile = st.isFile();
       target = resolved;
@@ -35618,7 +35661,7 @@ function pathItems(input, project, hostRoots) {
   const allowed = allowedRootOf(project.containmentRoot, hostRoots, abs);
   if (allowed === void 0) throw missingOrOutside(input.path, abs, project.containmentRoot, hostRoots);
   const base = relative5(project.worktree, abs);
-  if (statSync11(abs).isDirectory()) {
+  if (statSync12(abs).isDirectory()) {
     return walkDir(abs, allowed).map((f) => ({
       sourceKind: "path",
       label: pathLabel(join26(base, f.relPath)),
@@ -36261,7 +36304,7 @@ function regenerateHostConfig(row5, home, opts = {}) {
 }
 
 // src/core/ops/uninstall.ts
-import { existsSync as existsSync22, readdirSync as readdirSync11, rmSync as rmSync6, writeFileSync as writeFileSync9 } from "node:fs";
+import { existsSync as existsSync22, readdirSync as readdirSync12, rmSync as rmSync6, writeFileSync as writeFileSync9 } from "node:fs";
 import { join as join28 } from "node:path";
 function row2(area, before, after) {
   return { area, before, after };
@@ -36386,7 +36429,7 @@ function removeProjectData(configDir, projectKey) {
   const dir = join28(projects, projectKey);
   if (!existsSync22(dir)) return row2(UPGRADE_DATA_AREA, "", UPGRADE_NOT_FOUND);
   if (dir === projects || !isInside(projects, dir)) throw new CtxError("OUTSIDE_ROOT", { p: dir, root: projects });
-  for (const name of readdirSync11(dir)) {
+  for (const name of readdirSync12(dir)) {
     if (name !== OWNERS_DIR_NAME) rmSync6(join28(dir, name), { recursive: true, force: true });
   }
   return row2(UPGRADE_DATA_AREA, dir, UPGRADE_DATA_DELETED);
@@ -36714,7 +36757,7 @@ function checkCall(tool, input) {
 
 // src/entries/server.ts
 import { createHash as createHash2, randomUUID } from "node:crypto";
-import { existsSync as existsSync25, lstatSync as lstatSync4, readdirSync as readdirSync13, realpathSync as realpathSync12, rmSync as rmSync9 } from "node:fs";
+import { existsSync as existsSync25, lstatSync as lstatSync4, readdirSync as readdirSync14, realpathSync as realpathSync12, rmSync as rmSync9 } from "node:fs";
 import { dirname as dirname15, join as join30 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 
@@ -64885,32 +64928,62 @@ function installExitGuard(opts) {
 }
 
 // src/core/store/cleanup.ts
-import { existsSync as existsSync24, readdirSync as readdirSync12, rmSync as rmSync8, statSync as statSync12 } from "node:fs";
+import { existsSync as existsSync24, readdirSync as readdirSync13, rmSync as rmSync8, statSync as statSync13 } from "node:fs";
 import { join as join29 } from "node:path";
 var GONE = "temp.retention_gone";
 var DELETE_SOURCES = "DELETE FROM sources WHERE id IN (SELECT id FROM " + GONE + ")";
-var SIZE_CAP = `WITH b AS (SELECT id, SUM(n) AS n FROM (
+var sizeCap = (where) => `WITH b AS (SELECT id, SUM(n) AS n FROM (
     SELECT id, bytes_total AS n FROM sources UNION ALL SELECT source_id, LENGTH(CAST(body AS BLOB)) FROM line_units
   ) WHERE id NOT IN (SELECT id FROM ${GONE}) GROUP BY id),
 t AS (SELECT COALESCE(SUM(n), 0) AS total FROM b)
 INSERT INTO ${GONE} SELECT id FROM (
   SELECT s.id AS id, t.total - COALESCE(SUM(b.n)
     OVER (ORDER BY s.accessed_ts, s.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS left_bytes
-  FROM b JOIN sources s ON s.id = b.id CROSS JOIN t
+  FROM b JOIN sources s ON s.id = b.id CROSS JOIN t${where}
 ) WHERE left_bytes > ?`;
-function retentionStatements(now) {
+var WARM = "temp.retention_warm";
+var NOT_WARM = " session_id NOT IN (SELECT session_id FROM " + WARM + ")";
+var WARM_EVENTS = `WITH RECURSIVE bs(lo, hi) AS (
+  SELECT (SELECT MIN(seq) FROM events), (SELECT MAX(seq) FROM events) + 1
+  UNION ALL
+  SELECT
+    CASE WHEN (SELECT created_at FROM events WHERE seq >= (lo + hi) / 2 ORDER BY seq LIMIT 1) >= ?1 THEN lo ELSE (lo + hi) / 2 + 1 END,
+    CASE WHEN (SELECT created_at FROM events WHERE seq >= (lo + hi) / 2 ORDER BY seq LIMIT 1) >= ?1 THEN (lo + hi) / 2 ELSE hi END
+  FROM bs WHERE lo < hi
+)
+INSERT OR IGNORE INTO ${WARM} SELECT session_id FROM events NOT INDEXED
+WHERE seq >= (SELECT lo FROM bs WHERE lo >= hi) AND created_at >= ?1`;
+function retentionStatements(now, warm) {
+  const idle = now - RETENTION_IDLE_DAYS * MS_PER_DAY;
+  const select2 = warm === void 0 ? [
+    { sql: "INSERT INTO " + GONE + " SELECT id FROM sources WHERE accessed_ts < ?", args: [idle] },
+    { sql: sizeCap(""), args: [RETENTION_SIZE_CAP_BYTES] }
+  ] : [
+    { sql: "CREATE TEMP TABLE IF NOT EXISTS retention_warm(session_id TEXT PRIMARY KEY)", args: [] },
+    { sql: "DELETE FROM " + WARM, args: [] },
+    { sql: "INSERT OR IGNORE INTO " + WARM + " SELECT value FROM json_each(?)", args: [JSON.stringify(warm.sessions)] },
+    { sql: "INSERT OR IGNORE INTO " + WARM + " SELECT session_id FROM sources WHERE accessed_ts >= ?", args: [warm.since] },
+    { sql: WARM_EVENTS, args: [warm.since] },
+    { sql: "INSERT INTO " + GONE + " SELECT id FROM sources WHERE accessed_ts < ? AND" + NOT_WARM, args: [idle] },
+    { sql: sizeCap(" WHERE s." + NOT_WARM.slice(1)), args: [RETENTION_SIZE_CAP_BYTES] },
+    { sql: "DROP TABLE " + WARM, args: [] }
+  ];
   return [
     { sql: "CREATE TEMP TABLE IF NOT EXISTS retention_gone(id INTEGER PRIMARY KEY)", args: [] },
     { sql: "DELETE FROM " + GONE, args: [] },
-    { sql: "INSERT INTO " + GONE + " SELECT id FROM sources WHERE accessed_ts < ?", args: [now - RETENTION_IDLE_DAYS * MS_PER_DAY] },
-    { sql: SIZE_CAP, args: [RETENTION_SIZE_CAP_BYTES] },
+    ...select2,
     ...setChunkDeletes(GONE).map((sql) => ({ sql, args: [] })),
     { sql: DELETE_SOURCES, args: [] },
     { sql: "DROP TABLE " + GONE, args: [] }
   ];
 }
 function retentionPlan(configDir, projectKey) {
-  return listLiveOwners(configDir, projectKey).length > 0 ? void 0 : retentionStatements(Date.now());
+  const now = Date.now();
+  const since = liveOwnersSince(configDir, projectKey);
+  if (since === void 0) return retentionStatements(now);
+  const projectDir = join29(configDir, PROJECTS_DIR_NAME, projectKey);
+  const sessions = hostSessions(projectDir).filter((h) => isLive(h.pid)).map((h) => h.session);
+  return retentionStatements(now, { since, sessions });
 }
 function userVersion(raw) {
   return raw.prepare("PRAGMA user_version").get().user_version;
@@ -64939,7 +65012,7 @@ function lastAccess(raw) {
   return row5.t;
 }
 function changedSince(dbPath, cutoff) {
-  return [dbPath, dbPath + DB_WAL_SUFFIX].some((f) => (statSync12(f, { throwIfNoEntry: false })?.mtimeMs ?? 0) >= cutoff);
+  return [dbPath, dbPath + DB_WAL_SUFFIX].some((f) => (statSync13(f, { throwIfNoEntry: false })?.mtimeMs ?? 0) >= cutoff);
 }
 function sweepOne(configDir, projectKey, cutoff) {
   const dir = join29(configDir, PROJECTS_DIR_NAME, projectKey);
@@ -64958,7 +65031,7 @@ function sweepOne(configDir, projectKey, cutoff) {
 function sweepDeadProjects(configDir) {
   let entries;
   try {
-    entries = readdirSync12(join29(configDir, PROJECTS_DIR_NAME), { withFileTypes: true });
+    entries = readdirSync13(join29(configDir, PROJECTS_DIR_NAME), { withFileTypes: true });
   } catch (err) {
     if (err.code === "ENOENT") return [];
     throw err;
@@ -65120,7 +65193,7 @@ function scratchpadOf(meta3, env) {
   const hit = scratchpads.get(key);
   if (hit !== void 0) return hit;
   if (!ownDir(userDir, uid)) return void 0;
-  for (const slug of readdirSync13(userDir)) {
+  for (const slug of readdirSync14(userDir)) {
     const sessionDir = join30(userDir, slug, sid);
     const dir2 = join30(sessionDir, CC_SCRATCHPAD_DIR);
     if (!ownDir(dir2, uid) || !ownDir(sessionDir, uid) || !ownDir(join30(userDir, slug), uid)) continue;
@@ -65500,14 +65573,27 @@ function hostExtension(pi, host = "pi") {
       execute: async (_toolCallId, params, signal) => toPi(await runTool(tool, params, signal))
     };
   }
+  const taken = /* @__PURE__ */ new Set();
+  let refusalLogged = false;
   function registerTools() {
     if (toolsRegistered) return;
-    try {
-      for (const tool of TOOLS2) pi.registerTool(piTool(tool));
-      toolsRegistered = true;
-    } catch {
+    let refused;
+    for (const tool of TOOLS2) {
+      if (taken.has(tool.name)) continue;
+      try {
+        pi.registerTool(piTool(tool));
+        taken.add(tool.name);
+      } catch (err) {
+        refused ??= err;
+      }
+    }
+    toolsRegistered = taken.size === TOOLS2.length;
+    if (refused !== void 0 && !refusalLogged) {
+      refusalLogged = true;
+      logHookError(env, agent, "register-tools", refused);
     }
   }
+  const routed = () => ROUTE_TOOLS.every((n) => taken.has(n)) ? {} : { ctxTools: false };
   pi.on("before_agent_start", async (event, ctx) => {
     identify(ctx);
     const prompt = typeof event.prompt === "string" ? event.prompt : void 0;
@@ -65541,7 +65627,7 @@ function hostExtension(pi, host = "pi") {
   });
   pi.on("tool_call", async (event, ctx) => {
     identify(ctx);
-    const out = await hook({ type: "tool_call", toolName: event.toolName, toolCallId: event.toolCallId, input: event.input }, turn, ctx);
+    const out = await hook({ type: "tool_call", toolName: event.toolName, toolCallId: event.toolCallId, input: event.input, ...routed() }, turn, ctx);
     return checkPermission(out);
   });
   pi.on("tool_result", async (event, ctx) => {
@@ -65553,7 +65639,8 @@ function hostExtension(pi, host = "pi") {
       input: event.input,
       content: textOf2(event.content),
       isError: event.isError === true,
-      keep: excludedTools(pi, host).includes(str3(event.toolName))
+      keep: excludedTools(pi, host).includes(str3(event.toolName)),
+      ...routed()
     }, turn, ctx);
     if (out.stdout === "") return void 0;
     const patch = { content: [{ type: "text", text: out.stdout }] };

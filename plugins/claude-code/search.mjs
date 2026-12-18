@@ -236,6 +236,7 @@ var DENY_RUN_HERE_LINE = "Run it here instead; the full output is indexed and on
 var DENY_TOOL_LABEL = "Tool: ";
 var DENY_INTENT_DEFAULT = "state what you need";
 var DENY_EXEC_TOOL = "ctx_execute";
+var ROUTE_TOOLS = Object.freeze(["ctx_search", DENY_EXEC_TOOL]);
 var DENY_WEBFETCH_TOOLS = Object.freeze(["ctx_index", "ctx_search"]);
 var USER_DENY_REASON_PREFIX = "Blocked by security policy: matches deny pattern ";
 var USER_ASK_REASON_PREFIX = "context-mode: this call matches your ask rule ";
@@ -1448,6 +1449,7 @@ function decode9(raw) {
     if (typeof p.toolCallId === "string") ev.tool.callId = p.toolCallId;
   }
   if (row.event === "PostToolUse") ev.result = readResult6(p);
+  if (p.ctxTools === false) ev.ctxTools = false;
   if (typeof p.turn === "number") ev.turn = p.turn;
   return ev;
 }

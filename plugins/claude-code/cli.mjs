@@ -198,6 +198,8 @@ var DENY_WHAT = Object.freeze({
   build: "This build command",
   webfetch: "WebFetch"
 });
+var DENY_EXEC_TOOL = "ctx_execute";
+var ROUTE_TOOLS = Object.freeze(["ctx_search", DENY_EXEC_TOOL]);
 var DENY_WEBFETCH_TOOLS = Object.freeze(["ctx_index", "ctx_search"]);
 var HOOK_FAIL_TOOL_KEYS = Object.freeze(["tool_name", "toolName", "tool"]);
 var HOOK_FAIL_EVENT_KEYS = Object.freeze(["hook_event_name", "hookEventName", "type"]);
@@ -1469,6 +1471,7 @@ function decode9(raw) {
     if (typeof p3.toolCallId === "string") ev.tool.callId = p3.toolCallId;
   }
   if (row.event === "PostToolUse") ev.result = readResult6(p3);
+  if (p3.ctxTools === false) ev.ctxTools = false;
   if (typeof p3.turn === "number") ev.turn = p3.turn;
   return ev;
 }
@@ -1817,8 +1820,9 @@ function unsupportedHostOf(sig) {
     const hit = UNSUPPORTED_HOSTS.find((h2) => h2.clientNames.includes(n3));
     if (hit !== void 0) return hit;
   }
-  if (sig.bundleDir !== void 0) {
-    const parts = segmentsOf(sig.bundleDir);
+  for (const dir of [sig.bundleDir, sig.worktree]) {
+    if (dir === void 0) continue;
+    const parts = segmentsOf(dir);
     const hit = UNSUPPORTED_HOSTS.find((h2) => h2.pluginPaths.some((p3) => hasRun(parts, p3)));
     if (hit !== void 0) return hit;
   }
@@ -10012,6 +10016,15 @@ function parseFail(_row, file, cause) {
   return `${file} does not parse${detail === void 0 ? "" : ` (${detail})`}; left as is. Fix the file, then re-run setup`;
 }
 var isObj5 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+function chainEdit(prior, text2, changes) {
+  prior.after = text2;
+  prior.changes.push(...changes);
+  for (const c3 of prior.keys ? changes : []) {
+    const k = prior.keys.find((x2) => x2.path === c3.path);
+    if (k) k.after = c3.after;
+    else prior.keys.push({ ...c3 });
+  }
+}
 function planHookFile(row, hf) {
   const before = readOr(hf.file);
   if (before === void 0) return void 0;
@@ -10057,7 +10070,15 @@ function planHookFile(row, hf) {
       if (list3.length === 0) groups.splice(g2, 1);
     }
   }
-  return changes.length ? { file: hf.file, before, after: JSON.stringify(doc, null, 2) + "\n", changes } : void 0;
+  if (!changes.length) return void 0;
+  let res;
+  try {
+    res = editHostConfigText(row.id, hf.file, before, "json", [[["hooks"], doc.hooks]]);
+  } catch (e) {
+    if (e instanceof CtxError) throw new Error(parseFail(row, hf.file, e));
+    throw e;
+  }
+  return { file: hf.file, before, after: res.text, changes, keys: res.edits.map((e) => ({ file: hf.file, ...e })), format: "json" };
 }
 var MARK_LEFT = ["/", "\\", '"'];
 function isOwnHookCommand(cmd, agent) {
@@ -10106,10 +10127,8 @@ function planJsonKeys(row, edits, file, format, want) {
   }
   if (!res.edits.length) return;
   const changes = res.edits.map((e) => ({ file, ...e }));
-  if (prior) {
-    prior.after = res.text;
-    prior.changes.push(...changes);
-  } else edits.push({ file, before: text2, after: res.text, changes, format });
+  if (prior) chainEdit(prior, res.text, changes);
+  else edits.push({ file, before: text2, after: res.text, changes, format });
 }
 function planCodexTrust(row, edits, hooksFile, file, command, env) {
   const hooksText = edits.find((e) => e.file === hooksFile)?.after ?? readOr(hooksFile);
@@ -10127,10 +10146,8 @@ function planCodexTrust(row, edits, hooksFile, file, command, env) {
   }
   if (!res.edits.length) return;
   const changes = res.edits.map((e) => ({ file, ...e }));
-  if (prior) {
-    prior.after = res.text;
-    prior.changes.push(...changes);
-  } else edits.push({ file, before: text2, after: res.text, changes, format: "toml" });
+  if (prior) chainEdit(prior, res.text, changes);
+  else edits.push({ file, before: text2, after: res.text, changes, format: "toml" });
 }
 function isNativeSpec(e, bareV1) {
   return isNativeOpencodeEntry(e, OPENCODE_PLUGIN_KEY, bareV1);
@@ -10312,7 +10329,7 @@ function opencodeVersion(bin, env) {
   const r2 = runBin(bin, ["--version"], env);
   const text2 = `${r2.stdout}${r2.stderr}`;
   const digits2 = text2.split("").filter((c3) => c3 >= "0" && c3 <= "9" || c3 === ".").join("");
-  if (!digits2.split(".")[0]) return { error: `${bin} --version printed no version: ${text2.trim().split("\n")[0] ?? ""}` };
+  if (!digits2.split(".")[0]) return { error: `${bin} --version printed no version: ${text2.trim().split("\n")[0] ?? ""}`, out: text2 };
   return { major: Number(digits2.split(".")[0]) };
 }
 function opencodeMajor(bin, env) {
@@ -10369,11 +10386,24 @@ var HOST_BROKEN = {
   codex: [
     { text: "Missing optional dependency @openai/codex", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @openai/codex@latest" },
     { text: "Cannot find module", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @openai/codex@latest" },
-    { text: "Error: spawn ", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @openai/codex@latest" }
+    { text: "Error: spawn ", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @openai/codex@latest" },
+    // #1551 D-1551-CODEX-CONFIG-1: codex 0.178.0 reads its config.toml before any command but --version; a setting it
+    // refuses stops every command with "Error: failed to load bootstrap configuration", then "Caused by:" and the setting.
+    { text: "failed to load bootstrap configuration", prefix: "codex cannot load its config.toml: ", fix: "fix the setting codex names", cause: "Caused by:" }
   ],
   gemini: [
     { text: "Cannot find module", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @google/gemini-cli@latest" },
     { text: "Cannot find package", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @google/gemini-cli@latest" }
+  ],
+  // #1557 D-1557-WIN-EXE-1: Windows' own text for an exe it cannot run (ERROR_EXE_MACHINE_TYPE_MISMATCH) names the exe path;
+  // the package dir in it picks the reinstall: opencode-ai is OpenCode 1.19, @opencode/cli is OpenCode 2.
+  opencode: [
+    {
+      text: "is not compatible with the version of Windows",
+      prefix: HOST_BROKEN_PREFIX,
+      fix: "npm install -g opencode-ai@latest",
+      alt: { word: "@opencode", fix: "npm install -g @opencode/cli@latest" }
+    }
   ],
   // #1535 D-1535-QWEN-CATALOG-1: qwen 1.0 checks its model settings before a command runs (ModelNotAvailableError): "Main
   // model ... not found in its catalog. ... Run /auth to sign in again, or /model to choose another model.", exit 1.
@@ -10393,7 +10423,11 @@ function hostBroken(bin, out2, env) {
   const b3 = HOST_BROKEN[bin]?.find((e) => out2.includes(e.text));
   if (!b3) return void 0;
   const lines = out2.trim().split("\n");
-  return `${b3.prefix}${nativeFix(b3.fix, hostBin(bin, env).file)} (${(lines.find((l) => l.includes(b3.text)) ?? lines[0]).trim()})`;
+  const at = b3.cause === void 0 ? -1 : lines.findIndex((l) => l.includes(b3.cause));
+  const after = at === -1 ? void 0 : lines.slice(at + 1).find((l) => l.trim() !== "");
+  const line = (after ?? lines.find((l) => l.includes(b3.text)) ?? lines[0]).trim();
+  const fix = b3.alt !== void 0 && line.includes(b3.alt.word) ? b3.alt.fix : b3.fix;
+  return `${b3.prefix}${nativeFix(fix, hostBin(bin, env).file)} (${line})`;
 }
 var HOST_UPDATE = {
   gemini: { words: 2, fix: "npm install -g @google/gemini-cli@latest", brew: "brew upgrade gemini-cli" }
@@ -10499,7 +10533,9 @@ function listState(row, ctx) {
   if (!l || !hostBin(l.bin, env).file) return { status: void 0 };
   if (row.id === "opencode") {
     const v = opencodeVersion(l.bin, env);
-    return { check: "major" in v ? opencodeListCheck(l.bin, v.major, env) : { name: "list", ok: false, detail: v.error }, status: void 0 };
+    if ("major" in v) return { check: opencodeListCheck(l.bin, v.major, env), status: void 0 };
+    const broken2 = hostBroken(l.bin, v.out, env);
+    return broken2 ? { check: { name: "list", ok: false, detail: broken2 }, status: void 0, broken: broken2 } : { check: { name: "list", ok: false, detail: v.error }, status: void 0 };
   }
   const r2 = runBin(l.bin, l.args, env);
   const what = `${l.bin} ${l.args.join(" ")}`;
@@ -11297,7 +11333,7 @@ var Run = class {
   /** Back up `raw`, then write `text`. For a key editor edit (`format` set) the entry also keeps a digest of `text` and the
    *  keys it set: --remove then tells a file nobody changed since setup from one the host or the user edited (D-OC2-REMOVE-1). */
   write(agent, file, raw, text2, edit) {
-    const keys = edit.format === void 0 ? void 0 : edit.changes.map((c3) => ({ path: String(c3.path), before: c3.before, after: c3.after }));
+    const keys = edit.format === void 0 ? void 0 : (edit.keys ?? edit.changes).map((c3) => ({ path: String(c3.path), before: c3.before, after: c3.after }));
     this.record({ agent, file, existed: raw !== void 0, ...keys ? { wrote: digest(text2), format: edit.format, keys } : {} }, raw);
     atomicWrite(file, text2);
   }
@@ -11535,7 +11571,7 @@ async function setupRow(row, ctx, run, dryRun, list3 = () => listState(row, ctx)
   const open = openCopilotDir(row, ctx);
   if (open) return { ...res, status: "FAIL", reason: `${open} is writable by group or others; Copilot CLI keeps its storage dir private`, fix: `chmod go-w ${open}` };
   let plan;
-  const readsList = needsBin || dryRun && row.listCommand?.reader === "codex-mcp-get";
+  const readsList = needsBin || dryRun && (row.listCommand?.reader === "codex-mcp-get" || row.id === "opencode");
   let down;
   let gateFix;
   const verifyList = () => {
