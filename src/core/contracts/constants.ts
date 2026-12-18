@@ -202,6 +202,9 @@ export const HOOK_COMBINED_P95_MS = 60; // GS6, A31: command hooks, wall
 export const HOOK_TIMEOUT_MS = 5000; // impl/10 A2: hookTimeoutMs for spawn-based agents
 export const EXIT_SIGTERM_MS = 2000; // GP9, #862
 export const EXIT_SIGKILL_MS = 5000; // GP9, #862
+// D-1561-EXIT-DRAIN-1 (#1561): after stdin EOF, the longest wait for the replies of requests read before it; under
+// EXIT_SIGTERM_MS, so GP9 (exit < 2 s) holds when a reply never comes.
+export const EXIT_DRAIN_MS = 1500;
 export const GP9_EXIT_MS = 2000; // impl/14 harness lifecycle budget; TECH-SPEC GP9 "exit < 2 s"
 export const COLD_START_MS = 1000; // GP4
 export const TOOLS_TTL_MS = 3600000; // ADR-0007 (A1)

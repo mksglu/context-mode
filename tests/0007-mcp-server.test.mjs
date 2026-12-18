@@ -23,6 +23,7 @@ import { ctxPurge } from "../src/core/tools/purge.ts";
 import { ctxDoctor } from "../src/core/tools/doctor.ts";
 import { ctxUpgrade } from "../src/core/tools/upgrade.ts";
 import { installExitGuard } from "../src/core/lifecycle/exit.ts";
+import * as lifecycle from "../src/core/lifecycle/exit.ts";
 import { INSTRUCTIONS } from "../src/entries/server.ts";
 import { AGENT_IDS } from "../src/core/contracts/agents.ts";
 import piExtension from "../src/entries/pi.ts";
@@ -131,6 +132,36 @@ describe("ADR-0004 server entry and exit guard", () => {
     assert.deepEqual(kills, [[process.pid, "SIGTERM"]]);
     t.mock.timers.tick(1);
     assert.deepEqual(kills, [[process.pid, "SIGTERM"], [process.pid, "SIGKILL"]]);
+  });
+
+  // D-1561-EXIT-DRAIN-1: the drain waits for the replies of the requests read before EOF; a cancelled request needs none,
+  // and a reply that never comes holds the exit EXIT_DRAIN_MS at most (under EXIT_SIGTERM_MS: GP9).
+  test("requestDrain: idle at once, waits for each read request's reply, drops a cancelled one, gives up after EXIT_DRAIN_MS", (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { requestDrain } = lifecycle;
+    const calls = [];
+    const d = requestDrain();
+    d.whenIdle(() => calls.push("idle-0"));
+    d.read({ jsonrpc: "2.0", id: 1, method: "initialize" });
+    d.read({ jsonrpc: "2.0", method: "notifications/initialized" });
+    d.read({ jsonrpc: "2.0", id: 2, method: "tools/call" });
+    d.read({ jsonrpc: "2.0", id: 3, method: "tools/call" });
+    d.whenIdle(() => calls.push("idle-1"));
+    d.sent({ jsonrpc: "2.0", id: 1, result: {} });
+    d.sent({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+    d.read({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 3 } });
+    assert.deepEqual(calls, ["idle-0"]);
+    d.sent({ jsonrpc: "2.0", id: 2, result: {} });
+    assert.deepEqual(calls, ["idle-0", "idle-1"]);
+    d.read({ jsonrpc: "2.0", id: 4, method: "tools/call" });
+    d.whenIdle(() => calls.push("idle-2"));
+    t.mock.timers.tick(C.EXIT_DRAIN_MS - 1);
+    assert.deepEqual(calls, ["idle-0", "idle-1"]);
+    t.mock.timers.tick(1);
+    assert.deepEqual(calls, ["idle-0", "idle-1", "idle-2"]);
+    d.sent({ jsonrpc: "2.0", id: 4, result: {} });
+    assert.equal(calls.length, 3, "done runs once");
+    assert.ok(C.EXIT_DRAIN_MS < C.EXIT_SIGTERM_MS);
   });
 
   // D-CR2-SID-1: the MCP server uses the session id the hooks journal under, when the host exposes it.

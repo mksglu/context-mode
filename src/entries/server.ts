@@ -6,7 +6,7 @@ import { existsSync, lstatSync, readdirSync, realpathSync, rmSync } from "node:f
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CLIENT_CAPABILITIES_META_KEY, McpServer, inputRequired, inputResponse, type ServerContext, type StandardSchemaWithJSON } from "@modelcontextprotocol/server";
-import { serveStdio, type StdioServerHandle } from "@modelcontextprotocol/server/stdio";
+import { serveStdio, StdioServerTransport, type StdioServerHandle } from "@modelcontextprotocol/server/stdio";
 import { getAdapter } from "../adapters/table.ts";
 import { AGENT_IDS, type AgentId } from "../core/contracts/agents.ts";
 import {
@@ -17,7 +17,7 @@ import { CtxError } from "../core/contracts/errors.ts";
 import type { DbHandle, ProjectContext, ToolContext, ToolReply } from "../core/contracts/types.ts";
 import { ownCallRow } from "../core/journal/append.ts";
 import { journalWriter } from "../core/journal/writer.ts";
-import { installExitGuard } from "../core/lifecycle/exit.ts";
+import { installExitGuard, requestDrain, type RequestDrain } from "../core/lifecycle/exit.ts";
 import { resolveConfigDir } from "../core/project/config-dir.ts";
 import { resolveProject, resolveProjectFrom } from "../core/project/resolve.ts";
 import { unsupportedHostOf } from "../core/ops/unsupported-host.ts";
@@ -527,11 +527,38 @@ export async function startServer(argv: string[], env: NodeJS.ProcessEnv): Promi
     shutdown();
     process.kill(process.pid, "SIGTERM");
   }
-  installExitGuard({ onShutdown: shutdown, isTTY: process.stdin.isTTY === true });
-  handle = serveStdio(createServer);
+  // D-1561-EXIT-DRAIN-1 (#1561): off a TTY the transport reads a copy of stdin that ends only when the guard stops the
+  // server, so a request read before EOF still gets its reply (the SDK transport closes on stdin 'end' and then refuses
+  // every send). The drain sees each message read and each one written.
+  const isTTY = process.stdin.isTTY === true;
+  const drain = isTTY ? undefined : requestDrain();
+  installExitGuard({ onShutdown: shutdown, isTTY, ...(drain === undefined ? {} : { drain }) });
+  handle = serveStdio(createServer, drain === undefined ? {} : { transport: drainedTransport(drain) });
 
   // §5 step 11: the promise is the server's lifetime.
   await new Promise<void>((resolve) => process.once("exit", () => resolve()));
+}
+
+/** D-1561-EXIT-DRAIN-1: the stdio transport over a copy of stdin that does not end with it (shutdown closes the transport),
+ *  telling the drain about every message read and written. */
+function drainedTransport(drain: RequestDrain): StdioServerTransport {
+  const { PassThrough } = process.getBuiltinModule("node:stream") as typeof import("node:stream");
+  const input = new PassThrough();
+  process.stdin.pipe(input, { end: false });
+  const wire = new StdioServerTransport(input, process.stdout);
+  let onmessage: StdioServerTransport["onmessage"];
+  Object.defineProperty(wire, "onmessage", {
+    configurable: true,
+    get: () => (onmessage === undefined ? undefined : read),
+    set: (fn: StdioServerTransport["onmessage"]) => { onmessage = fn; },
+  });
+  const read: NonNullable<StdioServerTransport["onmessage"]> = (message) => {
+    drain.read(message);
+    onmessage?.(message);
+  };
+  const send = wire.send.bind(wire);
+  wire.send = (message) => send(message).finally(() => drain.sent(message));
+  return wire;
 }
 
 // The bundle (server.mjs) is the process entry, so import.meta.main is true there; a unit test that
