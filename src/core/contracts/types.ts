@@ -178,6 +178,7 @@ export interface SimpleCommand {
   pipesOut?: true;             // D-CDX-CAT-1: stdout feeds the next pipeline command (set only when true)
   insideConstruct?: string;    // DECISIONS-r9 P1: "case", or the function's name
   wrappedBy?: string[];        // impl/08 §3.1: unwrapped wrappers, outermost first
+  wrapperLevels?: string[];    // D-SEC-WRAP-1: the words at each peeled wrapper, outermost first (set only when peeled)
 }
 
 // DECISIONS-r9 P2: the only six ParseError codes.

@@ -178,6 +178,10 @@ dotted field path (`.a.b.c`, letters/digits/underscore per segment), `length`, o
    `-n N`; for `timeout`, the leading duration) and re-point `argv0`/`args` at `<rest>`. Record the wrapper name in
    `wrappedBy`. `rtk proxy <rest>` / `rtk bypass [--skip-env] [--] <rest>` (rtk-ai/rtk runs `<rest>` as-is) unwrap
    the same way, recorded as `rtk`; any other rtk subcommand (`rtk cat`, `rtk gain`) stays `rtk` (#1388).
+   `nohup <rest>`, `stdbuf [-i/-o/-e MODE] <rest>`, `builtin <rest>`, `noglob <rest>` unwrap the same way
+   (D-SEC-WRAP-1). The words at each peeled level are kept in `wrapperLevels` (outermost first), and the user deny
+   rules (§4) are matched against every level as well as the innermost command, so `Bash(sudo *)` matches
+   `time sudo id` and `FOO=1 sudo id`.
 2. `xargs ... <cmd>`: if the last word is a command name (not an xargs flag), treat `<cmd>` as the wrapped
    command — `xargs curl -s https://x` is caught this way (ADR-0008 GP3 "wrapper: xargs"); a bare `xargs` with no
    trailing command word (reading argv from stdin with no visible target) is left unwrapped (argv0 stays `xargs`).
@@ -194,7 +198,7 @@ allows it through to the hint-only path — matching "no new deny categories" in
 
 **Constants used:** none.
 
-**Covers:** GP3 rows for `sudo`, `env`, `time`, `nice`, `timeout`, `xargs`, `command`, `rtk proxy`, `rtk bypass`, `bash -c`, `sh -c`, `$( )`,
+**Covers:** GP3 rows for `sudo`, `env`, `time`, `nice`, `timeout`, `xargs`, `command`, `nohup`, `stdbuf`, `builtin`, `noglob`, `rtk proxy`, `rtk bypass`, `bash -c`, `sh -c`, `$( )`,
 backticks (ADR-0008 "New scope beyond v1 parity", Q5). `covers: src/core/policy/unwrap.ts`.
 
 ## 4. `user-deny.ts` — user `permissions.deny`

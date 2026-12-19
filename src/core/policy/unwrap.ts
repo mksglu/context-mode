@@ -1,5 +1,5 @@
 // impl/08 §3 (module enforcement): wrapper unwrapping. No regex (ADR-0008).
-// sudo env time nice timeout command xargs, rtk proxy / bypass (step 1-2), bash -c / sh -c (step 3), $( ) backticks <( ) >( ) (step 4,
+// sudo env time nice timeout command xargs nohup stdbuf builtin noglob, rtk proxy / bypass (step 1-2), bash -c / sh -c (step 3), $( ) backticks <( ) >( ) (step 4,
 // DECISIONS-r9 P1). An unrecognized wrapper shape stays as-is. Recursion stops at MAX_NEST_DEPTH. Never throws.
 import { MAX_NEST_DEPTH } from "../contracts/constants.ts";
 import type { SimpleCommand } from "../contracts/types.ts";
@@ -25,6 +25,11 @@ const WRAPPERS: Readonly<Record<string, Wrapper>> = Object.freeze({
   xargs: { valueShorts: "aEdILnPs", valueLongs: ["--arg-file", "--delimiter", "--max-args", "--max-procs", "--max-chars"], assignments: false, duration: false, refuseShorts: NONE, subcommands: [] },
   // #1388: rtk (rtk-ai/rtk) runs the inner command as-is under `proxy` / `bypass`; its other subcommands are rtk's own.
   rtk: { valueShorts: NONE, valueLongs: [], assignments: false, duration: false, refuseShorts: NONE, subcommands: ["proxy", "bypass"] },
+  // D-SEC-WRAP-1: the other wrappers the Claude Code permission rules strip.
+  nohup: { valueShorts: NONE, valueLongs: [], assignments: false, duration: false, refuseShorts: NONE, subcommands: [] },
+  stdbuf: { valueShorts: "ioe", valueLongs: ["--input", "--output", "--error"], assignments: false, duration: false, refuseShorts: NONE, subcommands: [] },
+  builtin: { valueShorts: NONE, valueLongs: [], assignments: false, duration: false, refuseShorts: NONE, subcommands: [] },
+  noglob: { valueShorts: NONE, valueLongs: [], assignments: false, duration: false, refuseShorts: NONE, subcommands: [] },
 });
 const SHELLS: readonly string[] = ["bash", "sh", "zsh"]; // D-CDX-CAT-1: Codex runs the cmd as zsh -lc on macOS
 const SCRIPT_FLAG = "c";
@@ -110,6 +115,7 @@ function expand(c: SimpleCommand, outer: readonly string[], depth: number, out: 
   let argv0 = c.argv0;
   let args = c.args;
   let toFile = c.redirectsToFile;
+  let levels: string[] | undefined;
   for (;;) {
     const name = argv0.toLowerCase();
     if (SHELLS.includes(name)) {
@@ -127,12 +133,15 @@ function expand(c: SimpleCommand, outer: readonly string[], depth: number, out: 
     const w = Object.hasOwn(WRAPPERS, name) ? WRAPPERS[name] : undefined;
     const rest = w === undefined ? null : peel(w, args);
     if (rest === null) break;
+    (levels ??= []).push([argv0, ...args].join(" ")); // D-SEC-WRAP-1: each level, for the deny rules
     by.push(name);
     argv0 = baseName(rest[0]);
     args = rest.slice(1);
     toFile = toFile || writesFile(argv0, args);
   }
-  out.push({ ...c, argv0, args, redirectsToFile: toFile, wrappedBy: by });
+  const cmd: SimpleCommand = { ...c, argv0, args, redirectsToFile: toFile, wrappedBy: by };
+  if (levels !== undefined) cmd.wrapperLevels = levels;
+  out.push(cmd);
   if (depth >= MAX_NEST_DEPTH) return;
   // impl/08 §3.1 step 4: substitutions in this command's own text run as their own commands.
   for (const s of substitutionsOf(c.raw)) {

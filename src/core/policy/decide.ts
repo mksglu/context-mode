@@ -207,10 +207,19 @@ function inlineCodeHit(c: SimpleCommand, rules: string[]): string | null {
   return null;
 }
 
-/** Each unwrapped command (as argv and as written) against the Bash rules: v1 checked every segment and subshell. */
+/**
+ * Each unwrapped command (as argv and as written) against the Bash rules: v1 checked every segment and subshell.
+ * D-SEC-WRAP-1: and each wrapper level, so `Bash(sudo *)` matches `time sudo id` and `FOO=1 sudo id`.
+ */
 function segmentHit(c: SimpleCommand, rules: string[]): string | null {
   if (rules.length === 0) return null;
-  return matchesAnyDenyPattern([c.argv0, ...c.args].join(" "), rules) ?? matchesAnyDenyPattern(c.raw, rules);
+  const hit = matchesAnyDenyPattern([c.argv0, ...c.args].join(" "), rules) ?? matchesAnyDenyPattern(c.raw, rules);
+  if (hit !== null || c.wrapperLevels === undefined) return hit;
+  for (const level of c.wrapperLevels) {
+    const h = matchesAnyDenyPattern(level, rules);
+    if (h !== null) return h;
+  }
+  return null;
 }
 
 /**
