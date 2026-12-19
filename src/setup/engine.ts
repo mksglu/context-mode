@@ -11,7 +11,7 @@ import type { PluginHook } from "./codex-trust.ts";
 import { listCopilotHooks } from "./copilot-hooks.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -1816,11 +1816,11 @@ function takeLock(root: string, runId: string, again: string): string | undefine
  *  run's own and compared there; a new lock another run made in between goes back under the lock name. */
 function dropStale(file: string, seen: string): void {
   const aside = file + "." + String(process.pid) + LOCK_ASIDE_SUFFIX;
-  try { renameSync(file, aside); } catch { return; } // gone already: the next attempt sees what is there now
+  try { renameWithRetry(file, aside); } catch { return; } // gone already: the next attempt sees what is there now
   let now: string | undefined;
   try { now = readFileSync(aside, "utf8"); } catch { /* read as not the same */ }
   if (now !== seen) {
-    try { linkSync(aside, file); } catch { if (!existsSync(file)) renameSync(aside, file); } // no hard links: a rename
+    try { linkSync(aside, file); } catch { if (!existsSync(file)) renameWithRetry(aside, file); } // no hard links: a rename
   }
   rmSync(aside, { force: true });
 }
