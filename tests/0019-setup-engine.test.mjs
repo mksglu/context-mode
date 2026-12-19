@@ -1777,6 +1777,41 @@ exit 0`);
     }
   });
 
+  // #1565 (qwen 1.0.0-preview.1, linux-x64, 2.2.22, fingerprint f1c9b06dcce2): setup said "qwen FAIL (rolled back) | qwen
+  // extensions link <pkg> exited 1: Model 'qmodel_latest' is disabled." and its fix line was setup again (a loop). The same
+  // model check as #1535, its other refusal: qwen's model selection throws when the selected model has enabled: false
+  // (QwenLM/qwen-code v1.0.0-preview.1 packages/core/src/provider/impl/modelProviderManager.ts selectBase, ModelNotFoundError
+  // 403). qwen's own state with qwen's own fix (/model), so SKIPPED with that fix and qwen's line, nothing written.
+  test("[#1565] setup and doctor: a qwen whose selected model is disabled is SKIPPED with qwen's own /model fix and its line, nothing written (D-SETUP-HOST-BROKEN-1)", SKIP_SH_1413, async (t) => {
+    const DISABLED = "Model 'qmodel_latest' is disabled.";
+    for (const list of ["crash", "empty"]) {
+      const s = sandbox(t);
+      const f = path.join(s.root, "qwen.disabled");
+      writeFileSync(f, DISABLED + "\n");
+      const stop = `cat "${f}" >&2; exit 1`;
+      for (const g of ["qwen-extension.json", path.join("hooks", "qwen.json")]) put(path.join(s.pkgDir, g), readFileSync(path.join(import.meta.dirname, "..", g), "utf8"));
+      fakeBin(s.root, "qwen", `case "$1 $2" in
+  "--version ") echo "1.0.0-preview.1" ;;
+  "extensions list") ${list === "crash" ? stop : 'echo "No extensions installed."'} ;;
+  *) ${stop} ;;
+esac
+exit 0`);
+      const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["qwen"], runId: "r" });
+      const a = res.agents[0];
+      assert.equal(a.status, "SKIPPED", `${list}: ${JSON.stringify(a, null, 2)}`);
+      assert.equal(a.rolledBack, undefined, JSON.stringify(a, null, 2));
+      assert.ok(a.reason.startsWith("qwen's model is disabled: run qwen, then /model"), a.reason);
+      assert.ok(a.reason.includes(DISABLED), `the reason holds qwen's own line: ${a.reason}`);
+      assert.equal(a.fix, undefined, `no setup fix line, setup again would loop: ${a.fix}`);
+      assert.equal(res.exitCode, 0);
+      assert.equal(existsSync(path.join(s.home, ".qwen", "extensions", "context-mode")), false, "nothing written for a host that stops on its own settings");
+      if (list === "empty") continue;
+      const doc = await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["qwen"] });
+      assert.equal(doc.agents[0].status, "SKIPPED", JSON.stringify(doc.agents[0], null, 2));
+      assert.ok(doc.agents[0].reason.startsWith("qwen's model is disabled: run qwen, then /model"), doc.agents[0].reason);
+    }
+  });
+
   // #1551 (codex, linux-x64, 2.2.21, fingerprint f8de2c65a44f): setup said "codex FAIL (rolled back) | list: codex mcp get
   // context-mode --json does not find context-mode: Error: failed to load bootstrap configuration Caused by: model_providers
   // contains reserved built-in provider IDs: `openai`. ... Rename your custom provider (for example, `openai-custom`).", and
