@@ -1315,6 +1315,11 @@ function nativeState(row: CheckRow, env: SetupContext["env"], home: string, pkgD
       if (z === undefined) return none;
       if (z.live) return { state: "enabled", workspaceOff: false, listed: { name: "list", ok: true, warn: true, detail: `${late}; context-mode checked the ${n.plugin} entry in ${z.file} on disk` } };
     }
+    // #1566 D-1566-GEMINI-COPY-LIST-1 (as D-1378-GEMINI-DISK-1): the copy `gemini extensions install` left is what gemini
+    // loads; its files and extension-enablement.json are checked on disk, the list check is a WARN that names the timeout.
+    if (rec && n.bin === "gemini" && existsSync(path.join(rec.dir, "gemini-extension.json"))) {
+      return geminiOnDisk(n, env, home, { dir: rec.dir, note: `${late}; context-mode is installed in ${rec.dir}` });
+    }
     return { ...none, stopped: `${late}; run it in a terminal` };
   }
   if (n.format === "extension") {
@@ -1323,14 +1328,18 @@ function nativeState(row: CheckRow, env: SetupContext["env"], home: string, pkgD
     const st = r.status === 0 ? extensionState(n, out) : none;
     if (st.state !== undefined) return st;
     const unlisted = unlistedExtension(n, env, home, out, r.status);
-    if (!unlisted) return st;
-    const en = geminiEnablement(n, env, home, process.cwd());
-    if (en.bad) return { ...none, stopped: `${en.file} is not valid JSON, so gemini cannot read which projects enable context-mode; fix that file. ${unlisted.note}` };
-    return { state: en.on ? "enabled" : "disabled", workspaceOff: false, disk: { ...unlisted, enablement: en.file } };
+    return unlisted ? geminiOnDisk(n, env, home, unlisted) : st;
   }
   if (r.status !== 0) return none;
   if (n.format === "json") return jsonState(n, `${r.stdout}`);
   return { state: codexJsonState(n, `${r.stdout}`), workspaceOff: false };
+}
+
+/** D-1378-GEMINI-DISK-1: with no extension list, the gemini copy on disk and extension-enablement.json give the state. */
+function geminiOnDisk(n: NativePlugin, env: SetupContext["env"], home: string, disk: { dir: string; note: string }): NativeStatus {
+  const en = geminiEnablement(n, env, home, process.cwd());
+  if (en.bad) return { state: undefined, workspaceOff: false, stopped: `${en.file} is not valid JSON, so gemini cannot read which projects enable context-mode; fix that file. ${disk.note}` };
+  return { state: en.on ? "enabled" : "disabled", workspaceOff: false, disk: { ...disk, enablement: en.file } };
 }
 
 /** The row as the host's own plugin install sets it up. */
