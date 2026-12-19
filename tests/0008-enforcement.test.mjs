@@ -1748,6 +1748,46 @@ describe("ADR-0008 user deny rules from settings", () => {
     ];
     assert.deepEqual(rows.map((r) => r[0] + " " + kind(r[1], r[2], r[3])), rows.map((r) => r[0] + " " + r[4]));
   });
+
+  // D-SEC-WRAP-1: a deny rule naming a wrapper (`Bash(sudo *)`) missed `time sudo id`, `FOO=1 sudo id` or `timeout 5
+  // sudo id`, since only the innermost command (`id`) and the written text were matched; and `nohup`, `stdbuf`,
+  // `builtin`, `noglob` were not unwrapped, so `nohup rm -rf x` passed `Bash(rm *)`. Every wrapper level is now matched,
+  // and those four are unwrapped too (the wrappers the Claude Code permission docs strip).
+  test("[D-SEC-WRAP-1] a Bash rule matches the command at every wrapper level, nohup stdbuf builtin noglob unwrapped", () => {
+    const CC = getAdapter("claude-code");
+    const ev = (name, input) => ({ event: "PreToolUse", agent: "claude-code", sessionId: "s", cwd: process.cwd(), tool: { name, canonicalName: name, input } });
+    const kinds = (cmd, rules) => [
+      decide(ev("Bash", { command: cmd }), CC, rules).kind,
+      decide(ev("ctx_execute", { language: "shell", code: cmd }), CC, rules).kind,
+      decide(ev("ctx_batch", { commands: ["ls", cmd] }), CC, rules).kind,
+    ].join("/");
+    const SUDO = ["Bash(sudo *)"];
+    const RM = ["Bash(rm *)"];
+    const D = "deny/deny/deny";
+    const A = "allow/allow/allow";
+    const rows = [
+      ["sudo id", SUDO, D],
+      ["time sudo id", SUDO, D],
+      ["FOO=1 sudo id", SUDO, D],
+      ["timeout 5 sudo id", SUDO, D],
+      ["nohup sudo id", SUDO, D],
+      ["nice -n 5 sudo -u root id", SUDO, D],
+      ["time sudo id", ["Bash(sudo:*)"], D],
+      ["bash -c 'time sudo id'", SUDO, D],
+      ["nohup rm -rf /tmp/x", RM, D],
+      ["stdbuf -o0 rm -rf /tmp/x", RM, D],
+      ["stdbuf -o L rm -rf /tmp/x", RM, D],
+      ["builtin rm -rf /tmp/x", RM, D],
+      ["noglob rm -rf /tmp/x", RM, D],
+      ["time rm -rf /tmp/x", RM, D],
+      ["cat /etc/sudoers", SUDO, A],
+      ["time id", SUDO, A],
+      ["nohup ls -la", RM, A],
+      ["stdbuf -o0 echo rm", RM, A],
+      ["echo sudo id", SUDO, A],
+    ];
+    assert.deepEqual(rows.map((r) => r[0] + " " + kinds(r[0], r[1])), rows.map((r) => r[0] + " " + r[2]));
+  });
 });
 
 describe("ADR-0001 PreToolUse routing (ported from v1)", () => {
