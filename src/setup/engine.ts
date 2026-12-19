@@ -176,6 +176,22 @@ function runBin(bin: string, args: string[], env: SetupContext["env"], input?: s
   return spawnShim(hostBin(bin, env).file ?? bin, args, env, { encoding: "utf8", input, timeout, maxBuffer: Infinity }) as ReturnType<typeof spawnSync>;
 }
 
+/** #1570 D-1570-OC-OUT-FILE-1: the host's stdout goes to a file, not a pipe. OpenCode 1.19.6 (Bun) ends before a large
+ *  write to a stdout pipe has drained, so a 400 KB resolved config came cut with status 0 (6 of 12 runs); a file write
+ *  is whole when the process ends (0 of 12). */
+function runBinToFile(bin: string, args: string[], env: SetupContext["env"]): ReturnType<typeof spawnSync> {
+  const dir = mkdtempSync(path.join(tmpdir(), "cm-host-out-"));
+  const out = path.join(dir, "stdout");
+  try {
+    const fd = openSync(out, "w");
+    let r: ReturnType<typeof spawnSync>;
+    try {
+      r = spawnShim(hostBin(bin, env).file ?? bin, args, env, { encoding: "utf8", timeout: VERIFY_TIMEOUT_MS, maxBuffer: Infinity, stdio: ["pipe", fd, "pipe"] }) as ReturnType<typeof spawnSync>;
+    } finally { closeSync(fd); }
+    return { ...r, stdout: readFileSync(out, "utf8") };
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
 /** CC-WIN-3: host file text as plain LF without a BOM (PowerShell 5 writes both); apply gives the layout back. */
 function readOr(file: string): string | undefined { return existsSync(file) ? hostText(readFileSync(file, "utf8")) : undefined; }
 /** The bytes as they are: backups, and files that are rendered whole (skills). */
@@ -559,7 +575,7 @@ function opencodeMajor(bin: string, env: SetupContext["env"]): number {
 const OC_CONFIG_ARGS = { 1: ["debug", "config", "--pure"], 2: ["debug", "config", "--standalone"] } as const;
 function opencodeListCheck(bin: string, major: number, env: SetupContext["env"]): Check {
   const args = major >= 2 ? OC_CONFIG_ARGS[2] : OC_CONFIG_ARGS[1];
-  const r = runBin(bin, [...args], env);
+  const r = runBinToFile(bin, [...args], env); // #1570 D-1570-OC-OUT-FILE-1
   const what = `${bin} ${args.join(" ")}`;
   const first = (s: unknown) => `${s}`.trim().split("\n")[0] ?? "";
   let out: unknown;
