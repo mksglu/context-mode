@@ -630,6 +630,9 @@ const HOST_BROKEN: Partial<Record<string, readonly { text: string; prefix: strin
   qwen: [
     { text: "Cannot find module", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @qwen-code/qwen-code@latest" },
     { text: "not found in its catalog", prefix: "qwen needs a model from its catalog: run ", fix: "qwen, then /model" },
+    // #1565 D-1565-QWEN-DISABLED-1: the same check refuses a selected model with enabled: false (qwen 1.0.0-preview.1
+    // modelProviderManager.ts selectBase): "Model '<key>' is disabled.", exit 1.
+    { text: "' is disabled.", prefix: "qwen's model is disabled: run ", fix: "qwen, then /model" },
   ],
 };
 const NPM_GLOBAL_ADD = "npm install -g ";
