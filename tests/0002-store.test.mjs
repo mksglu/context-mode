@@ -1824,6 +1824,70 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
     }
   });
 
+  // D-SWEEP-REOPEN-1: the sweep decided "dead" under the write lock, released it, then deleted the directory. A hook or a
+  // server that opened the store in between lost what it wrote there (the server then got DB_GONE). A child process
+  // runs the sweep with node:fs patched, so the other connection opens the store just before the sweep's first move or
+  // delete of the project directory: it writes a row and closes (a hook), writes and stays open (a server), or only
+  // opens (a server before its first write). The project is kept with what was written.
+  test("[D-SWEEP-REOPEN-1] a store opened after the sweep's dead check and before its delete is kept with its rows", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-sweep-reopen-"));
+    try {
+      const oldTs = Date.now() - (C.PROJECT_DEAD_IDLE_DAYS + 1) * C.MS_PER_DAY;
+      const cleanupUrl = new URL("../src/core/store/cleanup.ts", import.meta.url).href;
+      const got = [];
+      for (const mode of ["hook", "server", "open"]) {
+        const configDir = join(root, mode);
+        const project = fakeProjectUnderConfig(configDir, mode.padEnd(16, "0"));
+        const db = await openDb(project);
+        insertSource(db, { session_id: "old", accessed_ts: oldTs });
+        closeDb(db);
+        ageFiles(project.dbPath, oldTs);
+        const code = [
+          'import fs from "node:fs";',
+          'import { syncBuiltinESMExports } from "node:module";',
+          'import { DatabaseSync } from "node:sqlite";',
+          "const [cleanupUrl, configDir, dir, dbPath, mode] = process.argv.slice(1);",
+          "let held = null;",
+          "let opened = false;",
+          "const other = () => {",
+          "  opened = true;",
+          "  const h = new DatabaseSync(dbPath, { timeout: 5000 });",
+          "  h.prepare('PRAGMA user_version').get();",
+          "  const now = Date.now();",
+          "  if (mode !== 'open') h.prepare(\"INSERT INTO sources(session_id, worktree, agent, kind, label, bytes_total, chunk_count, created_ts, created_at, accessed_ts) VALUES ('new', 'w', 'claude-code', 'content', 'l', 1, 0, ?, '1970-01-01T00:00:00Z', ?)\").run(now, now);",
+          "  if (mode === 'hook') h.close(); else held = h;",
+          "};",
+          "for (const name of ['rmSync', 'renameSync']) {",
+          "  const orig = fs[name];",
+          "  fs[name] = function (p, ...rest) { if (!opened && String(p) === dir) other(); return orig.call(this, p, ...rest); };",
+          "}",
+          "syncBuiltinESMExports();",
+          "const { sweepDeadProjects } = await import(cleanupUrl);",
+          "const deleted = sweepDeadProjects(configDir);",
+          "held?.close();",
+          "console.log(JSON.stringify({ deleted, opened }));",
+        ].join("\n");
+        const r = spawnSync(process.execPath, ["--input-type=module", "-e", code, cleanupUrl, configDir, project.projectDir, project.dbPath, mode], { encoding: "utf8" });
+        assert.equal(r.status, 0, r.stderr);
+        const out = JSON.parse(r.stdout.trim().split("\n").pop());
+        let rows = null;
+        if (existsSync(project.dbPath)) {
+          const h = new DatabaseSync(project.dbPath, { readOnly: true });
+          rows = h.prepare("SELECT session_id FROM sources ORDER BY id").all().map((x) => x.session_id).join(",");
+          h.close();
+        }
+        got.push({ mode, deleted: out.deleted, opened: out.opened, rows, aside: readdirSync(join(configDir, "projects")).length });
+      }
+      assert.deepEqual(got, [
+        { mode: "hook", deleted: [], opened: true, rows: "old,new", aside: 1 },
+        { mode: "server", deleted: [], opened: true, rows: "old,new", aside: 1 },
+        { mode: "open", deleted: [], opened: true, rows: "old", aside: 1 },
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   function fakeProjectUnderConfig(configDir, projectKey) {
     return {
       projectKey,
