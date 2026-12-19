@@ -28,6 +28,8 @@ import { join, sep } from "node:path";
 import { matchesAnyDenyPattern, readUserDeny, readUserRules } from "../src/core/policy/user-deny.ts";
 import { AGENT_IDS } from "../src/core/contracts/agents.ts";
 import { handleHook } from "../src/core/hooks/dispatch.ts";
+import { ctxIndex } from "../src/core/tools/index.ts";
+import { ctxSearch } from "../src/core/tools/search.ts";
 
 describe("ADR-0008 lexer", { concurrency: CONC }, () => {
   // Unit tests for src/core/policy/lexer.ts (impl/08 §1, DECISIONS-r9 P1, P3, E1).
@@ -1647,6 +1649,104 @@ describe("ADR-0008 user deny rules from settings", () => {
     const got = [];
     for (const [name, tool, input, badLocal] of rows) got.push(await run("1470-" + name, tool, input, badLocal));
     assert.deepEqual(rows.map((r, i) => r[0] + " " + got[i]), rows.map((r) => r[0] + " " + r[4]));
+  });
+
+  // D-SEC-READ-RULES-1 (private report on 2.2.22, SHOTEN code review; Claude Code docs "How path patterns match"): a Read
+  // rule without an anchor (`path`, `./path`) is relative to the current directory and follows gitignore: a bare name
+  // such as `.env` matches at any depth, and `dir/**` in a deny or ask rule matches that dir at any depth. The hook read
+  // such a rule against the absolute path, so `Read(.env)` matched nothing. ctx_index(path=) had no user-rule check at all
+  // (v1 #442 parity). Real hook, Claude Code payload, rules in a temp HOME, each verdict below.
+  test("[D-SEC-READ-RULES-1] real hook: Read rules apply to ctx_index(path) and ctx_execute(file), relative rules as Claude Code reads them", async () => {
+    const MCP = "mcp__plugin_context-mode_context-mode__";
+    const run = async (name, rules, tool, tool_input) => {
+      const { h, p } = fresh("sec-" + name);
+      writeSettings(h, "settings.json", { permissions: rules });
+      const env = { HOME: h, USERPROFILE: h, PATH: process.env.PATH, CLAUDE_PROJECT_DIR: p };
+      const savedWrite = process.stderr.write;
+      process.stderr.write = () => true;
+      let out;
+      try {
+        out = await handleHook("claude-code", { hook_event_name: "PreToolUse", session_id: "s-sec", cwd: p, tool_name: MCP + tool, tool_input }, env);
+      } finally {
+        process.stderr.write = savedWrite;
+      }
+      return out.stdout === "" ? "allow" : JSON.parse(out.stdout).hookSpecificOutput?.permissionDecision;
+    };
+    const ENV = { deny: ["Read(.env)"] };
+    const rows = [
+      ["index-env", ENV, "ctx_index", { path: ".env" }, "deny"],
+      ["index-env-deep", ENV, "ctx_index", { path: "cfg/.env" }, "deny"],
+      ["index-env-star", { deny: ["Read(**/.env*)"] }, "ctx_index", { path: "cfg/.env.local" }, "deny"],
+      ["index-bare-glob", { deny: ["Read(*.pem)"] }, "ctx_index", { path: "keys/server.pem" }, "deny"],
+      ["index-dir-rule", { deny: ["Read(secrets/**)"] }, "ctx_index", { path: "lib/secrets/key.txt" }, "deny"],
+      ["index-anchored", { deny: ["Read(./cfg/*)"] }, "ctx_index", { path: "cfg/app.json" }, "deny"],
+      ["index-ask", { ask: ["Read(.env)"] }, "ctx_index", { path: ".env" }, "ask"],
+      ["exec-file-env", ENV, "ctx_execute", { language: "python", code: "x", file: ".env" }, "deny"],
+      ["exec-file-deep", ENV, "ctx_execute", { language: "python", code: "x", file: "sub/.env" }, "deny"],
+      // not the denied name, or a rule with a path that anchors it elsewhere
+      ["n-index-envtxt", ENV, "ctx_index", { path: "env.txt" }, "allow"],
+      ["n-index-xenv", ENV, "ctx_index", { path: "x.env" }, "allow"],
+      ["n-index-src", ENV, "ctx_index", { path: "src/a.ts" }, "allow"],
+      ["n-index-anchored-deep", { deny: ["Read(./cfg/*)"] }, "ctx_index", { path: "lib/cfg/app.json" }, "allow"],
+      ["n-index-content", ENV, "ctx_index", { content: "x", source: ".env" }, "allow"],
+    ];
+    const got = [];
+    for (const [name, rules, tool, input] of rows) got.push(await run(name, rules, tool, input));
+    assert.deepEqual(rows.map((r, i) => r[0] + " " + got[i]), rows.map((r) => r[0] + " " + r[4]));
+  });
+
+  // D-SEC-INDEX-WALK-1: a folder given to ctx_index is walked by the tool, after the hook; each file a Read deny or ask
+  // rule covers is skipped (never read, never stored), and a single file a deny rule covers is refused by the tool too,
+  // for a host that runs no hook.
+  test("[D-SEC-INDEX-WALK-1] ctx_index skips the files under the user's Read deny and ask rules; ctx_search never finds them", async () => {
+    const { h, p } = fresh("sec-walk");
+    writeSettings(h, "settings.json", { permissions: { deny: ["Read(.env)", "Read(secrets/**)"], ask: ["Read(*.pem)"] } });
+    const put = (rel, text) => { mkdirSync(join(p, rel, ".."), { recursive: true }); writeFileSync(join(p, rel), text); };
+    put(".env", "TOKEN=SECWALKENV1\n");
+    put("cfg/.env", "TOKEN=SECWALKENV2\n");
+    put("lib/secrets/key.txt", "SECWALKKEY3\n");
+    put("keys/server.pem", "SECWALKPEM4\n");
+    put("src/a.ts", "export const SECWALKOPEN5 = 1;\n");
+    const projectDir = join(p, ".cm", "projects", "e".repeat(16));
+    const ctx = {
+      project: { projectKey: "e".repeat(16), projectDir, dbPath: join(projectDir, "context.db"), worktree: p, containmentRoot: p, agent: "claude-code", source: "env:CLAUDE_PROJECT_DIR" },
+      agent: "claude-code", sessionId: "s-walk", turn: 1, signal: new AbortController().signal, protocolVersion: "2025-06-18",
+    };
+    const r = await ctxIndex.handler({ path: "." }, ctx);
+    assert.notEqual(r.isError, true, r.text);
+    assert.ok(r.text.includes("4 files"), `the reply names the skipped files: ${r.text}`);
+    const text = async (q) => (await ctxSearch.handler({ queries: [q] }, ctx)).text;
+    for (const q of ["SECWALKENV1", "SECWALKENV2", "SECWALKKEY3", "SECWALKPEM4"]) assert.ok(!(await text(q)).includes(q), q + " was stored");
+    assert.ok((await text("SECWALKOPEN5")).includes("SECWALKOPEN5"), "a file no rule covers is indexed");
+    const one = await ctxIndex.handler({ path: ".env" }, ctx);
+    assert.equal(one.isError, true, one.text);
+    assert.ok(one.text.startsWith(USER_DENY_REASON_PREFIX + "Read(.env)"), one.text);
+  });
+
+  // D-SEC-ARGV-1 (same report): a Bash rule with a space (`Bash(sudo *)`, `Bash(rm -rf /*)`) missed a command written as a
+  // quoted argv list in non-shell code (`subprocess.run(["sudo", "id"])`), where a quote and a comma, not a space, part
+  // the words. The list is read as the words it holds, so the same rules match; `Bash(sudo:*)` already did.
+  test("[D-SEC-ARGV-1] a Bash rule with a space matches a command written as a quoted argv list in code", () => {
+    const CODEX = getAdapter("codex");
+    const ev = (language, code) => ({ event: "PreToolUse", agent: "codex", sessionId: "s", cwd: process.cwd(), tool: { name: "ctx_execute", canonicalName: "ctx_execute", input: { language, code } } });
+    const kind = (language, code, rules) => decide(ev(language, code), CODEX, rules).kind;
+    const SUDO = ["Bash(sudo *)"];
+    const RM = ["Bash(rm -rf /*)"];
+    const rows = [
+      ["py-run", "python", 'import subprocess\nsubprocess.run(["sudo", "id"])', SUDO, "deny"],
+      ["py-run-single", "python", "import subprocess\nsubprocess.run(['sudo','id'])", SUDO, "deny"],
+      ["py-rm", "python", 'import subprocess\nsubprocess.run(["rm", "-rf", "/"])', RM, "deny"],
+      ["py-execvp", "python", 'import os\nos.execvp("sudo", ["sudo", "-u", "root", "id"])', SUDO, "deny"],
+      ["js-spawn", "javascript", 'require("child_process").spawnSync("sudo", ["id"])', SUDO, "deny"],
+      ["js-execfile", "javascript", 'require("child_process").execFileSync("rm", ["-rf", "/"])', RM, "deny"],
+      ["py-multiline", "python", 'import subprocess\nsubprocess.run([\n    "sudo",\n    "id",\n])', SUDO, "deny"],
+      ["py-colon", "python", 'import subprocess\nsubprocess.run(["sudo", "id"])', ["Bash(sudo:*)"], "deny"],
+      ["n-sudoers", "python", 'import subprocess\nsubprocess.run(["sudoers", "x"])', SUDO, "allow"],
+      ["n-pseudo", "python", 'import subprocess\nsubprocess.run(["pseudo", "id"])', SUDO, "allow"],
+      ["n-rm-safe", "python", 'import subprocess\nsubprocess.run(["rm", "-rf", "build"])', RM, "allow"],
+      ["n-ls", "python", 'import subprocess\nsubprocess.run(["ls", "-la"])', SUDO, "allow"],
+    ];
+    assert.deepEqual(rows.map((r) => r[0] + " " + kind(r[1], r[2], r[3])), rows.map((r) => r[0] + " " + r[4]));
   });
 });
 
