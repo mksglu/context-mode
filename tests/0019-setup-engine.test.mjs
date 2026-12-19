@@ -477,6 +477,67 @@ exit 0`);
     assert.equal(res.exitCode, 0, JSON.stringify(res, null, 2));
   });
 
+  // D-SETUP-LOCK-1: the lock was created, then written ("wx"), so a run that read it in between saw an empty file, took
+  // it as left over and removed it; a run that took a stale lock over removed whatever lock was there by then, also a
+  // new live one of a third run; and a run ended by removing the lock file whoever held it by then. Two setup runs then
+  // edited the same host files at once.
+  test("[D-SETUP-LOCK-1] setup: a lock file still being written (empty, just made) is held, not left over", async (t) => {
+    const s = sandbox(t);
+    const lock = put(path.join(s.home, ".context-mode", LOCK_FILE), "");
+    const codexToml = put(path.join(s.home, ".codex", "config.toml"), CODEX_V1);
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["codex"], runId: "r" });
+    assert.equal(res.exitCode, 1, JSON.stringify(res, null, 2));
+    assert.match(String(res.error), /setup lock held/);
+    assert.equal(readFileSync(codexToml, "utf8"), CODEX_V1, "no write");
+    assert.equal(readFileSync(lock, "utf8"), "", "the other run's lock is kept");
+  });
+
+  test("[D-SETUP-LOCK-1] setup: a run that takes a stale lock over keeps the live lock another run took first", async (t) => {
+    const s = sandbox(t);
+    const lock = put(path.join(s.home, ".context-mode", LOCK_FILE), JSON.stringify({ pid: process.pid, runId: "old", startedAt: Date.now() - 3_600_000 }));
+    const codexToml = put(path.join(s.home, ".codex", "config.toml"), CODEX_V1);
+    const live = JSON.stringify({ pid: process.pid, runId: "first", startedAt: Date.now() });
+    // A child process runs setup with node:fs patched: right after it reads the stale lock, another run takes the lock over.
+    const code = [
+      'import fs from "node:fs";',
+      'import { syncBuiltinESMExports } from "node:module";',
+      "const [setupUrl, argsJson] = process.argv.slice(1);",
+      "const a = JSON.parse(argsJson);",
+      "const read = fs.readFileSync;",
+      "let raced = false;",
+      "fs.readFileSync = function (p, ...rest) {",
+      "  const out = read.call(this, p, ...rest);",
+      "  if (!raced && String(p) === a.lock) { raced = true; fs.writeFileSync(a.lock, a.live); }",
+      "  return out;",
+      "};",
+      "syncBuiltinESMExports();",
+      "const { runSetup } = await import(setupUrl);",
+      "const res = await runSetup({ home: a.home, pkgDir: a.pkgDir, env: a.env, agents: ['codex'], runId: 'second' });",
+      "console.log(JSON.stringify({ exitCode: res.exitCode, error: res.error ?? null, raced }));",
+    ].join("\n");
+    const setupUrl = new URL("../src/setup/index.ts", import.meta.url).href;
+    const r = spawnSync(process.execPath, ["--input-type=module", "-e", code, setupUrl, JSON.stringify({ home: s.home, pkgDir: s.pkgDir, env: s.env, lock, live })], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    const out = JSON.parse(r.stdout.trim().split("\n").pop());
+    assert.equal(out.raced, true);
+    assert.equal(out.exitCode, 1, JSON.stringify(out));
+    assert.match(String(out.error), /setup lock held.*first/);
+    assert.equal(readFileSync(codexToml, "utf8"), CODEX_V1, "no write");
+    assert.equal(existsSync(lock) ? readFileSync(lock, "utf8") : null, live, "the live lock of the first run is kept");
+  });
+
+  test("[D-SETUP-LOCK-1] setup: a run ends by removing its own lock only", async (t) => {
+    const s = sandbox(t);
+    const lockFile = path.join(s.home, ".context-mode", LOCK_FILE);
+    put(path.join(s.home, ".codex", "config.toml"), CODEX_V1);
+    const other = JSON.stringify({ pid: process.pid, runId: "other", startedAt: Date.now() });
+    // While this run works, another run took the lock over (it found this run's lock left over).
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["codex"], runId: "r",
+      onAgent: (id, phase) => { if (phase === "start") writeFileSync(lockFile, other); } });
+    assert.equal(res.exitCode, 0, JSON.stringify(res, null, 2));
+    assert.equal(existsSync(lockFile) ? readFileSync(lockFile, "utf8") : null, other, "the other run's lock is kept");
+  });
+
   test("setup: a failed verify rolls that agent back byte for byte", async (t) => {
     const s = sandbox(t);
     const pkgDir = fakePkg(path.join(s.root, "bad"), { tools: ["ctx_execute"] });
