@@ -278,6 +278,53 @@ function codeEnds(text: string, prefix: boolean): Uint8Array {
  * a rule whose literal runs are not all in the text costs no pass.
  */
 export function codeTextHit(text: string, patterns: string[]): string | null {
+  const hit = codeTextHitIn(text, patterns);
+  if (hit !== null) return hit;
+  // D-SEC-ARGV-1: only a rule with a space can need the argv reading, and only when its first word is in the code.
+  const spaced = patterns.filter((pattern) => {
+    const p = parsePattern(pattern);
+    if (p === null || p.tool !== BASH_TOOL) return false;
+    const space = p.glob.indexOf(" ");
+    return space > 0 && text.includes(p.glob.slice(0, space));
+  });
+  if (spaced.length === 0) return null;
+  const joined = argvJoined(text);
+  return joined === text ? null : codeTextHitIn(joined, spaced);
+}
+
+const QUOTES = "\"'`";
+const ARGV_SEP = ",";
+const LIST_OPEN = "[";
+const CODE_SPACE = " \t\n\r";
+
+/**
+ * D-SEC-ARGV-1: the code text with each argv list separator read as one space: a closing quote, a comma, an optional
+ * "[" (spawn("sudo", ["id"])) and the next opening quote, spaces and line ends between them allowed. So
+ * ["sudo", "id"] reads as "sudo id" and a rule with a space (Bash(sudo *)) matches it as it does a command string.
+ * The same text when the code has no such separator. String scanning from comma to comma, no regex.
+ */
+export function argvJoined(text: string): string {
+  let out = "";
+  let from = 0;
+  for (let c = text.indexOf(ARGV_SEP); c !== -1; c = text.indexOf(ARGV_SEP, c + 1)) {
+    let q = c - 1;
+    while (q >= from && CODE_SPACE.includes(text[q])) q--;
+    if (q < from || !QUOTES.includes(text[q])) continue;
+    let k = c + 1;
+    while (k < text.length && CODE_SPACE.includes(text[k])) k++;
+    if (text[k] === LIST_OPEN) {
+      k++;
+      while (k < text.length && CODE_SPACE.includes(text[k])) k++;
+    }
+    if (k >= text.length || !QUOTES.includes(text[k])) continue;
+    out += text.slice(from, q) + " ";
+    from = k + 1;
+    c = k;
+  }
+  return from === 0 ? text : out + text.slice(from);
+}
+
+function codeTextHitIn(text: string, patterns: string[]): string | null {
   let prefixEnds: Uint8Array | null = null;
   let exactEnds: Uint8Array | null = null;
   for (const pattern of patterns) {
@@ -300,14 +347,39 @@ function toSlash(p: string): string {
   return sep === "/" ? p : p.split(sep).join("/");
 }
 
-// DECISIONS-r9 V17 anchors; any other pattern is matched against the absolute path as written (D-M3-E2-3).
-function matchPath(glob: string, absPath: string, projectDir: string | undefined): boolean {
-  if (glob.startsWith(PROJECT_ANCHOR)) {
-    if (projectDir === undefined) return false;
-    const rel = relative(projectDir, absPath);
-    if (rel === "" || rel === PARENT || rel.startsWith(PARENT + sep) || isAbsolute(rel)) return false;
-    return globMatch(glob.slice(PROJECT_ANCHOR.length), toSlash(rel), true);
+const DIR_ALL = "/**";
+const ANY_DIR = "**/";
+
+/**
+ * D-SEC-READ-RULES-1: a `path` or `./path` Read rule as Claude Code reads it (docs "How path patterns match"): gitignore
+ * under the current directory. A `path` rule with no slash (`.env`, `*.pem`) matches at any depth, and so does a
+ * deny or ask `dir/**`; any other shape is anchored at the directory. A rule that matches a directory matches the files
+ * under it, so the path and each of its parent directories are tried.
+ */
+function relativeRuleHit(glob: string, absPath: string, projectDir: string | undefined): boolean {
+  if (projectDir === undefined) return false;
+  const rel = relative(projectDir, absPath);
+  if (rel === "" || rel === PARENT || rel.startsWith(PARENT + sep) || isAbsolute(rel)) return false;
+  const anchored = glob.startsWith(PROJECT_ANCHOR);
+  let g = anchored ? glob.slice(PROJECT_ANCHOR.length) : glob;
+  while (g.endsWith("/")) g = g.slice(0, g.length - 1);
+  if (g === "") return false;
+  const slash = g.indexOf("/");
+  const floating = !anchored && (slash === -1 || (g.endsWith(DIR_ALL) && slash === g.length - DIR_ALL.length));
+  const full = floating && !g.startsWith(ANY_DIR) ? ANY_DIR + g : g;
+  let cand = toSlash(rel);
+  for (;;) {
+    if (globMatch(full, cand, true)) return true;
+    const up = cand.lastIndexOf("/");
+    if (up <= 0) return false;
+    cand = cand.slice(0, up);
   }
+}
+
+// DECISIONS-r9 V17 anchors; any other pattern is matched against the absolute path as written (D-M3-E2-3), and a
+// `path` rule also as Claude Code reads it, relative to the current directory (D-SEC-READ-RULES-1).
+function matchPath(glob: string, absPath: string, projectDir: string | undefined): boolean {
+  if (glob.startsWith(PROJECT_ANCHOR)) return relativeRuleHit(glob, absPath, projectDir);
   const target = toSlash(absPath);
   // Windows: the glob may be written with backslashes (v1 deny-policy rows); the target is already slashed.
   if (glob.startsWith(ABS_ANCHOR)) {
@@ -319,7 +391,7 @@ function matchPath(glob: string, absPath: string, projectDir: string | undefined
     const home = homeDirOf(process.env);
     return home !== null && globMatch(toSlash(home) + glob.slice(HOME_ANCHOR.length - "/".length), target, true);
   }
-  return globMatch(toSlash(glob), target, true);
+  return globMatch(toSlash(glob), target, true) || (!glob.startsWith("/") && relativeRuleHit(glob, absPath, projectDir));
 }
 
 /**

@@ -5,7 +5,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { z } from "zod/v4";
-import { DECISION_SOURCE, DECISION_USER_LABEL, ECHO_MAX_BYTES, EXEC_TIMEOUT_MS, OUTPUT_CAP } from "../contracts/constants.ts";
+import { DECISION_SOURCE, DECISION_USER_LABEL, ECHO_MAX_BYTES, EXEC_TIMEOUT_MS, OUTPUT_CAP, USER_DENY_REASON_PREFIX } from "../contracts/constants.ts";
 import { CtxError } from "../contracts/errors.ts";
 import type { CtxIndexInput, DbHandle, ProjectContext, SourceKind, ToolContext, ToolReply } from "../contracts/types.ts";
 import { walkDir } from "../index/walk.ts";
@@ -19,6 +19,7 @@ import { indexText, storeText, type ChunkKind } from "../index/text.ts";
 import { hasMdStructure } from "../index/chunk.ts";
 import { htmlToReadable } from "../index/html-text.ts";
 import { RAW_LABEL_SUFFIX } from "../store/fts.ts";
+import { matchesAnyDenyPattern, readUserRules } from "../policy/user-deny.ts";
 
 export type { CtxIndexInput } from "../contracts/types.ts";
 export { indexText };
@@ -76,15 +77,43 @@ function missingOrOutside(given: string, abs: string, root: string, hostRoots: r
   return new CtxError("OUTSIDE_ROOT", { p: given, root });
 }
 
+// D-SEC-INDEX-WALK-1: the user's Read rules (Claude Code settings, the files the hook reads), deny and ask apart.
+interface ReadRules { deny: string[]; ask: string[]; projectDir: string }
+const READ_TOOL = "Read";
+function readRulesOf(ctx: ToolContext): ReadRules {
+  const projectDir = ctx.project.worktree;
+  const r = ctx.agent === undefined ? null : readUserRules(projectDir, ctx.agent);
+  return { deny: r?.deny ?? [], ask: r?.ask ?? [], projectDir };
+}
+/** The first rule of `rules` that covers the file, by the path as given or the path it resolves to (a symlink), or null. */
+function ruleOf(rules: string[], projectDir: string, ...paths: string[]): string | null {
+  if (rules.length === 0) return null;
+  for (const p of paths) {
+    const hit = matchesAnyDenyPattern(p, rules, { tool: READ_TOOL, projectDir });
+    if (hit !== null) return hit;
+  }
+  return null;
+}
+/** A single file a Read deny rule covers: the reply is the hook's deny line, nothing is read. */
+class UserDenied extends Error {}
+const SKIPPED_LINE = (n: number): string => "Skipped " + n + (n === 1 ? " file" : " files") + " that your Read deny or ask rules cover; they were not read.";
+
 // Step 2, path branch. One containment rule for files and folders: the shared isInside (#954, #1294), over the project
 // and the folders the host granted this call (D-1398-HOST-ROOTS-1); a folder walk stays inside the root that holds it.
-function pathItems(input: CtxIndexInput & { path: string }, project: ProjectContext, hostRoots: readonly string[] | undefined): Item[] {
+function pathItems(input: CtxIndexInput & { path: string }, project: ProjectContext, hostRoots: readonly string[] | undefined, rules: ReadRules, skipped: { n: number }): Item[] {
   const abs = resolve(project.worktree, input.path);
   const allowed = allowedRootOf(project.containmentRoot, hostRoots, abs);
   if (allowed === undefined) throw missingOrOutside(input.path, abs, project.containmentRoot, hostRoots);
   const base = relative(project.worktree, abs);
+  const denied = ruleOf(rules.deny, rules.projectDir, abs);
+  if (denied !== null) throw new UserDenied(USER_DENY_REASON_PREFIX + denied);
   if (statSync(abs).isDirectory()) {
-    return walkDir(abs, allowed).map((f) => ({
+    // D-SEC-INDEX-WALK-1: a file a deny or ask rule covers is never read (no prompt can be shown here).
+    const all = [...rules.deny, ...rules.ask];
+    const walked = walkDir(abs, allowed);
+    const files = all.length === 0 ? walked : walked.filter((f) => ruleOf(all, rules.projectDir, join(abs, f.relPath), f.absPath) === null);
+    skipped.n = walked.length - files.length;
+    return files.map((f) => ({
       sourceKind: "path",
       label: pathLabel(join(base, f.relPath)),
       kind: kindOfPath(f.relPath),
@@ -97,7 +126,7 @@ function pathItems(input: CtxIndexInput & { path: string }, project: ProjectCont
   return [{ sourceKind: "path", label: input.source ?? file, kind: kindOfPath(abs), read: () => readUtf8(abs), ...(input.source === undefined ? {} : { file }) }];
 }
 
-async function itemsOf(input: CtxIndexInput, ctx: ToolContext): Promise<{ items: Item[]; from: string; file?: string }> {
+async function itemsOf(input: CtxIndexInput, ctx: ToolContext, skipped: { n: number }): Promise<{ items: Item[]; from: string; file?: string }> {
   if (input.content !== undefined) {
     const text = input.content;
     const label = input.source ?? DEFAULT_CONTENT_LABEL;
@@ -106,7 +135,7 @@ async function itemsOf(input: CtxIndexInput, ctx: ToolContext): Promise<{ items:
     return { items: [{ sourceKind: "content", label, kind, read: () => text }], from: label };
   }
   if (input.path !== undefined) {
-    const items = pathItems({ ...input, path: input.path }, ctx.project, ctx.hostRoots);
+    const items = pathItems({ ...input, path: input.path }, ctx.project, ctx.hostRoots, readRulesOf(ctx), skipped);
     return { items, from: items.length === 1 ? items[0].label : pathLabel(input.path), ...(items[0]?.file === undefined ? {} : { file: items[0].file }) };
   }
   // url: safeFetch owns proxy env and the per-hop SSRF check; its CtxError is the reply (P1, one path).
@@ -123,7 +152,8 @@ async function handler(input: CtxIndexInput, ctx: ToolContext): Promise<ToolRepl
   const given = INPUT_FIELDS.filter((f) => input[f] !== undefined);
   if (given.length !== 1) return { text: new CtxError("ONE_OF_INPUT", { names: INPUT_FIELDS.join(", ") }).toLine(), isError: true, sandboxBytes: 0 };
   try {
-    const got = await itemsOf(input, ctx);
+    const skipped = { n: 0 };
+    const got = await itemsOf(input, ctx, skipped);
     const items = got.items.map((it) => ({ ...it, label: userLabel(it.label) }));
     const from = userLabel(got.from);
     // Steps 3-4: one sources row per text, written by ftsInsert in INDEX_WRITE_CHUNK batches.
@@ -174,6 +204,7 @@ async function handler(input: CtxIndexInput, ctx: ToolContext): Promise<ToolRepl
     const first = sources === 1 && lastId > 0
       ? head + sourceHandle(lastId) + ". " + indexedLabelLine(from, lastId) + (got.file === undefined ? "" : " (file: " + got.file + ")")
       : head + shownLabel(from, null) + ".";
+    if (skipped.n > 0) notes.push(SKIPPED_LINE(skipped.n));
     const line = [first, ...notes].join("\n");
     return {
       text: capBytes(line, OUTPUT_CAP).text,
@@ -182,6 +213,7 @@ async function handler(input: CtxIndexInput, ctx: ToolContext): Promise<ToolRepl
       journal: { kind: "index", key: from, path: got.file ?? from, exit_code: null },
     };
   } catch (err) {
+    if (err instanceof UserDenied) return { text: err.message, isError: true, sandboxBytes: 0 };
     if (err instanceof CtxError) return { text: err.toLine(), isError: true, sandboxBytes: 0, ...(err.code === "OUTSIDE_ROOT" ? { outsideRoot: true as const } : {}) };
     throw err;
   }

@@ -32,6 +32,7 @@ const READ = "Read";
 const WEBFETCH = "WebFetch";
 const CTX_EXECUTE = "ctx_execute";
 const CTX_BATCH = "ctx_batch";
+const CTX_INDEX = "ctx_index";
 const SHELL_LANGUAGE = "shell";
 const FLAG_ON = "1";
 const OPT = "-";
@@ -80,8 +81,9 @@ export function decide(ev: CanonicalHookEvent, row: AdapterRow, userDeny: string
   } else rules = userDeny;
   const hit = userDenyHit(canonical, input, ev.cwd, rules);
   if (hit !== null) return deny(USER_DENY_REASON_PREFIX + hit);
-  // D-1465-CC-ASK-1: ask rules after deny, same matcher; ctx_execute and ctx_batch only (the host asks for its own tools).
-  if (canonical === CTX_EXECUTE || canonical === CTX_BATCH) {
+  // D-1465-CC-ASK-1: ask rules after deny, same matcher; our tools only (the host asks for its own tools).
+  // D-SEC-READ-RULES-1: ctx_index(path) too.
+  if (canonical === CTX_EXECUTE || canonical === CTX_BATCH || canonical === CTX_INDEX) {
     const askHit = userDenyHit(canonical, input, ev.cwd, userAsk);
     if (askHit !== null) return { kind: "ask", reason: USER_ASK_REASON_PREFIX + askHit };
   }
@@ -148,6 +150,12 @@ function userDenyHit(canonical: string, input: Record<string, unknown>, cwd: str
     // D-1433-DENY-CODE-1, D-1470-CODE-TEXT-1: a non-shell language gets the Bash rules on its code text, a command at
     // any word start (the call text, not an OS sandbox).
     return isShellLanguage(input.language) ? shellHit(code, rules) : codeTextHit(code, rules);
+  }
+  // D-SEC-READ-RULES-1 (v1 #442 parity): ctx_index(path) reads that file or folder into the store, so the Read rules
+  // apply to the path; the files of a folder are checked by the tool as it walks (D-SEC-INDEX-WALK-1).
+  if (canonical === CTX_INDEX) {
+    const path = str(input.path);
+    return path === undefined || path === "" ? null : readRule(path);
   }
   if (canonical === CTX_BATCH && Array.isArray(input.commands)) {
     for (const c of input.commands) {

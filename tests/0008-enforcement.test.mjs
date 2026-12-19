@@ -1651,7 +1651,7 @@ describe("ADR-0008 user deny rules from settings", () => {
     assert.deepEqual(rows.map((r, i) => r[0] + " " + got[i]), rows.map((r) => r[0] + " " + r[4]));
   });
 
-  // D-SEC-READ-RULES-1 (private report on 2.2.22, SHOTEN code review; Claude Code docs "How path patterns match"): a Read
+  // D-SEC-READ-RULES-1 (a private report on 2.2.22; Claude Code docs "How path patterns match"): a Read
   // rule without an anchor (`path`, `./path`) is relative to the current directory and follows gitignore: a bare name
   // such as `.env` matches at any depth, and `dir/**` in a deny or ask rule matches that dir at any depth. The hook read
   // such a rule against the absolute path, so `Read(.env)` matched nothing. ctx_index(path=) had no user-rule check at all
