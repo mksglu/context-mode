@@ -2561,7 +2561,7 @@ exit 0`;
   // `gemini extensions install` left it. Doctor reads extension-enablement.json (Gemini's rule: enabled by default, the last
   // matching override wins, a leading ! disables, a trailing * covers subdirs) and runs the MCP, hook and skill checks from disk.
   const GEMINI_402 = `{"error":{"code":402,"message":"Billing required: no API key or auth configured","status":"PAYMENT_REQUIRED"}}`;
-  function geminiDiskExt(s, enablement) {
+  function geminiDiskExt(s, enablement, listCase = `echo '${GEMINI_402}' >&2`) {
     const log = path.join(s.root, "gemini.log");
     const ext = path.join(s.home, ".gemini", "extensions", "context-mode");
     const repo = path.join(import.meta.dirname, "..");
@@ -2572,7 +2572,7 @@ exit 0`;
     cpSync(path.join(repo, "skills"), path.join(ext, "skills"), { recursive: true });
     for (const f of ["server.mjs", "hook.mjs"]) cpSync(path.join(s.pkgDir, f), path.join(ext, "plugins", "claude-code", f));
     if (enablement !== undefined) writeFileSync(path.join(s.home, ".gemini", "extensions", "extension-enablement.json"), enablement);
-    fakeBin(s.root, "gemini", `echo "$@" >> "${log}"\ncase "$1 $2" in\n  "extensions list") echo '${GEMINI_402}' >&2 ;;\n  "extensions link") exit 7 ;;\nesac\nexit 0`);
+    fakeBin(s.root, "gemini", `echo "$@" >> "${log}"\ncase "$1 $2" in\n  "extensions list") ${listCase} ;;\n  "extensions link") exit 7 ;;\nesac\nexit 0`);
     return { ext, log };
   }
   const geminiDiskSkip = { skip: process.platform === "win32" && "fake agent binaries are sh scripts" };
@@ -2739,6 +2739,31 @@ exit 0`);
     assert.equal(after.status, "PASS", JSON.stringify(after, null, 2));
     const docList = after.checks.find((c) => c.name === "list");
     assert.ok(docList && docList.ok && docList.warn && docList.detail.includes(rec), JSON.stringify(after.checks, null, 2));
+  });
+
+  // #1566 (gemini, darwin-arm64, 2.2.22): "gemini FAIL | gemini extensions list did not answer in 10 s (timeout); run it
+  // in a terminal". The README install (`gemini extensions install <repo>`) leaves a copy in ~/.gemini/extensions/context-mode
+  // with a "git" install record. The r129 timeout branch kept that copy a FAIL; as D-1378-GEMINI-DISK-1, the copy on disk and
+  // extension-enablement.json are what gemini loads: setup and doctor check them, the list check is a WARN that names the
+  // timeout, and setup links no second copy.
+  test("[#1566] setup and doctor: a gemini extensions list killed at the budget over the copy `gemini extensions install` left checks that copy on disk; the list check is a WARN that names the timeout (D-1378-GEMINI-DISK-1)", geminiDiskSkip, async (t) => {
+    const s = sandbox(t);
+    const { ext, log } = geminiDiskExt(s, undefined, "sleep 12");
+    put(path.join(ext, ".gemini-extension-install.json"), JSON.stringify({ source: "https://github.com/mksglu/context-mode", type: "git" }));
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["gemini"], runId: "r" });
+    const a = res.agents[0];
+    assert.equal(a.status, "PASS", JSON.stringify(a, null, 2));
+    assert.deepEqual(a.changes, []);
+    assert.ok(!readFileSync(log, "utf8").includes("extensions link"), `setup links no second copy: ${readFileSync(log, "utf8")}`);
+    assert.equal(existsSync(path.join(s.home, ".gemini", "settings.json")), false, "setup writes no second hook copy");
+    const ok = a.checks.filter((c) => c.ok).map((c) => c.name);
+    for (const n of ["mcp", "hook-registered", "hook-runs", "skills"]) assert.ok(ok.includes(n), `${n}: ${JSON.stringify(a.checks, null, 2)}`);
+    const list = a.checks.find((c) => c.name === "list");
+    assert.ok(list && list.ok && list.warn && list.detail.includes("gemini extensions list did not answer in 10 s") && list.detail.includes(ext), JSON.stringify(a.checks, null, 2));
+    writeFileSync(path.join(s.home, ".gemini", "extensions", "extension-enablement.json"), JSON.stringify({ "context-mode": { overrides: [`!${CWD_RULE}`] } }));
+    const off = (await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["gemini"] })).agents[0];
+    assert.equal(off.status, "FAIL", JSON.stringify(off, null, 2));
+    assert.ok(off.reason.includes("disabled") && off.reason.includes("gemini extensions enable context-mode"), off.reason);
   });
 
   // D-R44-ZCODE-NATIVE-1 (host audit zcode-1/2): `zcode plugins install` lists as JSON; setup writes nothing, doctor passes.
