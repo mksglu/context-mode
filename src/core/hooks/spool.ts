@@ -3,10 +3,10 @@
 // lock stays busy, the write goes to <projectDir>/pending as one JSON file, and the next hook write in the project
 // that gets the lock applies the pending files first, oldest first. No journal row and no indexed output is dropped.
 // D-CI-PERF-7: node:fs through getBuiltinModule; a static ESM import of node:fs also loads fs/promises, readline and streams.
-const { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } = process.getBuiltinModule("node:fs") as typeof import("node:fs");
+const { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } = process.getBuiltinModule("node:fs") as typeof import("node:fs");
 import { basename, join } from "node:path";
 import {
-  HOOK_BUSY_MS, HOOK_SPOOL_DIR, INDEX_WRITE_CHUNK, SPOOL_CLAIM_STALE_MS, SPOOL_DONE_META_PREFIX, SPOOL_DRAIN_MS, SPOOL_PIECE_BYTES, SQLITE_BUSY_CODE,
+  HOOK_BUSY_MS, HOOK_SPOOL_DIR, INDEX_WRITE_CHUNK, SPOOL_CLAIM_ABANDONED_MS, SPOOL_CLAIM_STALE_MS, SPOOL_DONE_META_PREFIX, SPOOL_DRAIN_MS, SPOOL_PIECE_BYTES, SQLITE_BUSY_CODE,
   SQLITE_PRIMARY_CODE_MASK,
 } from "../contracts/constants.ts";
 import type { Chunk, DbHandle, NewJournalRow, ProjectContext } from "../contracts/types.ts";
@@ -36,6 +36,31 @@ const BAD_SUFFIX = ".bad";
 const NAME_TIME_DIGITS = 15;
 const NAME_SEQ_DIGITS = 6;
 let nameSeq = 0;
+
+// D-SPOOL-LIVE-CLAIM-1: a claimed file is named <queue name>.<claimer pid>.claim, so a claim is taken back only from a
+// hook that is gone, and two claimers never share a path (a name with no pid is a claim made before this change).
+function claimPath(base: string): string {
+  return base + "." + String(process.pid) + CLAIM_SUFFIX;
+}
+// Signal 0 checks that the claimer exists; EPERM is a live process of another user (store/owners.ts isLive, kept here
+// so the hook does not load its node:fs import, D-CI-PERF-7).
+function isLive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as { code?: unknown }).code === "EPERM";
+  }
+}
+function parseClaim(name: string): { base: string; pid: number | null } | null {
+  if (!name.endsWith(CLAIM_SUFFIX)) return null;
+  const rest = name.slice(0, -CLAIM_SUFFIX.length);
+  if (rest.endsWith(OP_SUFFIX)) return { base: rest, pid: null };
+  const dot = rest.lastIndexOf(".");
+  const base = rest.slice(0, dot);
+  const pid = Number(rest.slice(dot + 1));
+  return dot > 0 && base.endsWith(OP_SUFFIX) && Number.isSafeInteger(pid) && pid > 0 ? { base, pid } : null;
+}
 
 export function isBusy(err: unknown): boolean {
   const code = (err as { errcode?: unknown } | null)?.errcode;
@@ -156,14 +181,14 @@ function spoolFile(project: ProjectContext, op: SpoolOp, claimed: boolean): stri
   const tmp = join(dir, name + TMP_SUFFIX);
   const base = join(dir, name + (op.t === "seen" ? SEEN_TAG : "") + OP_SUFFIX);
   writeFileSync(tmp, JSON.stringify(op));
-  renameSync(tmp, claimed ? base + CLAIM_SUFFIX : base);
+  renameSync(tmp, claimed ? claimPath(base) : base);
   return base;
 }
 
 // Apply one op. cur.op follows the work: once the source row is reserved, cur.op carries its id, so a busy
 // lock after that spools the rest under the same id (the handle the model got stays valid). A drain gives `piece`:
 // a large output then lands in pieces, and cur.paused says the rest waits for a later run (D-1536-SPOOL-PIECES-1).
-type Cur = { op: SpoolOp; paused?: true };
+type Cur = { op: SpoolOp; paused?: true; lost?: true };
 type Piece = { run: HookRun; key: string };
 // D-1536-SPOOL-PIECE-TIME-1: the chunks and the line units of an output, each made on its first use and then kept.
 // A run that goes on from a progress row makes only the part its pieces write: the chunks while chunks are left, the
@@ -297,7 +322,9 @@ function storeSpooled(db: DbHandle, op: SpoolOp & { t: "src" }, parts: Parts, cu
   // D-1536-SPOOL-PIECE-TIME-1: cur.op stays the op as read. The progress row, written with the reservation, holds the
   // source id for every later run, so a paused file goes back to the queue by a rename, not a rewrite of the output.
   try {
-    if (!storePieces(db, op, parts, at.n, { id: at.id, c: at.c, u: at.u }, key, run)) cur.paused = true;
+    const landed = storePieces(db, op, parts, at.n, { id: at.id, c: at.c, u: at.u }, key, run);
+    if (landed === "paused") cur.paused = true;
+    else if (landed === "lost") cur.lost = true;
   } catch (err) {
     if (isBusy(err)) throw err; // the progress row stays: the next run goes on from it
     withWrite(db, (h) => { // D-R4-RESERVE-1: no 0-chunk orphan; this removes what landed
@@ -342,8 +369,10 @@ function fitsWhole(parts: Parts, chunkCount: number): boolean {
 }
 
 // D-1536-SPOOL-PIECES-1: pieces (nextPiece), each one transaction with the progress row. The run always writes one
-// piece; past its drain time the rest waits. Returns true when the whole output landed (its progress row is gone then).
-function storePieces(db: DbHandle, op: SpoolOp & { t: "src" }, parts: Parts, chunkCount: number, at: Done, key: string, run: HookRun): boolean {
+// piece; past its drain time the rest waits ("paused"); "done" when the whole output landed (its progress row is gone
+// then). D-SPOOL-LIVE-CLAIM-1: each piece lands only on the progress row this run wrote last; when another run moved it
+// (a takeover of a claim left past SPOOL_CLAIM_ABANDONED_MS), this run writes nothing more ("lost").
+function storePieces(db: DbHandle, op: SpoolOp & { t: "src" }, parts: Parts, chunkCount: number, at: Done, key: string, run: HookRun): "done" | "paused" | "lost" {
   // The line unit count is known once the chunks are in; until then a unit is left whenever the op has line units.
   const unitsLeft = (d: Done): boolean => op.units && (d.c < chunkCount || d.u < parts.units().length);
   let done = at;
@@ -351,18 +380,22 @@ function storePieces(db: DbHandle, op: SpoolOp & { t: "src" }, parts: Parts, chu
     const from = done;
     const next = nextPiece(parts, chunkCount, from);
     const left = next.c < chunkCount || unitsLeft(next);
-    withWrite(db, (h) => {
+    const mine = withWrite(db, (h) => {
+      const now = readDone(metaGet(h, key));
+      if (now === null || now.id !== from.id || now.c !== from.c || now.u !== from.u) return false;
       if (next.c > from.c) insertChunks(h, from.id, op.src, parts.chunks().slice(from.c, next.c));
       if (next.u > from.u) insertUnits(h, from.id, op.src.sessionId, parts.units().slice(from.u, next.u));
       if (left) metaSet(h, key, JSON.stringify(next));
       else metaTake(h, key);
+      return true;
     });
+    if (!mine) return "lost";
     done = next;
     run.pieces++;
-    if (left && spent(run)) return false;
+    if (left && spent(run)) return "paused";
   }
   if (done === at) withWrite(db, (h) => { metaTake(h, key); }); // nothing was left to write
-  return true;
+  return "done";
 }
 
 function parseList(value: string | null): Array<number | string> {
@@ -389,21 +422,35 @@ export function readSeen(project: ProjectContext, db: DbHandle, key: string): Ar
     // no spool dir: nothing waits
   }
   for (const name of names) {
-    const base = name.endsWith(CLAIM_SUFFIX) ? name.slice(0, -CLAIM_SUFFIX.length) : name;
+    const base = parseClaim(name)?.base ?? name;
     if (!base.endsWith(SEEN_TAG + OP_SUFFIX)) continue;
     let op: SpoolOp | null = null;
-    for (const n of [name, base + CLAIM_SUFFIX, base]) {
+    for (const n of seenNames(dir, name, base)) {
       try {
         op = JSON.parse(readFileSync(join(dir, n), "utf8")) as SpoolOp;
         break;
       } catch {
-        // renamed by a drainer between readdir and read: try the other name; gone: it is in the meta row
+        // renamed by a drainer between readdir and read: try the other names; gone: it is in the meta row
       }
     }
     if (op !== null && op.t === "seen" && op.key === key) out.push(...op.add);
   }
   for (const v of parseList(metaGet(db, key))) if (!out.includes(v)) out.push(v);
   return out;
+}
+
+// The names a seen file can have now: as listed, in the queue, then claimed by a hook (D-SPOOL-LIVE-CLAIM-1: the claim
+// name holds the claimer's pid, so those are listed again only when the first two are gone).
+function* seenNames(dir: string, name: string, base: string): Generator<string> {
+  yield name;
+  if (base !== name) yield base;
+  let now: string[] = [];
+  try {
+    now = readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const n of now) if (n !== name && parseClaim(n)?.base === base) yield n;
 }
 
 // D-1401-SEEN-SPOOL-1: the time until which this process takes the lock as busy. One hook run waits at most once
@@ -458,7 +505,7 @@ export function writeDetached(project: ProjectContext, op: SpoolOp, what: string
  */
 export function indexAfterAnswer(project: ProjectContext, db: DbHandle, op: SpoolOp & { t: "src" }, chunks: Chunk[]): number | null {
   const base = spoolFile(project, op, true);
-  const claimed = base + CLAIM_SUFFIX;
+  const claimed = claimPath(base);
   const key = SPOOL_DONE_META_PREFIX + basename(base);
   let id: number;
   try {
@@ -481,13 +528,14 @@ export function indexAfterAnswer(project: ProjectContext, db: DbHandle, op: Spoo
 // D-1545-AFTER-ANSWER-1: the pieces of this run's own claimed output, from its progress row. The file goes when the
 // output landed whole (or a purge removed its source), and back to the queue when the rest waits for a later run.
 function landClaimed(project: ProjectContext, op: SpoolOp & { t: "src" }, chunks: Chunk[], claimed: string, key: string): void {
-  const base = claimed.slice(0, -CLAIM_SUFFIX.length);
+  const base = claimed.slice(0, claimed.lastIndexOf(".", claimed.length - CLAIM_SUFFIX.length - 1));
   void (async () => {
     try {
       const db = await hookDb(project);
       const cur: Cur = { op };
+      if (!existsSync(claimed)) return; // D-SPOOL-LIVE-CLAIM-1: another hook took the claim back; the file is its now
       if (Date.now() < busyUntil) {
-        renameSync(claimed, base);
+        ifClaimed(() => renameSync(claimed, base));
         return;
       }
       try {
@@ -498,11 +546,12 @@ function landClaimed(project: ProjectContext, op: SpoolOp & { t: "src" }, chunks
           throw err;
         }
         busyUntil = Date.now() + HOOK_BUSY_MS;
-        renameSync(claimed, base);
+        ifClaimed(() => renameSync(claimed, base));
         return;
       }
-      if (cur.paused === true) renameSync(claimed, base);
-      else unlinkSync(claimed);
+      if (cur.lost === true) return; // D-SPOOL-LIVE-CLAIM-1: the file is the other hook's
+      if (cur.paused === true) ifClaimed(() => renameSync(claimed, base));
+      else ifClaimed(() => unlinkSync(claimed));
     } catch (err) {
       reportDetached(project.agent, "index", err, "hooks: index write failed: " + message(err) + "\n"); // D-1477-INPROC-STDERR-1
     }
@@ -510,14 +559,18 @@ function landClaimed(project: ProjectContext, op: SpoolOp & { t: "src" }, chunks
 }
 
 // Take one spool file for this process: one rename, so two drainers never apply the same file. A claim older than
-// SPOOL_CLAIM_STALE_MS belongs to a hook the host killed; it goes back to the queue first.
+// SPOOL_CLAIM_STALE_MS whose hook is gone (the host killed it) goes back to the queue first. D-SPOOL-LIVE-CLAIM-1: a
+// live hook keeps its claim, however long it stalls, up to SPOOL_CLAIM_ABANDONED_MS (a reused pid, a frozen process).
 function claim(dir: string, name: string): string | null {
   let base = name;
-  if (name.endsWith(OP_SUFFIX + CLAIM_SUFFIX)) {
+  const held = parseClaim(name);
+  if (held !== null) {
     const path = join(dir, name);
     try {
-      if (Date.now() - statSync(path).mtimeMs < SPOOL_CLAIM_STALE_MS) return null;
-      base = name.slice(0, -CLAIM_SUFFIX.length);
+      const age = Date.now() - statSync(path).mtimeMs;
+      if (age < SPOOL_CLAIM_STALE_MS) return null;
+      if (held.pid !== null && age < SPOOL_CLAIM_ABANDONED_MS && isLive(held.pid)) return null;
+      base = held.base;
       renameSync(path, join(dir, base));
     } catch {
       return null;
@@ -525,7 +578,7 @@ function claim(dir: string, name: string): string | null {
   } else if (!name.endsWith(OP_SUFFIX)) {
     return null;
   }
-  const claimed = join(dir, base + CLAIM_SUFFIX);
+  const claimed = join(dir, claimPath(base));
   try {
     renameSync(join(dir, base), claimed);
     const now = new Date();
@@ -533,6 +586,16 @@ function claim(dir: string, name: string): string | null {
     return claimed;
   } catch {
     return null;
+  }
+}
+
+// D-SPOOL-LIVE-CLAIM-1: the claim name is gone when another hook took it back (SPOOL_CLAIM_ABANDONED_MS) after this
+// run's last piece; the file and the rest of the output are that hook's then.
+function ifClaimed(fn: () => void): void {
+  try {
+    fn();
+  } catch (err) {
+    if ((err as { code?: unknown }).code !== "ENOENT") throw err;
   }
 }
 
@@ -564,7 +627,7 @@ export function drain(project: ProjectContext, db: DbHandle): boolean {
     if (spent(run)) return false;
     const claimed = claim(dir, name);
     if (claimed === null) continue;
-    const base = claimed.slice(0, -CLAIM_SUFFIX.length);
+    const base = claimed.slice(0, claimed.lastIndexOf(".", claimed.length - CLAIM_SUFFIX.length - 1));
     let op: SpoolOp;
     try {
       op = JSON.parse(readFileSync(claimed, "utf8")) as SpoolOp;
@@ -578,18 +641,19 @@ export function drain(project: ProjectContext, db: DbHandle): boolean {
       runOp(db, op, undefined, cur, { run, key: SPOOL_DONE_META_PREFIX + basename(base) });
     } catch (err) {
       if (isBusy(err)) {
-        requeue(claimed, base, op, cur.op);
+        ifClaimed(() => requeue(claimed, base, op, cur.op));
         return true;
       }
       reportDetached(project.agent, "spool", err, "hooks: pending write failed: " + message(err) + "\n");
       renameSync(claimed, base + BAD_SUFFIX);
       continue;
     }
+    if (cur.lost === true) continue; // D-SPOOL-LIVE-CLAIM-1: another hook took the file back; it is that hook's now
     if (cur.paused === true) {
-      requeue(claimed, base, op, cur.op); // D-1536-SPOOL-PIECES-1: the rest of this output waits for a later run
+      ifClaimed(() => requeue(claimed, base, op, cur.op)); // D-1536-SPOOL-PIECES-1: the rest of this output waits for a later run
       return false;
     }
-    unlinkSync(claimed);
+    ifClaimed(() => unlinkSync(claimed));
     run.pieces++;
   }
   return false;

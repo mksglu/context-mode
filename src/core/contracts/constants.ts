@@ -176,6 +176,9 @@ export const DEFERRED_STEP_TRIES = 3;
 export const HOOK_SPOOL_DIR = "pending"; // D-1401-SPOOL-1: <projectDir>/pending, one JSON file per waiting write
 // D-1401-SPOOL-1: a claimed spool file older than this has no live drainer (the host killed it); another hook takes it.
 export const SPOOL_CLAIM_STALE_MS = 30000;
+// D-SPOOL-LIVE-CLAIM-1: a claim whose hook is alive stays with it up to this age; older, the pid is reused or the process
+// is frozen, and another hook takes it (a hook run lasts seconds; its pieces land only on the progress row it wrote).
+export const SPOOL_CLAIM_ABANDONED_MS = 10 * 60 * 1000;
 // D-1401-SPOOL-1: the most time one hook spends writing spool files into the store; the rest waits for the next hook.
 // D-1536-HOOK-RUN-1: counted from the hook run's start, and one run always applies one piece.
 export const SPOOL_DRAIN_MS = 1000;
