@@ -11,7 +11,7 @@ import type { PluginHook } from "./codex-trust.ts";
 import { listCopilotHooks } from "./copilot-hooks.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -1774,28 +1774,64 @@ const LOCK_STALE_MS = 45 * 60_000; // 11 agents x (120 s install + 10 s verify r
 
 /** The lock is held: the error names the holder (pid, runId, age) and the step that fixes it. */
 export const LOCK_HELD = "setup lock held";
+/** D-SETUP-LOCK-1: a run makes its lock file, then writes it; a lock that does not parse and is younger than this is
+ *  being written by its run, so it is held. Older, its run died between the two steps. */
+const LOCK_WRITE_MS = 10_000;
+const LOCK_ASIDE_SUFFIX = ".stale";
+
+function lockText(runId: string): string {
+  return JSON.stringify({ pid: process.pid, runId, startedAt: Date.now() });
+}
 
 function takeLock(root: string, runId: string, again: string): string | undefined {
   const file = path.join(root, LOCK_FILE);
   mkdirSync(root, { recursive: true });
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try { writeFileSync(file, JSON.stringify({ pid: process.pid, runId, startedAt: Date.now() }), { flag: "wx" }); return undefined; }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try { writeFileSync(file, lockText(runId), { flag: "wx" }); return undefined; }
     catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-      let pid = 0; let holder = "?"; let startedAt = 0;
+      let text: string;
+      try { text = readFileSync(file, "utf8"); } catch { continue; } // gone since: the next attempt makes it
+      let pid = 0; let holder = "?"; let startedAt = 0; let parsed = false;
       try {
-        const l = JSON.parse(readFileSync(file, "utf8")) as { pid?: unknown; runId?: unknown; startedAt?: unknown };
+        const l = JSON.parse(text) as { pid?: unknown; runId?: unknown; startedAt?: unknown };
         pid = Number(l.pid); holder = String(l.runId ?? "?");
         startedAt = typeof l.startedAt === "number" ? l.startedAt : statSync(file).mtimeMs; // a 2.2.4 lock has no startedAt
-      } catch { /* unreadable lock = stale */ }
-      const age = Date.now() - startedAt;
-      if (pid && age < LOCK_STALE_MS && pidAlive(pid)) {
-        return `${LOCK_HELD}: ${file} belongs to pid ${pid} (run ${holder}, started ${Math.max(0, Math.round(age / 1000))} s ago). Fix: wait for that run to end, then run ${again}`;
+        parsed = true;
+      } catch {
+        try { startedAt = statSync(file).mtimeMs; } catch { continue; }
       }
-      rmSync(file, { force: true }); // stale lock: a dead run, or older than any setup run
+      const age = Date.now() - startedAt;
+      const held = parsed ? pid && age < LOCK_STALE_MS && pidAlive(pid) : age < LOCK_WRITE_MS;
+      if (held) {
+        return `${LOCK_HELD}: ${file} belongs to pid ${pid || "?"} (run ${holder}, started ${Math.max(0, Math.round(age / 1000))} s ago). Fix: wait for that run to end, then run ${again}`;
+      }
+      dropStale(file, text); // stale lock: a dead run, or older than any setup run
     }
   }
   return `setup lock ${file} could not be taken`;
+}
+
+/** D-SETUP-LOCK-1: the stale lock goes only while it is still the one this run read. It is moved to a name of this
+ *  run's own and compared there; a new lock another run made in between goes back under the lock name. */
+function dropStale(file: string, seen: string): void {
+  const aside = file + "." + String(process.pid) + LOCK_ASIDE_SUFFIX;
+  try { renameSync(file, aside); } catch { return; } // gone already: the next attempt sees what is there now
+  let now: string | undefined;
+  try { now = readFileSync(aside, "utf8"); } catch { /* read as not the same */ }
+  if (now !== seen) {
+    try { linkSync(aside, file); } catch { if (!existsSync(file)) renameSync(aside, file); } // no hard links: a rename
+  }
+  rmSync(aside, { force: true });
+}
+
+/** D-SETUP-LOCK-1: a run removes the lock only while it is its own; another run that took it over keeps it. */
+function dropLock(root: string, runId: string): void {
+  const file = path.join(root, LOCK_FILE);
+  try {
+    const l = JSON.parse(readFileSync(file, "utf8")) as { pid?: unknown; runId?: unknown };
+    if (l.pid === process.pid && l.runId === runId) rmSync(file, { force: true });
+  } catch { /* no lock, or not this run's */ }
 }
 
 // ---------- detect ----------
@@ -1839,7 +1875,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
   let current: AgentId | undefined;
   const onAbort = (): void => {
     if (current !== undefined && !opts.dryRun) run.rollback(current, ctx.env);
-    if (!opts.dryRun) rmSync(path.join(root, LOCK_FILE), { force: true });
+    if (!opts.dryRun) dropLock(root, runId);
   };
   opts.signal?.addEventListener("abort", onAbort, { once: true });
   try {
@@ -1855,7 +1891,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
     }
   } finally {
     opts.signal?.removeEventListener("abort", onAbort);
-    if (!opts.dryRun) rmSync(path.join(root, LOCK_FILE), { force: true });
+    if (!opts.dryRun) dropLock(root, runId);
   }
   return { exitCode: agents.some((a) => a.status === "FAIL") ? 1 : 0, agents, backupDir: run.manifest ? run.dir : undefined };
 }
@@ -2111,6 +2147,6 @@ export function runRemove(opts: { home: string; env?: SetupContext["env"] }): { 
       restored += m.entries.length;
       renameWithRetry(path.join(dir, MANIFEST), path.join(dir, MANIFEST_DONE));
     }
-  } finally { rmSync(path.join(root, LOCK_FILE), { force: true }); }
+  } finally { dropLock(root, "remove"); }
   return { exitCode: 0, restored };
 }
