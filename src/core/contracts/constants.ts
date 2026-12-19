@@ -220,6 +220,9 @@ export const SCHEMA_VERSION = 11; // ADR-0002 decision 2: PRAGMA user_version; 2
 export const RETENTION_IDLE_DAYS = 30; // impl/02 A-S1: row-level, age since last access
 export const RETENTION_SIZE_CAP_BYTES = 524288000; // impl/02 A-S2 (Q7b): 500 MB per project
 export const PROJECT_DEAD_IDLE_DAYS = 14; // DECISIONS-r9 V22 (#1024): project-level sweep, dead owner
+// D-SWEEP-REOPEN-1: a project the sweep found dead is renamed <key> + this + <pid> first; it is deleted only when a
+// second check there still finds it dead and no other connection has it open, else it goes back under its key.
+export const PROJECT_SWEEP_ASIDE_INFIX = ".sweep-";
 export const PROJECTS_DIR_NAME = "projects"; // PRD §4: <DATA_ROOT>/projects/<projectKey>/
 export const DB_FILE_NAME = "context.db"; // PRD §4: one SQLite file per project
 export const OWNERS_DIR_NAME = "owners"; // impl/02 §7, DEVIATIONS D-M1-T6-1: <projectDir>/owners/<serverId>.pid

@@ -4,7 +4,7 @@
 // BEGIN IMMEDIATE (#880 race class). Never on a timer: the caller runs both once (D-M1-11).
 // D-1457-SWEEP-READ-5: the sweep reads another project's store as it is (only its own server runs schema steps), and
 // keeps a store whose files changed inside the window without opening it.
-import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
@@ -14,6 +14,7 @@ import {
   DB_WAL_SUFFIX,
   MS_PER_DAY,
   PROJECT_DEAD_IDLE_DAYS,
+  PROJECT_SWEEP_ASIDE_INFIX,
   PROJECTS_DIR_NAME,
   RETENTION_IDLE_DAYS,
   RETENTION_SIZE_CAP_BYTES,
@@ -173,10 +174,33 @@ function changedSince(dbPath: string, cutoff: number): boolean {
 // BEGIN IMMEDIATE; a live owner, any age, means keep (V22). The directory goes after closeDb
 // (step 4 order: Windows cannot delete an open file). D-1457-SWEEP-READ-5: a store in use by file time is kept
 // before any open; only a store idle by file time gets the full check.
+// D-SWEEP-REOPEN-1: a hook or a server may open the store after that check releases the lock. The directory is renamed
+// aside first (a later open makes a new store under the key), then checked again there; it goes back when the second
+// check finds a row written since, a live owner, or another open connection.
 function sweepOne(configDir: string, projectKey: string, cutoff: number): boolean {
   const dir = join(configDir, PROJECTS_DIR_NAME, projectKey);
   const dbPath = join(dir, DB_FILE_NAME);
   if (changedSince(dbPath, cutoff)) return false;
+  if (!deadStore(dbPath, configDir, projectKey, cutoff)) return false;
+  const aside = dir + PROJECT_SWEEP_ASIDE_INFIX + String(process.pid);
+  try {
+    renameSync(dir, aside);
+  } catch {
+    return false; // a file another process holds open (Windows), or the directory moved: kept
+  }
+  let dead = false;
+  try {
+    dead = deadStore(join(aside, DB_FILE_NAME), configDir, projectKey, cutoff);
+  } finally {
+    if (!dead && !existsSync(dir)) renameSync(aside, dir);
+  }
+  if (dead) rmSync(aside, { recursive: true, force: true });
+  return dead;
+}
+
+// No live owner and no access since cutoff, under the write lock; D-SWEEP-REOPEN-1: and no other connection open after
+// this one closed (the last connection to close removes the WAL file, so a WAL file left means another has the store).
+function deadStore(dbPath: string, configDir: string, projectKey: string, cutoff: number): boolean {
   const db = openForSweep(dbPath, projectKey);
   let dead: boolean;
   try {
@@ -184,8 +208,7 @@ function sweepOne(configDir: string, projectKey: string, cutoff: number): boolea
   } finally {
     closeDb(db);
   }
-  if (dead) rmSync(dir, { recursive: true, force: true });
-  return dead;
+  return dead && !existsSync(dbPath + DB_WAL_SUFFIX);
 }
 
 /** impl/02 §8.2: delete whole projects with no live owner and no access for PROJECT_DEAD_IDLE_DAYS. */
