@@ -1083,6 +1083,24 @@ exit 0`);
     assert.ok(!readFileSync(log, "utf8").includes("--pure"), readFileSync(log, "utf8"));
   });
 
+  // #1570 (Linux, OpenCode 1.x): "opencode FAIL list: opencode debug config --pure printed no config: {" (rolled back),
+  // every other check ok. OpenCode 1.19.6 (Bun) ends before a large write to a stdout pipe has drained: with a 400 KB
+  // resolved config (big agent prompts) the pipe got the start of the JSON only, status 0, in 6 of 12 runs; to a file
+  // 0 of 12. The fake host writes the start only when its stdout is not a file (a pipe or socket), as that host does.
+  test("[#1570] setup: on OpenCode 1.x a large resolved config is read whole; the list check passes", SKIP_SH_1413, async (t) => {
+    const s = sandbox(t);
+    const log = path.join(s.root, "opencode.log");
+    const file = path.join(s.home, ".config", "opencode", "opencode.json");
+    fakeOpencode1(s, log, { config: `import { readFileSync, fstatSync, writeSync } from "node:fs";
+let d = {}; try { d = JSON.parse(readFileSync(${JSON.stringify(file)}, "utf8")); } catch {}
+const text = JSON.stringify({ ...d, agent: { big: { prompt: "x".repeat(400000) } }, plugin: d.plugin ?? [] }, null, 2) + "\\n";
+writeSync(1, fstatSync(1).isFile() ? text : text.slice(0, 65536));\n` });
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["opencode"], runId: "r" });
+    const list = res.agents[0].checks.find((c) => c.name === "list");
+    assert.ok(list && list.ok && !list.warn, JSON.stringify(res.agents[0].checks, null, 2));
+    assert.equal(res.agents[0].status, "PASS", JSON.stringify(res.agents[0], null, 2));
+  });
+
   // #1413 (D-1413-CODEX-LIST-1, Codex on darwin-arm64): "list: codex mcp list does not list context-mode" (rolled back),
   // while parse, mcp, hook, hook-registered, hook-runs and skills passed. `codex mcp list` (codex-rs/cli/src/mcp_cmd.rs
   // run_list) builds the AuthManager and runs OAuth discovery for every server over the network (5 s cap each) and
