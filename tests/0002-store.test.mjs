@@ -14,7 +14,7 @@ import { closeDb, metaGet, metaSet, metaTake, openDb, withWrite } from "../src/c
 import { DB_TIMEOUT_MS, RECALL_QUERY_MAX_TERMS, SCHEMA_VERSION as CONSTANTS_SCHEMA_VERSION } from "../src/core/contracts/constants.ts";
 import * as C from "../src/core/contracts/constants.ts";
 import { DatabaseSync } from "node:sqlite";
-import { DDL, DDL_V2, DDL_V3, SCHEMA_VERSION, applyMigrations } from "../src/core/store/schema.ts";
+import { DDL, DDL_V2, DDL_V3, SCHEMA_VERSION, applyMigrations, stepsAfter } from "../src/core/store/schema.ts";
 import { createHash } from "node:crypto";
 import { sha256Hex } from "../src/core/project/sha256.ts";
 import { finishReserved, reserveSource } from "../src/core/store/fts.ts";
@@ -883,6 +883,34 @@ describe("ADR-0002: schema", { concurrency: CONC }, () => {
       db.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // #1587: two openers of an older store read user_version before the write lock; the second ran the steps again on the
+  // schema the first had just migrated, and V7's ADD COLUMN threw a raw "duplicate column name: unit_lo".
+  test("[#1587] D-1587-MIGRATE-REREAD-1: a second opener that read the old version before the first migrated finds the store current, no error", () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-1587-"));
+    try {
+      const path = join(root, "context.db");
+      const seed = new DatabaseSync(path);
+      for (const step of stepsAfter(0).filter((x) => x.version <= 6)) seed.exec(step.sql);
+      seed.exec("PRAGMA user_version = 6");
+      seed.close();
+      const a = new DatabaseSync(path, { timeout: DB_TIMEOUT_MS });
+      const b = new DatabaseSync(path, { timeout: DB_TIMEOUT_MS });
+      try {
+        const readA = a.prepare("PRAGMA user_version").get().user_version;
+        const readB = b.prepare("PRAGMA user_version").get().user_version; // both read 6 before either takes the lock
+        applyMigrations(a, readA);
+        applyMigrations(b, readB);
+        assert.equal(b.prepare("PRAGMA user_version").get().user_version, SCHEMA_VERSION);
+        assert.equal(b.prepare("SELECT count(*) AS n FROM pragma_table_info('sources') WHERE name = 'unit_lo'").get().n, 1);
+      } finally {
+        a.close();
+        b.close();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });
