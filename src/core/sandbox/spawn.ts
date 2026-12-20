@@ -1,7 +1,8 @@
 // impl/03 §5, AS2, AS3: the one process-spawn path for sandboxed code. argv only, shell:false,
 // env supplied by the caller (buildChildEnv), raw uncapped Buffers, never rejects.
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcessByStdio } from "node:child_process";
 import path from "node:path";
+import type { Readable, Writable } from "node:stream";
 import { KILL_GRACE_MS, PIPE_DRAIN_MAX_MS, PIPE_EOF_GRACE_MS } from "../contracts/constants.ts";
 import { killTree } from "./kill.ts";
 import { findRuntime } from "./runtimes.ts";
@@ -41,18 +42,22 @@ export function runProcess(argv: string[], o: RunOptions): Promise<RunResult> {
     const isWin = process.platform === "win32";
     const start = startArgv(argv);
     if (start === null) return resolve(NOT_STARTED);
-    let child: ChildProcessWithoutNullStreams;
+    let child: ChildProcessByStdio<Writable | null, Readable, Readable>;
     try {
+      // stdout and stderr are always pipes; stdin is a pipe only when there is input to write.
       child = spawn(start[0], start.slice(1), {
         cwd: o.cwd,
         env: o.env,
-        stdio: ["pipe", "pipe", "pipe"],
+        // D-1577-STDIN-NULL-1 (#1577): with no input the child's stdin is the null device, as in a terminal with
+        // `< /dev/null`. An ended pipe is a socket on Unix (libuv socketpair), and a tool that reads a readable stdin
+        // when given no path (rg searches stdin, not ./, when stdin is a file, FIFO or socket) found nothing.
+        stdio: [o.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
         shell: false,
         // Step 1: POSIX group leader so killTree's -pid reaches grandchildren.
         detached: !isWin,
         // DEVIATIONS D-M2-T4-2: #384/#1154 (GP4/windows-hide-console-on-spawn); no-op on POSIX.
         windowsHide: true,
-      });
+      }) as ChildProcessByStdio<Writable | null, Readable, Readable>;
     } catch {
       // Step 7 / D-M2-R3-3: spawn throws (not emits) on bad argv or Windows EINVAL; still never reject.
       return resolve(NOT_STARTED);
@@ -143,9 +148,11 @@ export function runProcess(argv: string[], o: RunOptions): Promise<RunResult> {
 
     // A child that exits before reading stdin makes the write fail with EPIPE; the exit result
     // already carries the outcome, so the stdin stream error is not a second result.
-    child.stdin.on("error", () => {});
-    if (o.stdin !== undefined) child.stdin.write(o.stdin);
-    child.stdin.end();
+    if (child.stdin !== null) {
+      child.stdin.on("error", () => {});
+      if (o.stdin !== undefined) child.stdin.write(o.stdin);
+      child.stdin.end();
+    }
 
     if (o.signal.aborted) onAbort();
     else o.signal.addEventListener("abort", onAbort, { once: true });

@@ -205,7 +205,7 @@ export function runProcess(
 - `o.env`: output of `buildChildEnv()` — this function does not call `buildChildEnv` itself, so the same built env can be reused across a batch (`ctx_batch`) without rebuilding per call.
 - `o.signal`: an `AbortSignal` that fires on cancel (e.g. the client disconnects, or `ctx_batch`'s own handler aborts a sibling call).
 - `o.timeoutMs`: caller passes `EXEC_TIMEOUT_MS` (`600000`) unless a shorter override should apply — this module does not clamp or default the value; that policy lives in `tools-exec/execute.ts` (00 §4 cross-module table assigns timeout policy to the tool handler, not to `spawn.ts`, so `spawn.ts` stays a pure mechanism).
-- `o.stdin`: optional string written to the child's stdin then closed; omitted ⇒ stdin is closed immediately with no bytes written.
+- `o.stdin`: optional string written to the child's stdin (a pipe) then closed; omitted ⇒ the child's stdin is the null device (`stdio[0] = "ignore"`, D-1577-STDIN-NULL-1): a read ends at once, and a tool that reads a readable stdin when given no path (rg) searches its working directory as in a terminal.
 
 ### Output
 
@@ -219,7 +219,7 @@ A promise that resolves (never rejects — see Error cases) to:
 1. Spawn the child with Node's `child_process.spawn(argv[0], argv.slice(1), { cwd: o.cwd, env: o.env, stdio: ["pipe", "pipe", "pipe"], shell: false, detached: process.platform !== "win32" })`.
    - `shell: false` always (00 rule list, PRD §9, GP4: "always spawns the interpreter binary directly … no git Bash / PowerShell / cmd shell choice").
    - `detached: true` on POSIX makes the child its own process-group leader, so `child.pid` is a valid group id for `killTree`'s negative-PID signal (step 1a of §4). On Windows `detached` is left `false` — Windows process groups are not POSIX groups and `killTree`'s Windows branch (`taskkill /T`) already walks the whole descendant tree by PID, not by group.
-2. If `o.stdin !== undefined`, write it to `child.stdin` then call `child.stdin.end()`; if `o.stdin === undefined`, call `child.stdin.end()` immediately with no write.
+2. If `o.stdin !== undefined`, write it to `child.stdin` then call `child.stdin.end()`; if `o.stdin === undefined`, the child has no stdin pipe (null device, D-1577-STDIN-NULL-1).
 3. Collect `stdout`/`stderr` by pushing each `"data"` chunk into two arrays of `Buffer`; concatenate with `Buffer.concat` once the process ends (step 6). Do not cap or decode here — raw bytes only.
 4. Start a timer for `o.timeoutMs`. On fire: set a local flag `killedBy = "timeout"`, call `killTree(child.pid)`.
 5. Register an `"abort"` listener on `o.signal`. On fire (and `killedBy` not already set): set `killedBy = "cancel"`, call `killTree(child.pid)`, clear the timeout timer from step 4.
