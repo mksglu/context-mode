@@ -4,7 +4,7 @@
 import { describe, test, before, after } from "node:test";
 import { CONC } from "./_lib/concurrency.mjs";
 import assert from "node:assert/strict";
-import { spawnSync, execFileSync } from "node:child_process";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, realpathSync, readdirSync, existsSync, chmodSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1177,6 +1177,35 @@ describe("ADR-0007 call shape on every host", () => {
       assert.deepEqual(ids.sort((a, b) => a - b), [1, 10, 11], `run ${run}: replies ${ids} (stderr ${r.stderr})`);
       assert.ok(ms < 1000 + C.EXIT_SIGTERM_MS, `run ${run}: exit took ${ms} ms`);
     }
+  });
+
+  // #1581: a frame over the SDK transport's 10 MB read cap closed the transport, which stopped reading the stdin copy
+  // (D-1561-EXIT-DRAIN-1); the pipe's backpressure then held process.stdin, so its 'end' never came and the exit guard
+  // never ran: no reply, no log, no exit. A transport that closes under the server now stops the server, and the cause
+  // goes to stderr.
+  test("[#1581] D-1581-TRANSPORT-LOST-1: a frame over the read cap ends the server with the cause on stderr, stdin still open", { timeout: 60000 }, async () => {
+    const work = join(root, "oversize-frame");
+    mkdirSync(work);
+    execFileSync("git", ["init", "-q", work]);
+    const child = spawn(process.execPath, [join(bundleDir, "server.mjs"), "--agent", "claude-code"], {
+      cwd: work, env: { ...process.env, HOME: root, USERPROFILE: root }, stdio: ["pipe", "pipe", "pipe"],
+    });
+    child.stdin.on("error", () => {}); // the server stops reading: the rest of the big write fails
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (d) => { out += d; });
+    child.stderr.on("data", (d) => { err += d; });
+    const exited = new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })));
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "oversize", version: "0" } } }) + "\n");
+    for (const end = Date.now() + 20000; !out.includes('"id":1') && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));
+    assert.ok(out.includes('"id":1'), "initialize reply: " + out + err);
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "ctx_index", arguments: { content: "x".repeat(11 * 1024 * 1024), source: "big" } } }) + "\n");
+    const t0 = Date.now();
+    const done = await Promise.race([exited, new Promise((r) => setTimeout(() => r(null), 15000))]);
+    if (done === null) child.kill("SIGKILL");
+    assert.notEqual(done, null, "the server is still running 15 s after the frame, with stdin open (stderr: " + err.slice(0, 300) + ")");
+    assert.ok(Date.now() - t0 < 1000 + C.EXIT_SIGTERM_MS * 2, "exit took " + (Date.now() - t0) + " ms");
+    assert.ok(err.includes("context-mode: MCP transport"), "stderr names the cause: " + err.slice(0, 300));
   });
 
   // D-WIN-EXIT-1 open item, T-F5 (CI probe run 49312616594: 1 in 350 Windows closes over 2000 ms). The trace of all 4 slow
