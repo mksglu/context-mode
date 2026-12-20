@@ -3492,6 +3492,80 @@ describe("PRD-v2 section 8 / ctx_search timed calls (serial)", () => {
       assert.ok(ms < 50, `sibling burst in call ${at}: ${ms.toFixed(1)} ms`);
     }
   });
+
+  // #1572: a ctx_search with `source` read the chosen source's chunks by `WHERE source_id = ?`, and chunks.source_id is
+  // UNINDEXED in FTS5, so the read walked every chunk of the store: a 17 B source took 39 ms -> 403 ms next to 345,000
+  // other chunks (the ordered read and selectChunks did the same). D-1572-CHUNK-SPAN-1: the source row keeps the rowid
+  // span of its chunks. Here the cost of each read with 91,000 chunks of other sources around the target must stay
+  // about what it was with 1,000 (below half of one full chunk scan above it), and every reply keeps its bytes: as
+  // before the other chunks, when another source's chunks sit inside the span, for a label indexed twice, and after a
+  // delete (the read falls back to the source id).
+  test("[#1572] a source-filtered ctx_search, the ordered read and selectChunks read only that source's chunks; every reply keeps its bytes", { timeout: 120000 }, async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "cm-1572-")));
+    try {
+      const ctx = ctxFor(root);
+      const rowsJson = JSON.stringify(Array.from({ length: 40 }, (_, i) => ({ service: "svc" + i, replicas: i % 4, region: i % 2 ? "eu" : "us" })));
+      const db = await openDb(ctx.project);
+      const noise = (n) => {
+        const sid = Number(db.raw.prepare("INSERT INTO sources(session_id, worktree, agent, kind, label, bytes_total, chunk_count, created_ts, created_at, accessed_ts) VALUES ('s1', ?, 'claude-code', 'content', 'noise', 0, ?, 1, '1970-01-01T00:00:00Z', 1) RETURNING id").get(root, n).id);
+        db.raw.exec("BEGIN");
+        const ins = db.raw.prepare("INSERT INTO chunks(source_id, session_id, worktree, agent, ord, body, title) VALUES (?, 's1', ?, 'claude-code', ?, ?, '')");
+        for (let i = 0; i < n; i++) ins.run(sid, root, i, "noise row " + i + " lorem ipsum dolor " + (i % 991));
+        db.raw.exec("COMMIT");
+      };
+      try {
+        noise(1000);
+        assert.equal((await ctxIndex.handler({ content: "zxq74182 = 866525", source: "target" }, ctx)).isError, false);
+        assert.equal((await ctxIndex.handler({ content: rowsJson, source: "rows" }, ctx)).isError, false);
+        assert.equal((await ctxIndex.handler({ content: "# Dup\n\nfirst dupword copy\n", source: "dup" }, ctx)).isError, false);
+        assert.equal((await ctxIndex.handler({ content: "# Dup\n\nsecond dupword copy\n", source: "dup" }, ctx)).isError, false);
+        const tgt = Number(db.raw.prepare("SELECT id FROM sources WHERE label = 'target'").get().id);
+        const calls = {
+          hit: () => ctxSearch.handler({ scope: "session", queries: ["zxq74182"], source: "target" }, ctx),
+          // A word of another small source: no typo step (it reads the store's vocabulary) and a match set of two rows; the
+          // target lacks it, so the target is read in order.
+          ordered: () => ctxSearch.handler({ scope: "session", queries: ["dupword"], source: "target" }, ctx),
+          json: () => ctxSearch.handler({ scope: "session", queries: ["replicas 3 eu"], source: "rows" }, ctx),
+          dup: () => ctxSearch.handler({ scope: "session", queries: ["dupword"], source: "dup" }, ctx),
+          select: () => selectChunks(db, tgt, "zxq74182", 4096),
+        };
+        const replies = async () => {
+          const out = {};
+          for (const [k, fn] of Object.entries(calls)) { const r = await fn(); out[k] = k === "select" ? JSON.stringify(r) : r.text; }
+          return out;
+        };
+        const want = await replies();
+        assert.ok(want.hit.includes("866525"), want.hit);
+        assert.ok(want.ordered.includes("zxq74182 = 866525"), want.ordered);
+        assert.ok(want.json.startsWith("40 objects {"), want.json);
+        assert.ok(want.dup.includes("second dupword"), want.dup);
+        const base = {};
+        for (const [k, fn] of Object.entries(calls)) base[k] = (await quietMs(fn)).ms;
+        noise(90000);
+        assert.deepEqual(await replies(), want, "the chunks of another source change no reply");
+        const scan = (await quietMs(() => db.raw.prepare("SELECT body FROM chunks WHERE source_id = ?").all(tgt))).ms;
+        for (const [k, fn] of Object.entries(calls)) {
+          const ms = (await quietMs(fn)).ms;
+          assert.ok(ms < base[k] + scan / 2, k + ": " + ms.toFixed(2) + " ms with 91,000 other chunks, " + base[k].toFixed(2) + " ms with 1,000; one full chunk scan is " + scan.toFixed(2) + " ms");
+        }
+        // Batches of other sources inside a span: the source id still decides which rows are read.
+        db.raw.exec("UPDATE sources SET chunk_lo = (SELECT min(rowid) FROM chunks), chunk_hi = (SELECT max(rowid) FROM chunks) WHERE label <> 'noise'");
+        assert.deepEqual(await replies(), want, "other chunks inside the span change no reply");
+        // A delete clears the span; the read goes by source id as before.
+        const rows = Number(db.raw.prepare("SELECT id FROM sources WHERE label = 'rows'").get().id);
+        deleteSourceChunks(db.raw, rows);
+        assert.deepEqual({ ...db.raw.prepare("SELECT chunk_lo AS lo, chunk_hi AS hi FROM sources WHERE id = ?").get(rows) }, { lo: null, hi: null });
+        db.raw.exec("UPDATE sources SET chunk_lo = NULL, chunk_hi = NULL");
+        const { json: _gone, ...rest } = await replies();
+        const { json: _was, ...kept } = want;
+        assert.deepEqual(rest, kept, "with no span the read goes by source id and gives the same bytes");
+      } finally {
+        closeDb(db);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 // #1403 (D-1403-PROXY-NOT-TARGET-1) seams for stage 2. withDns maps names to addresses for one call, so a test can give
