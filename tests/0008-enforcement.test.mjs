@@ -937,7 +937,7 @@ describe("ADR-0008 security rules (ported from v1)", { concurrency: CONC }, () =
 
   // D-R54-OWN-FILE-LINK-1 (#1345, EarthChen): "~/.claude/skills/<skill> as a symlink to a dir outside ~/.claude": the Read
   // of a 24,051 B reference .md is denied, the same file in a real dir is allowed. A link the user made in their own config
-  // dir counts; data through the link and the link target by its own path keep the normal rules.
+  // dir counts; data through the link keeps the normal rules (the link target by its own path counts too since #1578).
   test("D-R54-OWN-FILE-LINK-1: a skill file over the cap under a symlinked skill dir is never denied (#1345)", () => {
     const { root, cfg, done } = ownLayout();
     const ext = realpathSync(mkdtempSync(join(tmpdir(), "cm-1345t-")));
@@ -954,7 +954,8 @@ describe("ADR-0008 security rules (ported from v1)", { concurrency: CONC }, () =
       assert.equal(decide(ev("Bash", { command: "cat " + ref }, root), CODEX_ROW(), [], root).kind, "allow", "cat linked ref");
       assert.equal(failureOutput("claude-code", { hook_event_name: "PreToolUse", tool_name: "Read", tool_input: { file_path: ref }, cwd: root }, new Error("x")).stdout?.includes("deny") ?? false, false, "fallback linked ref");
       assert.equal(decide(ev("Read", { file_path: join(cfg, "skills", "linked", "references", "log.jsonl") }, root), CC, [], root).kind, "deny", "data through the link");
-      assert.equal(decide(ev("Read", { file_path: join(target, "references", "api.md") }, root), CC, [], root).kind, "deny", "the target by its own path");
+      // D-1578-OWN-LINK-SOURCE-1 (#1578): the target by its own path is the same installed skill.
+      assert.deepEqual(decide(ev("Read", { file_path: join(target, "references", "api.md") }, root), CC, [], root), { kind: "allow" }, "the target by its own path");
       // isOwnFile gets the path as the tool gave it, before path.resolve: resolve folds "linked/.." to "skills", but the OS
       // reads <link target>/../outside.md, which is outside every own dir (review r54 cc-skill-symlink round 2).
       writeFileSync(join(ext, "outside.md"), "# rule line\n".repeat(2000));
@@ -967,6 +968,47 @@ describe("ADR-0008 security rules (ported from v1)", { concurrency: CONC }, () =
     } finally {
       done();
       rmSync(ext, { recursive: true, force: true });
+    }
+  });
+
+  // #1578 (Codex, Skillshare): one copy of a skill, linked into each agent's skills dir. `cat .codex/skills/demo/SKILL.md`
+  // passed whole (D-R54-OWN-FILE-LINK-1), the same file by its source path was denied as an 18,000 B file over the cap.
+  // D-1578-OWN-LINK-SOURCE-1: a Markdown file inside the target of a link in the agent's skills dir (or of the skills dir
+  // itself) is that agent's own skill file by either path. Other Markdown next to the skill and data in it keep the rules.
+  test("[#1578] D-1578-OWN-LINK-SOURCE-1: a linked skill read by its source path passes whole; files next to it keep the rules", () => {
+    const { root, cfg, done } = ownLayout();
+    const ext = realpathSync(mkdtempSync(join(tmpdir(), "cm-1578s-")));
+    const codexHome = realpathSync(mkdtempSync(join(tmpdir(), "cm-1578c-")));
+    const oldCodex = process.env.CODEX_HOME;
+    try {
+      const big = "instruction\n".repeat(1500);
+      for (const f of [join(ext, "skills", "demo", "SKILL.md"), join(ext, "skills", "demo", "log.jsonl"), join(ext, "notes.md"), join(ext, "skills", "other", "SKILL.md"), join(ext, "shared", "tool", "SKILL.md")]) {
+        mkdirSync(join(f, ".."), { recursive: true });
+        writeFileSync(f, big);
+      }
+      symlinkSync(join(ext, "skills", "demo"), join(cfg, "skills", "demo"));
+      const source = join(ext, "skills", "demo", "SKILL.md");
+      assert.deepEqual(decide(ev("Read", { file_path: source }, root), CC, [], root), { kind: "allow" }, "the source path of a linked skill");
+      assert.equal(decide(ev("Bash", { command: "cat " + source }, root), CODEX_ROW(), [], root).kind, "allow", "cat the source path");
+      assert.equal(decide(ev("Bash", { command: "cat " + join(cfg, "skills", "demo", "SKILL.md") }, root), CODEX_ROW(), [], root).kind, "allow", "cat through the link (#1345)");
+      assert.equal(failureOutput("claude-code", { hook_event_name: "PreToolUse", tool_name: "Read", tool_input: { file_path: source }, cwd: root }, new Error("x")).stdout?.includes("deny") ?? false, false, "fallback");
+      assert.equal(isOwnFile("claude-code", join(ext, "skills"), join("demo", "SKILL.md")), true, "a relative source path");
+      assert.equal(decide(ev("Read", { file_path: join(ext, "skills", "demo", "log.jsonl") }, root), CC, [], root).kind, "deny", "data in the linked skill");
+      assert.equal(decide(ev("Read", { file_path: join(ext, "notes.md") }, root), CC, [], root).kind, "deny", "Markdown next to the skill dir");
+      assert.equal(decide(ev("Read", { file_path: join(ext, "skills", "other", "SKILL.md") }, root), CC, [], root).kind, "deny", "a skill that is not linked");
+      assert.equal(isOwnFile("codex", root, source, { HOME: root, CODEX_HOME: codexHome }), false, "another agent's link does not count");
+      // Codex, the reporter's host: its skills dir is itself a link to the shared copy.
+      process.env.CODEX_HOME = codexHome;
+      symlinkSync(join(ext, "shared"), join(codexHome, "skills"));
+      const tool = join(ext, "shared", "tool", "SKILL.md");
+      const cx = { event: "PreToolUse", agent: "codex", sessionId: "s", cwd: root, tool: { name: "Bash", canonicalName: "Bash", input: { command: "cat " + tool } } };
+      assert.equal(decide(cx, CODEX_ROW(), [], root).kind, "allow", "codex: cat the source of a linked skills dir");
+      assert.equal(decide({ ...cx, tool: { ...cx.tool, input: { command: "cat " + join(ext, "notes.md") } } }, CODEX_ROW(), [], root).kind, "deny", "codex: an unrelated file");
+    } finally {
+      if (oldCodex === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = oldCodex;
+      done();
+      rmSync(ext, { recursive: true, force: true });
+      rmSync(codexHome, { recursive: true, force: true });
     }
   });
 

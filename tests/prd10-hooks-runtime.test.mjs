@@ -601,7 +601,7 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
     const data = join(root, ".claude", "skills", "linked", "references", "log.jsonl");
     assert.equal(typeof parsed(await handleHook("claude-code", read(data, "toolu_link_data"), env)).updatedToolOutput, "object", "data through the same link still replaces");
     const direct = join(target, "references", "api.md");
-    assert.equal(typeof parsed(await handleHook("claude-code", read(direct, "toolu_link_direct"), env)).updatedToolOutput, "object", "the link target read by its own path is not an own file");
+    assert.equal(parsed(await handleHook("claude-code", read(direct, "toolu_link_direct"), env)), null, "the link target read by its own path is the same installed skill (D-1578-OWN-LINK-SOURCE-1)");
     // A ".." step through the link: path.resolve folds it to ~/.claude/skills/outside.md, the OS reads
     // dotfiles/skills/outside.md. That file is not an own file, so the Read still replaces (review r54 round 2).
     writeFileSync(join(root, "dotfiles", "skills", "outside.md"), content);
