@@ -160,7 +160,9 @@ async function finish(input: ExecuteInput, ctx: ToolContext, r: RunResult, exitC
   let picked: { text: string; more: string | null };
   try {
     const { sourceId } = indexText(db, ctx.project, ctx.sessionId, label, combined, "text");
-    picked = selectChunks(db, sourceId, intent, budget);
+    // D-1575-INTENT-ANY-1 (#1575): an intent that no chunk holds whole ranks by any of its words, and its best match comes
+    // back whole: a full chunk (MAX_CHUNK_BYTES) is larger than what the preview leaves after the head and `more:` lines.
+    picked = selectChunks(db, sourceId, intent, budget, intent === "" ? {} : { anyWord: true, topBudget: fits ? budget : EXEC_PREVIEW_BYTES });
   } finally {
     closeDb(db);
   }

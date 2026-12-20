@@ -15,12 +15,16 @@ const SEP = "\n";
 const SEP_BYTES = 1;
 
 /** DB form: the chunks of one stored source, selected against `intent` within `budget` bytes. */
-export function selectChunks(db: DbHandle, sourceId: number, intent: string, budget: number): Selection {
+/** D-1575-INTENT-ANY-1: `anyWord` ranks by any intent word when no chunk holds them all; `topBudget` is the room for the
+ *  best matching chunk when it is larger than `budget` (a full MAX_CHUNK_BYTES chunk never fits a preview budget). */
+export interface SelectOpts { anyWord?: boolean; topBudget?: number }
+
+export function selectChunks(db: DbHandle, sourceId: number, intent: string, budget: number, opts: SelectOpts = {}): Selection {
   const rows = sourceChunkRows(db.raw, sourceId); // D-1572-CHUNK-SPAN-1
   if (rows.length === 0) return { text: "", more: null };
   const chunks: Chunk[] = rows.map((r) => ({ ord: Number(r.ord), text: r.body, bytes: Buffer.byteLength(r.body, "utf8") }));
   const row = db.raw.prepare(READ_LABEL).get(sourceId) as { label: string } | undefined;
-  return select(chunks, intent, budget, row?.label);
+  return select(chunks, intent, budget, row?.label, undefined, opts);
 }
 
 /**
@@ -33,11 +37,15 @@ export function selectChunksInMemory(chunks: Chunk[], intent: string, budget: nu
   return select(chunks, intent, budget, source, rankQuery);
 }
 
-function select(chunks: Chunk[], intent: string, budget: number, label: string | undefined, rankQuery?: string): Selection {
+function select(chunks: Chunk[], intent: string, budget: number, label: string | undefined, rankQuery?: string, opts: SelectOpts = {}): Selection {
   if (chunks.length === 0) return { text: "", more: null };
   // Step 2: one BM25 for both forms, the store's own (same tokenizer as the chunks table).
   const texts = chunks.map((c) => c.text);
-  const scores = rankQuery === undefined ? rankTexts(texts, intent) : rankTexts(texts, rankQuery, "any");
+  let scores = rankQuery === undefined ? rankTexts(texts, intent) : rankTexts(texts, rankQuery, "any");
+  // D-1575-INTENT-ANY-1 (#1575): no chunk holds every word of the intent ("find the NEEDLE line": no chunk says "find"),
+  // so every score was 0 and the newest chunks came back without the line. Then the chunks rank by any word, rare
+  // words weighed up by BM25, as ctx_search ranks a query no row holds whole.
+  if (opts.anyWord === true && rankQuery === undefined && scores.every((x) => x === 0)) scores = rankTexts(texts, intent, "any");
   // Step 3: score descending; equal score -> later chunk first (ADR-0016 "newest first").
   const order = chunks.map((_, i) => i).sort((a, b) => scores[b] - scores[a] || chunks[b].ord - chunks[a].ord);
   const picked: Chunk[] = [];
@@ -45,6 +53,12 @@ function select(chunks: Chunk[], intent: string, budget: number, label: string |
   let skipped = false;
   for (const i of order) {
     const cost = chunks[i].bytes + (picked.length > 0 ? SEP_BYTES : 0);
+    // D-1575-INTENT-ANY-1: the best match comes back whole even when it is larger than the preview budget.
+    if (picked.length === 0 && i === order[0] && scores[i] > 0 && opts.topBudget !== undefined && cost > budget && cost <= opts.topBudget) {
+      picked.push(chunks[i]);
+      used += cost;
+      continue;
+    }
     if (used + cost > budget) {
       skipped = true;
       continue;
