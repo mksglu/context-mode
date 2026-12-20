@@ -232,20 +232,26 @@ export function readable(version: number): boolean {
   return version <= SCHEMA_VERSION && MIGRATIONS.every((step) => step.version <= version || step.indexesRows === true);
 }
 
-export function applyMigrations(db: DatabaseSync, fromVersion: number, opts?: { inCall?: boolean }): void {
+export function applyMigrations(db: DatabaseSync, fromVersion: number, opts?: { inCall?: boolean; privateFile?: true }): void {
   if (fromVersion === SCHEMA_VERSION) return;
   if (fromVersion > SCHEMA_VERSION) {
     throw new CtxError("SCHEMA_STALE", { found: fromVersion, want: SCHEMA_VERSION });
   }
-  const to = targetVersion(fromVersion, opts?.inCall === true);
-  if (to === fromVersion) return; // D-1457-HOOK-DEFER-3: no transaction, no write lock
+  const inCall = opts?.inCall === true;
+  if (targetVersion(fromVersion, inCall) === fromVersion) return; // D-1457-HOOK-DEFER-3: no transaction, no write lock
   db.exec(PRAGMAS);
   db.exec("BEGIN IMMEDIATE");
   try {
+    // #1587 D-1587-MIGRATE-REREAD-1: `fromVersion` was read before the write lock; another opener may have migrated the
+    // store since. The version is read again under the lock, and only the steps above it run (none when it is current).
+    // privateFile: the temp file of a new store (D-M2-CI-3), which no other opener sees and which runs no statement (#1501).
+    const at = opts?.privateFile === true ? fromVersion : Number((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version);
+    if (at > SCHEMA_VERSION) throw new CtxError("SCHEMA_STALE", { found: at, want: SCHEMA_VERSION });
+    const to = targetVersion(at, inCall);
     for (const step of MIGRATIONS) {
-      if (step.version > fromVersion && step.version <= to) db.exec(step.sql);
+      if (step.version > at && step.version <= to) db.exec(step.sql);
     }
-    db.exec(`PRAGMA user_version = ${to}`);
+    if (to !== at) db.exec(`PRAGMA user_version = ${to}`);
     db.exec("COMMIT");
   } catch (err) {
     // A failed BEGIN (busy past DB_TIMEOUT_MS) opens no transaction; a bare ROLLBACK would throw

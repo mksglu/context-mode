@@ -117,7 +117,7 @@ function createAtomically(sqlite: SqliteModule, path: string): void {
       // D-1501-BUN-VNODE-1: the temp name is new, so user_version is 0. No statement runs on this
       // handle: under Bun 1.4.3 node:sqlite a prepared statement outlives close() and the next open
       // of the published file fails with SQLITE_IOERR_VNODE ("disk I/O error").
-      applyMigrations(raw, 0);
+      applyMigrations(raw, 0, { privateFile: true });
     } finally {
       raw.close(); // last connection: SQLite checkpoints and removes the temp -wal/-shm
     }
