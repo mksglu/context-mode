@@ -82,7 +82,7 @@ describe("ADR-0020 adapters", () => {
       codex: CLAUDE_EVENTS,
       gemini: { UserPromptSubmit: "BeforeAgent", PreToolUse: "BeforeTool", PostToolUse: "AfterTool", PreCompact: "PreCompress" },
       qwen: CLAUDE_EVENTS,
-      "copilot-cli": { SessionStart: "sessionStart", UserPromptSubmit: "userPromptSubmitted", PreToolUse: "preToolUse", PostToolUse: "postToolUse" },
+      "copilot-cli": { SessionStart: "sessionStart", UserPromptSubmit: "userPromptSubmitted", PreToolUse: "preToolUse", PostToolUse: "postToolUse", PreCompact: "preCompact" },
       vscode: { ...CLAUDE_EVENTS, PreCompact: "PreCompact" },
       kiro: { SessionStart: "SessionStart", UserPromptSubmit: "UserPromptSubmit", PreToolUse: "PreToolUse", PostToolUse: "PostToolUse" },
       zcode: CLAUDE_EVENTS,
@@ -389,6 +389,7 @@ describe("ADR-0020 adapters", () => {
       });
       assert.deepEqual(getAdapter("copilot-cli").eventMap, {
         SessionStart: "sessionStart", UserPromptSubmit: "userPromptSubmitted", PreToolUse: "preToolUse", PostToolUse: "postToolUse",
+        PreCompact: "preCompact",
       });
       assert.deepEqual(getAdapter("kiro").eventMap, {
         SessionStart: "SessionStart", UserPromptSubmit: "UserPromptSubmit", PreToolUse: "PreToolUse", PostToolUse: "PostToolUse",
@@ -950,6 +951,34 @@ describe("ADR-0020 adapters", () => {
     const camel = { sessionId: "cp-1", cwd: "/tmp/proj", timestamp: 1760000000000 };
     const snake = { session_id: "cp-2", cwd: "/tmp/proj", timestamp: 1760000000000 };
 
+    // #1591: postToolUseFailure {sessionId, cwd, toolName, toolArgs, error} names no event and has no toolResult (GitHub
+    // hooks reference); key presence read it as preToolUse, so the failed call was decided again and never journaled.
+    // D-1591-COPILOT-FAILURE-1: toolName with error is the failure; its error text is the result text, in both casings.
+    test("[#1591] D-1591-COPILOT-FAILURE-1: an unnamed camelCase failure decodes as a failed PostToolUse with its error text", () => {
+      const unnamed = decode({ ...camel, toolName: "bash", toolArgs: "{\"command\":\"false\"}", error: "exit 1" });
+      assert.equal(unnamed.event, "PostToolUse");
+      assert.deepEqual(unnamed.result, { isError: true, bytes: 6, text: "exit 1" });
+      assert.equal(unnamed.tool.canonicalName, "Bash");
+      assert.deepEqual(decode({ ...camel, hookEventName: "postToolUseFailure", toolName: "bash", toolArgs: {}, error: "exit 1" }).result, { isError: true, bytes: 6, text: "exit 1" });
+      assert.deepEqual(decode({ ...snake, hook_event_name: "PostToolUseFailure", tool_name: "bash", tool_input: {}, error: "exit 2" }).result, { isError: true, bytes: 6, text: "exit 2" });
+      assert.equal(decode({ ...camel, toolName: "bash", toolArgs: {} }).event, "PreToolUse", "toolName alone is still preToolUse");
+      assert.equal(decode({ ...camel, toolName: "bash", toolArgs: {}, toolResult: { resultType: "success", textResultForLlm: "ok" } }).result.isError, false);
+    });
+
+    // #1583: the row had compactDelivery "pending-flag" and a seat in recall, but no event set the flag: no PreCompact in
+    // its map, no compact SessionStart source. The host has preCompact {transcriptPath, trigger, customInstructions}
+    // (GitHub hooks reference). D-1583-COPILOT-PRECOMPACT-1: preCompact decodes to PreCompact and is in the event map,
+    // so setup installs it and the hook sets the pending flag.
+    test("[#1583] D-1583-COPILOT-PRECOMPACT-1: preCompact decodes to PreCompact and is in the copilot-cli event map", () => {
+      const named = decode({ ...camel, hookEventName: "preCompact", transcriptPath: "/tmp/t.jsonl", trigger: "auto", customInstructions: "" });
+      assert.deepEqual(named, { event: "PreCompact", agent: "copilot-cli", sessionId: "cp-1", cwd: "/tmp/proj" });
+      assert.equal(decode({ ...camel, transcriptPath: "/tmp/t.jsonl", trigger: "manual", customInstructions: "" }).event, "PreCompact", "unnamed: trigger");
+      assert.equal(decode({ ...snake, hook_event_name: "PreCompact", transcript_path: "/tmp/t.jsonl", trigger: "auto" }).event, "PreCompact");
+      const row = getAdapter("copilot-cli");
+      assert.equal(row.eventMap.PreCompact, "preCompact");
+      assert.equal(row.compactDelivery, "pending-flag");
+    });
+
     // Copilot CLI 1.0.103 bundle names MCP tools <server>-<tool>: "github-mcp-server-search_code",
     // "playwright-browser_take_screenshot" (runtime.node strings). Server key is "context-mode" (D-HQ-COPILOT-NAMES-2).
     test("own tool prefix is <server>- : context-mode- (Copilot CLI 1.0.103 bundle)", () => {
@@ -1038,7 +1067,7 @@ describe("ADR-0020 adapters", () => {
 
     test("decode throws on unknown event names and non-object payloads", () => {
       assert.throws(() => decode({ ...camel, hookEventName: "agentStop" }));
-      assert.throws(() => decode({ ...camel, hookEventName: "preCompact" }));
+      assert.throws(() => decode({ ...camel, hookEventName: "notification" }));
       assert.throws(() => decode({ ...camel }));
       assert.throws(() => decode(undefined));
       assert.throws(() => decode([1]));
@@ -1763,6 +1792,20 @@ describe("ADR-0020 adapters", () => {
 
     const base = { session_id: "v-1", cwd: "/tmp/proj", timestamp: "2026-10-18T00:00:00Z" };
 
+    // #1592: camelCase postToolUseFailure was in no map (named: "unknown hook event", an allow and no journal row), and an
+    // unnamed one with toolName and error decoded as PreToolUse. D-1592-VSCODE-FAILURE-1: both are a failed PostToolUse
+    // with the error text, as on copilot-cli.
+    test("[#1592] D-1592-VSCODE-FAILURE-1: a camelCase postToolUseFailure, named or not, is a failed PostToolUse", () => {
+      const c = { sessionId: "v-2", cwd: "/tmp/proj", timestamp: 1760000000000 };
+      for (const p of [{ ...c, hookEventName: "postToolUseFailure", toolName: "bash", toolArgs: {}, error: "boom" }, { ...c, toolName: "bash", toolArgs: {}, error: "boom" }]) {
+        const ev = decode(p);
+        assert.equal(ev.event, "PostToolUse", JSON.stringify(p));
+        assert.deepEqual(ev.result, { isError: true, bytes: 4, text: "boom" });
+        assert.equal(ev.tool.name, "bash");
+      }
+      assert.equal(decode({ ...c, toolName: "bash", toolArgs: {} }).event, "PreToolUse", "toolName alone is still preToolUse");
+    });
+
     test("own prefix is the single-underscore mcp_context-mode_ (TECH-SPEC §3.8, impl/10 §1.3)", () => {
       assert.equal(TOOL_NAME_PREFIX, "mcp_context-mode_");
     });
@@ -1913,6 +1956,19 @@ describe("ADR-0020 adapters", () => {
 
 
     const base = { session_id: "z-1", sessionId: "z-1", cwd: "/tmp/proj" };
+
+    // #1593: the twins stopped at the event and session keys, so a payload with camelCase tool keys decoded to an empty
+    // tool (no guard matched, nothing journaled). The ZCode hooks docs: stdin "contains both camelCase fields and Claude
+    // Code-style snake_case fields". D-1593-ZCODE-TWINS-1: every key the decode reads has its camel twin; snake wins.
+    test("[#1593] D-1593-ZCODE-TWINS-1: a camelCase-only payload decodes its tool, input, call id and response", () => {
+      const pre = decode({ hookEventName: "PreToolUse", sessionId: "s", cwd: "/tmp/proj", toolName: "Bash", toolInput: { command: "ls" }, toolUseId: "tu-1" });
+      assert.deepEqual(pre.tool, { name: "Bash", canonicalName: "Bash", input: { command: "ls" }, callId: "tu-1" });
+      const post = decode({ hookEventName: "PostToolUse", sessionId: "s", cwd: "/tmp/proj", toolName: "Bash", toolInput: { command: "ls" }, toolResponse: "a\nb" });
+      assert.equal(post.result.text, "a\nb");
+      const both = decode({ ...base, hook_event_name: "PreToolUse", hookEventName: "PreToolUse", tool_name: "Read", toolName: "Bash", tool_input: { file_path: "/a" }, toolInput: { command: "ls" } });
+      assert.equal(both.tool.name, "Read", "snake_case wins when both are there");
+      assert.deepEqual(both.tool.input, { file_path: "/a" });
+    });
 
     test("own prefix is the documented mcp__<server>__<tool> name with the hyphen kept (D-N7-ZCODE-NAMES-1)", () => {
       assert.equal(TOOL_NAME_PREFIX, "mcp__context-mode__");

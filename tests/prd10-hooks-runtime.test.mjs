@@ -1687,6 +1687,22 @@ describe("PRD-v2 section 10: compaction delivery, recall and decision rows (GP6)
     assert.equal(next.stdout, "");
   });
 
+  // #1583 (D-1583-COPILOT-PRECOMPACT-1): copilot-cli preCompact sets the pending flag; the next prompt gets the block once.
+  test("[#1583] copilot-cli preCompact then userPromptSubmitted delivers the state block once", async () => {
+    const s = sid();
+    const cp = (fields) => ({ sessionId: s, cwd: repo, timestamp: 1760000000000, ...fields });
+    const ctxOf = (out) => (out.stdout === "" ? null : JSON.parse(out.stdout).additionalContext);
+    await handleHook("copilot-cli", cp({ prompt: "rename the config loader" }), env);
+    await waitRows("SELECT seq FROM events WHERE session_id = ?", [s], 1);
+    await handleHook("copilot-cli", cp({ transcriptPath: join(repo, "t.jsonl"), trigger: "auto", customInstructions: "" }), env);
+    assert.equal(query("SELECT 1 FROM meta WHERE key = ?", "pending_compact:" + s).length, 1, "flag set");
+    const text = ctxOf(await handleHook("copilot-cli", cp({ prompt: "go on" }), env));
+    assert.ok(text !== null && isStateBlock(text), String(text));
+    assert.ok(text.includes("rename the config loader"), text);
+    assert.equal(query("SELECT 1 FROM meta WHERE key = ?", "pending_compact:" + s).length, 0, "flag taken");
+    assert.equal((await handleHook("copilot-cli", cp({ prompt: "and again" }), env)).stdout, "");
+  });
+
   test("[M4] GP6/no-resume-hint-mid-session: a prompt with no compact signal is allow", async () => {
     const s = sid();
     assert.deepEqual(await handleHook("claude-code", payload(s, { hook_event_name: "UserPromptSubmit", prompt: "hi" }), env), { stdout: "", exitCode: 0 });

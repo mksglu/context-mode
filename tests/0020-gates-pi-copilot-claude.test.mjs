@@ -397,7 +397,7 @@ createInterface({ input: process.stdin }).on("line", (l) => {
       assert.equal(d.exitCode, 1, why(d));
       const c = d.agents[0].checks.find((x) => x.name === "hook-enabled");
       assert.equal(c.ok, false, JSON.stringify(d.agents[0].checks));
-      assert.match(c.detail, /1 of 4 context-mode hooks disabled/);
+      assert.match(c.detail, /1 of 5 context-mode hooks disabled/);
       assert.match(c.detail, /disabledHooks/);
       assert.match(c.detail, /run: context-mode setup/);
       assert.equal(c.detail.includes("\n"), false);
