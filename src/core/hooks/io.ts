@@ -24,10 +24,15 @@ function readFd0(parts: Buffer[]): Promise<boolean> {
   });
 }
 
+// D-1589-STDIN-BOM-1 (#1589): PowerShell 5.1 pipes and some Windows hook runners put a UTF-8 BOM before the JSON. It is
+// an encoding mark, not part of the payload: JSON.parse rejected it, and the hook allowed the call with no decision.
+const BOM = 0xfeff;
+
 export async function readStdin(): Promise<string> {
   const parts: Buffer[] = [];
   if (!(await readFd0(parts))) for await (const c of process.stdin) parts.push(c as Buffer);
-  return Buffer.concat(parts).toString("utf8");
+  const text = Buffer.concat(parts).toString("utf8");
+  return text.charCodeAt(0) === BOM ? text.slice(1) : text;
 }
 
 // GS6 (D-M7-HP-1): stdout is written with writeSync to fd 1, so the hook never builds the
