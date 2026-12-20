@@ -617,7 +617,7 @@ describe("ADR-0008 read-deny hook text", { concurrency: CONC }, () => {
 
   test("D-DU-DENY-1: golden Read deny text", () => {
     assert.equal(READ_DENY_MESSAGE("/repo/big.log", 307200),
-      'context-mode: 307200 B file, over the one-read limit. Call ctx_execute({language:"shell",code:"head \\"$CTX_FILE\\"",file:"/repo/big.log"})');
+      'context-mode: 307200 B file, over the one-read limit. Call ctx_execute({language:"shell",code:"cat \\"$CTX_FILE\\"",file:"/repo/big.log"})');
   });
 
   test("D-DU-DENY-1: the template is src/prompt/hooks/read-deny.md, one line, path once", () => {
@@ -684,7 +684,7 @@ describe("ADR-0008 read-deny hook text", { concurrency: CONC }, () => {
       const ctx = { project: { projectKey: "1".repeat(16), projectDir: join(root, "p"), dbPath: join(root, "p", "c.db"), worktree: root, containmentRoot: root, agent: "claude-code", source: "env:CLAUDE_PROJECT_DIR" }, sessionId: "s", turn: 1, signal: new AbortController().signal };
       const r = await ctxExecute.handler(call, ctx);
       assert.equal(r.isError, false, "the shown call runs as is: " + r.text);
-      assert.ok(r.text.includes("line"), r.text);
+      assert.ok(r.text.includes(OUTPUT_CAP * 5 + " B"), r.text); // D-1576-DENY-WHOLE-1: it read the whole file
       assert.ok(Buffer.byteLength(r.text) < OUTPUT_CAP, String(Buffer.byteLength(r.text)));
     } finally {
       rmSync(root, { recursive: true, force: true });
