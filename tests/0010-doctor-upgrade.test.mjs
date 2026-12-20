@@ -4,7 +4,7 @@
 import { after, before, describe, test } from "node:test";
 import { CONC } from "./_lib/concurrency.mjs";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync, chmodSync, readdirSync, renameSync, symlinkSync, unlinkSync, readlinkSync, cpSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync, chmodSync, readdirSync, renameSync, symlinkSync, unlinkSync, readlinkSync, cpSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path, { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -30,6 +30,9 @@ import { checkHookRoundTrip, codexHookJournaled, codexStopDetail, codexStopPaylo
 import { DDL } from "../src/core/store/schema.ts";
 import { healD8 } from "../src/core/ops/db-heal.ts";
 import { writeOwnerPid } from "../src/core/store/owners.ts";
+import { journalWriter } from "../src/core/journal/writer.ts";
+import { ownJournal } from "../src/core/journal/own-call.ts";
+import { ownCallRow } from "../src/core/journal/append.ts";
 import { CtxError, formatError } from "../src/core/contracts/errors.ts";
 import { buildReport } from "../src/core/ops/report.ts";
 import { verifySums } from "../src/core/ops/verify-sums.ts";
@@ -2120,6 +2123,80 @@ describe("ADR-0010 D8 heal: lossless heal and rename-aside", { concurrency: CONC
     assert.ok(row.detail.startsWith("healed by recreate"));
     assert.equal(existsSync(p.dbPath + C.HEAL_TMP_SUFFIX), false);
     assert.deepEqual(integrity(p.dbPath), [C.INTEGRITY_OK]);
+  });
+
+  // #1585: the lossless heal used to copy the store (VACUUM INTO) and rename the copy over context.db. A row that a
+  // hook, an in-process host or a second writer committed after the copy, or through a connection it held, went into
+  // the removed file. The heal now runs in place, under SQLite's own write lock, so every such row lands in the store.
+  test("[#1585] D-1585-HEAL-IN-PLACE-1: the lossless heal keeps context.db in place; rows a held connection commits before and after it are in the healed store", async (t) => {
+    const { configDir, p } = await seed(t);
+    writeOwnerPid(configDir, p.projectKey, "srv-me");
+    breakIndex(p.dbPath);
+    const ino = statSync(p.dbPath).ino;
+    const other = new DatabaseSync(p.dbPath, { timeout: C.DB_TIMEOUT_MS }); // a hook process, an in-process host
+    t.after(() => { if (other.isOpen) other.close(); });
+    other.prepare("INSERT INTO heal_rows VALUES (?, ?)").run(9000, "held-before");
+    const row = await healD8({ project: p, configDir, serverId: "srv-me", row: FAILED_ROW });
+    assert.equal(row.status, "PASS", row.detail);
+    other.prepare("INSERT INTO heal_rows VALUES (?, ?)").run(9001, "held-after");
+    other.close();
+    assert.equal(statSync(p.dbPath).ino, ino, "the store file is the same file");
+    assert.equal(count(p.dbPath), ROWS + 2);
+    assert.deepEqual(integrity(p.dbPath), [C.INTEGRITY_OK]);
+  });
+
+  // #1579, #1588: a connection kept for the process (the MCP server's journal writer thread, the in-process hosts'
+  // ownJournal) wrote every later row into the file the D8 recreate set aside. Both now open again when the file at
+  // the path is a new one, as hookDb does (#1516 D-1516-INPROC-HOOKDB-1).
+  const callCtx = (p) => ({ project: p, sessionId: "s-heal", turn: 1, signal: new AbortController().signal, protocolVersion: "" });
+  const said = (text) => ({ text, isError: false, sandboxBytes: 0 });
+  function bodies(dbPath) {
+    const d = new DatabaseSync(dbPath, { readOnly: true });
+    try { return d.prepare("SELECT body FROM events WHERE tool = 'ctx_execute' ORDER BY seq").all().map((r) => r.body); } finally { d.close(); }
+  }
+
+  test("[#1579] D-1579-WRITER-INODE-1: after the D8 recreate the server's journal writer thread writes the next row into the new context.db", async (t) => {
+    const { configDir, p } = await seed(t);
+    // The writer thread lives for the process, as in the server: a child process runs it and exits.
+    const src = (f) => JSON.stringify(new URL("../src/" + f, import.meta.url).href);
+    const script = `
+      import { journalWriter } from ${src("core/journal/writer.ts")};
+      import { ownCallRow } from ${src("core/journal/append.ts")};
+      import { healD8 } from ${src("core/ops/db-heal.ts")};
+      import { rmSync, readdirSync } from "node:fs";
+      const p = ${JSON.stringify(p)};
+      const ctx = { project: p, sessionId: "s-heal", turn: 1, signal: new AbortController().signal, protocolVersion: "" };
+      const said = (text) => ownCallRow(p, ctx, "ctx_execute", { text, isError: false, sandboxBytes: 0 });
+      const w = journalWriter();
+      const out = { before: await w.append(p.dbPath, said("before heal")) };
+      out.detail = (await healD8({ project: p, configDir: ${JSON.stringify(configDir)}, serverId: "srv-me", row: ${JSON.stringify(FAILED_ROW)} })).detail;
+      out.after = await w.append(p.dbPath, said("after heal"));
+      const { DatabaseSync } = await import("node:sqlite");
+      const d = new DatabaseSync(p.dbPath, { readOnly: true });
+      out.bodies = d.prepare("SELECT body FROM events WHERE tool = 'ctx_execute' ORDER BY seq").all().map((r) => r.body);
+      d.close();
+      for (const n of readdirSync(p.projectDir)) rmSync(p.projectDir + "/" + n, { recursive: true, force: true });
+      out.gone = await w.append(p.dbPath, said("gone")).then(() => "row", (e) => e.code ?? e.message);
+      console.log(JSON.stringify(out));
+      process.exit(0);
+    `;
+    const out = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 60_000 }));
+    assert.ok(out.detail.startsWith("healed by recreate"), out.detail);
+    assert.deepEqual(out.bodies, ["after heal"]);
+    assert.equal(out.gone, "DB_GONE", "a store that is gone is never created by the writer");
+    assert.equal(existsSync(p.dbPath), false);
+  });
+
+  test("[#1588] D-1588-OWNJOURNAL-INODE-1: after the D8 recreate the in-process journal writes the next row into the new context.db", async (t) => {
+    const { configDir, p } = await seed(t);
+    const pi = { ...p, agent: "pi" };
+    const j = ownJournal();
+    t.after(() => j.close());
+    await j(pi, callCtx(pi), "ctx_execute", said("before heal"));
+    const row = await healD8({ project: p, configDir, serverId: "srv-me", row: FAILED_ROW });
+    assert.ok(row.detail.startsWith("healed by recreate"), row.detail);
+    await j(pi, callCtx(pi), "ctx_execute", said("after heal"));
+    assert.deepEqual(bodies(p.dbPath), ["after heal"]);
   });
 });
 
