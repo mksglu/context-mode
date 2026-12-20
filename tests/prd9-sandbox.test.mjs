@@ -191,6 +191,30 @@ describe("PRD-v2 section 9: ctx_execute", { concurrency: CONC }, () => {
     }
   });
 
+  // #1575: with an intent, output over OUTPUT_CAP came back as its last lines without the line the intent named. Two
+  // causes: (1) "find the NEEDLE line": no chunk holds every word ("find"), every score was 0, so the newest chunks
+  // won; (2) the chunk with the line is a full MAX_CHUNK_BYTES chunk, larger than the preview left after the head and
+  // the `more:` line (D-EXEC-PREVIEW-1), so even an intent "NEEDLE" skipped it. D-1575-INTENT-ANY-1: the chunks rank
+  // by any intent word when none holds them all, and the best match comes back whole. Without an intent, nothing changes.
+  test("[#1575] D-1575-INTENT-ANY-1: an intent over OUTPUT_CAP brings back the matching line, by any of its words and whole", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-1575-"));
+    try {
+      const code = 'for (let i = 0; i < 500; i++) console.log("noise line " + i + ": nothing interesting here"); console.log("NEEDLE: the answer is 42"); for (let i = 0; i < 500; i++) console.log("more noise " + i)';
+      for (const intent of ["find the NEEDLE line", "NEEDLE"]) {
+        const out = await ctxExecute.handler({ language: "javascript", code, intent }, ctxFor(root));
+        assert.equal(out.isError, false, out.text);
+        assert.ok(out.text.startsWith("exit 0 · 27805 B\n"), out.text.slice(0, 40));
+        assert.ok(out.text.includes("NEEDLE: the answer is 42"), intent + ": the matching line is in the reply");
+        assert.ok(Buffer.byteLength(out.text, "utf8") <= C.EXEC_PREVIEW_BYTES + 512, intent + ": reply " + Buffer.byteLength(out.text, "utf8") + " B");
+        assert.ok(out.text.includes("ctx_search({queries:[" + JSON.stringify(intent) + "]"), "the reply names how to reach the rest");
+      }
+      const plain = await ctxExecute.handler({ language: "javascript", code }, ctxFor(root));
+      assert.ok(Buffer.byteLength(plain.text, "utf8") <= C.EXEC_PREVIEW_BYTES, "no intent: the preview stays within EXEC_PREVIEW_BYTES");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("ctx_execute rejects an unknown field (UNKNOWN_FIELD)", async () => {
     const root = mkdtempSync(join(tmpdir(), "cm-ex2-"));
     try {
