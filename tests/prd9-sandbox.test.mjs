@@ -729,6 +729,36 @@ describe("PRD-v2 section 9: runProcess", () => {
     assert.equal(out.killed, null);
   });
 
+  // #1577: with no input the child's stdin was a pipe ended at once, a socket on Unix (libuv socketpair). rg with no
+  // path reads a readable stdin (a file, FIFO or socket) instead of ./, so `rg -l needle_xyz` in ctx_execute and
+  // ctx_batch searched an empty stdin: exit 1, 0 B, no error. D-1577-STDIN-NULL-1: no input -> the null device, as
+  // `< /dev/null` in a terminal; a read still ends at once. Given input is still written and read.
+  test("[#1577] D-1577-STDIN-NULL-1: with no input the child's stdin is the null device; given input still arrives", async () => {
+    const probe = 'const fs = require("node:fs"); const s = fs.fstatSync(0); console.log(JSON.stringify({ char: s.isCharacterDevice(), socket: s.isSocket(), fifo: s.isFIFO(), file: s.isFile(), read: fs.readFileSync(0, "utf8") }))';
+    const run = (stdin) => runProcess([process.execPath, "-e", probe], { cwd: process.cwd(), env: buildChildEnv(process.env), signal: new AbortController().signal, timeoutMs: 10000, ...(stdin === undefined ? {} : { stdin }) });
+    const none = await run();
+    assert.equal(none.exitCode, 0, none.stderr.toString());
+    const got = JSON.parse(none.stdout.toString());
+    assert.equal(got.read, "", "a read of stdin ends at once with nothing");
+    if (process.platform !== "win32") assert.deepEqual(got, { char: true, socket: false, fifo: false, file: false, read: "" }, "stdin is the null device, not a socket");
+    const given = await run("abc");
+    assert.equal(JSON.parse(given.stdout.toString()).read, "abc");
+    const rg = spawnSync("rg", ["--version"], { encoding: "utf8" });
+    if (rg.status !== 0) return; // the E2E half needs ripgrep on PATH
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "cm-1577-")));
+    try {
+      mkdirSync(join(root, "sub"));
+      writeFileSync(join(root, "sub", "a.py"), "needle_xyz = 1\n");
+      const ctx = { project: { projectKey: "1".repeat(16), projectDir: join(root, ".p"), dbPath: join(root, ".p", "context.db"), worktree: root, containmentRoot: root, agent: "pi", source: "env:CLAUDE_PROJECT_DIR" }, sessionId: "s1", turn: 1, signal: new AbortController().signal };
+      const ex = await ctxExecute.handler({ language: "shell", code: "rg -l needle_xyz" }, ctx);
+      assert.equal(ex.text.trim().split("\\").join("/"), "sub/a.py", "ctx_execute: rg with no path searches the working directory");
+      const b = await ctxBatch.handler({ commands: ["rg -l needle_xyz"], queries: ["needle"] }, ctx);
+      assert.ok(b.text.includes("sub/a.py"), "ctx_batch: " + b.text);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("runProcess shell:false never routes through a parent shell string", async () => {
     const bin = sh();
     const out = await runProcess([bin, "-c", "echo $0"], { cwd: process.cwd(), env: buildChildEnv(process.env), signal: new AbortController().signal, timeoutMs: 5000 });
