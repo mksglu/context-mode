@@ -155,6 +155,14 @@ export function isWordChar(cp: number): boolean {
   return false;
 }
 
+/** #1584 D-1584-CJK-SHORT-1: a letter of a script written without spaces between words, which unicode61 keeps as one
+ *  token per run: Han (with the extensions and compatibility block), Hiragana, Katakana, Hangul. */
+export function isCjkLetter(cp: number): boolean {
+  return (cp >= 0x3040 && cp <= 0x30ff) || (cp >= 0x3400 && cp <= 0x4dbf) || (cp >= 0x4e00 && cp <= 0x9fff) ||
+    (cp >= 0x1100 && cp <= 0x11ff) || (cp >= 0x3130 && cp <= 0x318f) || (cp >= 0xac00 && cp <= 0xd7af) ||
+    (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0x20000 && cp <= 0x3134f);
+}
+
 /** NUL or a character of the JS whitespace set (the same set as \s). */
 export function isBlank(cp: number): boolean {
   if (cp === 0 || cp === 0x20 || (cp >= 0x09 && cp <= 0x0d)) return true;

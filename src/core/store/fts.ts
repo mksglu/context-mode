@@ -13,7 +13,7 @@ import { withWrite } from "./db.ts";
 import { noteBet } from "./lost-bet.ts";
 import { FTS_TOKENIZE } from "./schema.ts";
 import { buildSnippet, snippetTerms } from "./snippet.ts";
-import { blankTokens } from "./words.ts";
+import { blankTokens, isCjkLetter } from "./words.ts";
 
 // The DB owns sources.id (AUTOINCREMENT, D-M1-4, D-M2-1).
 const INSERT_SOURCE = `
@@ -415,6 +415,35 @@ function typoTerms(db: DbHandle, words: string[]): string[] | null {
   return changed ? out.map((t) => `"${t.replaceAll('"', '""')}"*`) : null;
 }
 
+// #1584 D-1584-CJK-SHORT-1: unicode61 keeps a run of Han, kana or Hangul letters as one token, the porter pass matches
+// a term only as a token prefix, and the trigram pass needs 3+ letters: a 1-2 letter CJK word inside a run had no hit.
+// After both passes found nothing, one read of the chunk texts in scope takes those that hold such a word, in the
+// ranking's order (session, worktree, every word, newest source, ord) up to the page end. It runs only for a query
+// with such a word and no porter hit (26 ms on 20k chunks; the vocabulary read typo correction does costs more).
+const CJK_SCAN = `
+SELECT c.rowid AS rid, c.source_id AS source_id, c.session_id AS session_id, c.worktree AS worktree, c.ord AS ord,
+       (SELECT COUNT(*) FROM json_each(:words) w WHERE instr(c.body, w.value) > 0) = json_array_length(:words) AS full
+FROM chunks c JOIN sources s ON s.id = c.source_id
+WHERE EXISTS (SELECT 1 FROM json_each(:words) w WHERE instr(c.body, w.value) > 0)
+  AND (:scope <> 'session' OR c.session_id = :session_id)
+  AND (:scope <> 'worktree' OR c.worktree = :worktree)
+  AND (:source IS NULL OR s.label = :source)
+  AND (:ids IS NULL OR s.id IN (SELECT value FROM json_each(:ids)))
+  ${NOT_RAW}
+ORDER BY (c.session_id = :session_id) DESC, (c.worktree = :worktree) DESC, full DESC, c.source_id DESC, c.ord ASC
+LIMIT :cap`;
+
+/** The 1-2 letter search terms written only in CJK letters (the quoted terms of searchTerms, unquoted). */
+function cjkShortWords(terms: string[]): string[] {
+  const out: string[] = [];
+  for (const t of terms) {
+    const word = t.slice(1, -2).replaceAll('""', '"');
+    const cps = [...word];
+    if (cps.length <= 2 && cps.every((c) => isCjkLetter(c.codePointAt(0) as number))) out.push(word);
+  }
+  return out;
+}
+
 // D-BATCH-OWN-SOURCE-1: the next free serial n for labels "<prefix><n>" in this session (1 when none).
 // MAX, not COUNT: a purged label in the middle never makes a later call reuse a label that still exists.
 const LABEL_SERIAL = `
@@ -454,6 +483,11 @@ export function ftsQuery(
   if (pList.length === 0) {
     const fixed = typoTerms(db, terms.map((t) => t.slice(1, -2).replaceAll('""', '"')));
     if (fixed !== null) pList = porter(fixed);
+  }
+  // #1584 D-1584-CJK-SHORT-1: still no porter hit -> the chunks whose text holds a 1-2 letter CJK word of the query.
+  if (pList.length === 0) {
+    const words = cjkShortWords(terms);
+    if (words.length > 0) pList = stmt(db.raw, CJK_SCAN).all({ ...filter, words: JSON.stringify(words), cap: offset + limit }) as unknown as RankRow[];
   }
   const tm = trigramMatch(q);
   const tList = tm === "" ? [] : (stmt(db.raw, TRI_RANK).all({ ...filter, match: tm }) as unknown as RankRow[]);
