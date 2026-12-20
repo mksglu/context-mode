@@ -510,7 +510,10 @@ export async function startServer(argv: string[], env: NodeJS.ProcessEnv): Promi
   // D-WIN-EXIT-1: no closeDb here. Its checkpoint and the last-connection close are sync fsyncs on the main thread, and a
   // slow disk took 0.38-4.9 s there, past GP9 "exit < 2 s". Every commit is FULL-synced into the WAL, so the SIGTERM
   // that follows loses nothing: the next open replays the WAL, and the next writer's close or auto-checkpoint merges it.
+  let down = false;
   function shutdown(): void {
+    if (down) return;
+    down = true;
     for (const db of held) {
       try {
         const configDir = resolveConfigDir(process.env);
@@ -533,7 +536,12 @@ export async function startServer(argv: string[], env: NodeJS.ProcessEnv): Promi
   const isTTY = process.stdin.isTTY === true;
   const drain = isTTY ? undefined : requestDrain();
   installExitGuard({ onShutdown: shutdown, isTTY, ...(drain === undefined ? {} : { drain }) });
-  handle = serveStdio(createServer, drain === undefined ? {} : { transport: drainedTransport(drain) });
+  // #1581 D-1581-TRANSPORT-LOST-1: a transport that closes under the server (a frame over the SDK's read cap, a stdout
+  // error) can send nothing more and stops reading stdin, so stdin 'end' would never come: the server stops itself, as
+  // on EOF, and the cause goes to stderr.
+  const onerror = (err: Error): void => console.error("context-mode: MCP transport: " + err.message);
+  const lost = (): void => { if (!down) stopSelf(); };
+  handle = serveStdio(createServer, drain === undefined ? { onerror } : { onerror, transport: drainedTransport(drain, lost) });
 
   // §5 step 11: the promise is the server's lifetime.
   await new Promise<void>((resolve) => process.once("exit", () => resolve()));
@@ -541,7 +549,7 @@ export async function startServer(argv: string[], env: NodeJS.ProcessEnv): Promi
 
 /** D-1561-EXIT-DRAIN-1: the stdio transport over a copy of stdin that does not end with it (shutdown closes the transport),
  *  telling the drain about every message read and written. */
-function drainedTransport(drain: RequestDrain): StdioServerTransport {
+function drainedTransport(drain: RequestDrain, lost: () => void): StdioServerTransport {
   const { PassThrough } = process.getBuiltinModule("node:stream") as typeof import("node:stream");
   const input = new PassThrough();
   process.stdin.pipe(input, { end: false });
@@ -552,6 +560,20 @@ function drainedTransport(drain: RequestDrain): StdioServerTransport {
     get: () => (onmessage === undefined ? undefined : read),
     set: (fn: StdioServerTransport["onmessage"]) => { onmessage = fn; },
   });
+  // #1581 D-1581-TRANSPORT-LOST-1: after the SDK's own close handler, the server stops.
+  let onclose: StdioServerTransport["onclose"];
+  Object.defineProperty(wire, "onclose", {
+    configurable: true,
+    get: () => closed,
+    set: (fn: StdioServerTransport["onclose"]) => { onclose = fn; },
+  });
+  const closed = (): void => {
+    try {
+      onclose?.();
+    } finally {
+      lost();
+    }
+  };
   const read: NonNullable<StdioServerTransport["onmessage"]> = (message) => {
     drain.read(message);
     onmessage?.(message);
