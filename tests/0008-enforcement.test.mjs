@@ -691,6 +691,44 @@ describe("ADR-0008 read-deny hook text", { concurrency: CONC }, () => {
     }
   });
 
+  // #1576: the Read deny call was `head "$CTX_FILE"`: copied as is it gave back the first 10 lines of a 31,098 B file,
+  // and nothing in the reply said so, so the rest of the file was lost to the agent without a sign. D-1576-DENY-WHOLE-1:
+  // the shown call reads the whole file in the sandbox. The reply stays small and names the bytes it read, and the
+  // ctx_search call it ends on gives the file back in order, page by page, byte for byte.
+  test("[#1576] D-1576-DENY-WHOLE-1: the Read deny call reaches the whole file: its reply names the size and pages it back in order", async () => {
+    const { ctxExecute } = await import("../src/core/tools/execute.ts");
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "cm-1576-")));
+    try {
+      const big = join(root, "big.txt");
+      const text = Array.from({ length: 7000 }, (_, i) => "line " + (i + 1)).join("\n");
+      writeFileSync(big, text);
+      const d = decide({ event: "PreToolUse", agent: "claude-code", sessionId: "s", cwd: root, tool: { name: "Read", canonicalName: "Read", input: { file_path: big } } }, getAdapter("claude-code"), [], root);
+      assert.equal(d.kind, "deny");
+      const [call] = shownExecuteCalls(d.reason);
+      const ctx = { project: { projectKey: "1".repeat(16), projectDir: join(root, "p"), dbPath: join(root, "p", "c.db"), worktree: root, containmentRoot: root, agent: "claude-code", source: "env:CLAUDE_PROJECT_DIR" }, sessionId: "s", turn: 1, signal: new AbortController().signal };
+      const r = await ctxExecute.handler(call, ctx);
+      assert.equal(r.isError, false, r.text);
+      assert.ok(Buffer.byteLength(r.text) < OUTPUT_CAP / 4, "the reply stays small: " + Buffer.byteLength(r.text) + " B");
+      assert.ok(r.text.includes(Buffer.byteLength(text) + " B"), "the reply names the bytes it read: " + r.text.slice(0, 200));
+      const literal = (s) => new Function("return " + s)();
+      const m = /ctx_search\((\{.*\})\)$/.exec(r.text);
+      assert.ok(m, "the reply ends on a ctx_search call: " + r.text.slice(-200));
+      let args = literal(m[1]);
+      let got = "";
+      for (let page = 0; args !== null; page++) {
+        assert.ok(page < 10, "the pages end");
+        const lines = (await ctxSearch.handler(args, ctx)).text.split("\n");
+        assert.ok(lines[0].includes("in order, bytes "), lines[0]);
+        const more = lines.at(-1).startsWith("More: ctx_search(") ? lines.pop() : null;
+        got += lines.slice(1).join("\n");
+        args = more === null ? null : literal(more.slice("More: ctx_search(".length, -1));
+      }
+      assert.equal(got, text, "the pages give the whole file back in order");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   // D-1538-LITERAL-CALL-1: the hook-fail redirects (D-HNE-GUARD-1) show the same literal call form, each within 4 B of
   // its size on main b23c90ff (read 125, shell 121, grep 106), so the deny stays as small as it was.
   test("[#1538] D-1538-LITERAL-CALL-1: the hook-fail redirects show a literal ctx_execute call", async () => {
