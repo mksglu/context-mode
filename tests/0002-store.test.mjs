@@ -22,7 +22,8 @@ import * as fts from "../src/core/store/fts.ts";
 import * as dispatch from "../src/core/hooks/dispatch.ts";
 import { appendEvent } from "../src/core/journal/append.ts";
 import { ownJournal } from "../src/core/journal/own-call.ts";
-import { writeOrSpool } from "../src/core/hooks/spool.ts";
+import { drain, spool, writeOrSpool } from "../src/core/hooks/spool.ts";
+import { readRecallRows } from "../src/core/journal/read.ts";
 import { listLiveOwners, removeOwnerPid, writeOwnerPid } from "../src/core/store/owners.ts";
 import { writeHostSession } from "../src/core/store/host-session.ts";
 import { cleanupProject, sweepDeadProjects } from "../src/core/store/cleanup.ts";
@@ -1376,6 +1377,34 @@ describe("ADR-0002: source reserve", { concurrency: CONC }, () => {
     return n;
   }
 
+  // #1580: a spooled row the drain applies after a compaction's boundary, taken by its hook before that compaction,
+  // was never in the live context the boundary stands for. The drain notes its seq as late; recall reads it.
+  test("[#1580] D-1580-SPOOL-COMPACT-1: the drain notes a row taken before the compaction as late, and recall reads it", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-1580-late-"));
+    try {
+      const p = project(root);
+      const db = await openDb(p);
+      const row = (sid, body) => ({ session_id: sid, worktree: root, agent: "claude-code", kind: "prompt", tool: null, key: null, path: null,
+        ok: 1, exit_code: null, bytes: body.length, body, turn: 1, sandbox_bytes: 0, returned_bytes: 0 });
+      const taken = Date.now() - 5000;
+      appendEvent(db, row("s-late", "before the compaction"));
+      spool(p, { t: "row", row: row("s-late", "spooled before the compaction"), at: taken });
+      spool(p, { t: "row", row: row("s-late", "taken after the compaction"), at: Date.now() + 60_000 });
+      const boundary = { seq: 1, source: 0, at: Date.now() };
+      metaSet(db, C.COMPACTED_META_PREFIX + "s-late", JSON.stringify(boundary));
+      drain(p, db);
+      const after = JSON.parse(metaGet(db, C.COMPACTED_META_PREFIX + "s-late"));
+      const seqOf = (body) => db.raw.prepare("SELECT seq FROM events WHERE body = ?").get(body).seq;
+      assert.deepEqual(after, { ...boundary, late: [seqOf("spooled before the compaction")] });
+      const bodies = readRecallRows(db, "s-late", root, 10, after.seq, after.late).map((r) => r.body);
+      assert.deepEqual(bodies, ["spooled before the compaction", "before the compaction"]);
+      assert.deepEqual(readRecallRows(db, "s-late", root, 10, after.seq).map((r) => r.body), ["before the compaction"], "no late list: the rows as before");
+      closeDb(db);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("[D-WIN-EXIT-1] writeOrSpool stores one output (source row, chunks, line units) in one COMMIT", async () => {
     const root = mkdtempSync(join(tmpdir(), "cm-one-commit-"));
     try {
@@ -1582,6 +1611,35 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
       const left = db.raw.prepare("SELECT session_id FROM sources ORDER BY session_id").all().map((r) => r.session_id);
       assert.deepEqual(left, ["active", "fresh", "hosted"], "deleted " + result.deletedSources);
       assert.equal(result.deletedSources, 2);
+      closeDb(db);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // #1586: the warm-session search over seq assumed created_at grows with seq. A spooled hook row keeps the time the hook
+  // took it (D-1401-SPOOL-1), so a row applied late has a high seq and an old created_at; the search jumped past a live
+  // session's only recent row and retention deleted that session's sources. The search reads the time each row reached
+  // the store (accessed_at), which grows with seq.
+  test("[#1586] D-1586-WARM-APPLIED-1: a late spooled row never hides a live session's recent row from the warm set", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-cleanup-1586-"));
+    const configDir = join(root, "cm-config");
+    try {
+      const project = fakeProjectUnderConfig(configDir, "9".repeat(16));
+      const db = await openDb(project);
+      const now = Date.now();
+      writeOwnerPid(configDir, project.projectKey, "srv-live");
+      const ownerFile = join(configDir, "projects", project.projectKey, "owners", "srv-live.pid");
+      const since = now - 3600_000;
+      utimesSync(ownerFile, new Date(since), new Date(since)); // the live server started an hour ago
+      insertSource(db, { session_id: "LIVE", accessed_ts: now - (C.RETENTION_IDLE_DAYS + 10) * C.MS_PER_DAY });
+      const row = (sid) => ({ session_id: sid, worktree: "w", agent: "claude-code", kind: "prompt", tool: null, key: null, path: null,
+        ok: 1, exit_code: null, bytes: 1, body: "x", turn: 1, sandbox_bytes: 0, returned_bytes: 0 });
+      appendEvent(db, row("LIVE"), since + 500); // the live session's one row since the owner started
+      appendEvent(db, row("OTHER"), since - 9000); // a spooled row of another session, applied now, taken before
+      const result = cleanupProject(db, configDir);
+      const left = db.raw.prepare("SELECT session_id FROM sources").all().map((r) => r.session_id);
+      assert.deepEqual(left, ["LIVE"], "deleted " + result.deletedSources);
       closeDb(db);
     } finally {
       rmSync(root, { recursive: true, force: true });

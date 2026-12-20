@@ -15,7 +15,7 @@ import { ctxResume } from "../src/core/tools/resume.ts";
 import { chunkText } from "../src/core/index/chunk.ts";
 import { buildUnits } from "../src/core/index/units.ts";
 import { getAdapter, ADAPTERS, hasRecall, hasReplace } from "../src/adapters/table.ts";
-import { SEARCH_TWIN_LINE, PERSISTED_FILE_LINE, SEARCH_WRAPPER_FILE, COMPACT_POINTER_LINE, OUTPUT_CAP, REPLACE_TRIGGER_BYTES, REPLACE_RETURN_BYTES, REPLACE_CHUNK_BYTES, SYNC_INDEX_MAX_BYTES, PENDING_COMPACT_META_PREFIX, DECISION_OPTION_KEY, DECISION_SOURCE, RECALL_BUDGET_BYTES, RECALL_CLOSE_TAG, RECALL_OPEN_TAG, RECALL_RANK_MARGIN_MS, STATE_BUDGET, HOOK_TIMEOUT_MS, DB_TIMEOUT_MS, SPOOL_CLAIM_STALE_MS, SPOOL_DONE_META_PREFIX, SPOOL_DRAIN_MS, SPOOL_PIECE_BYTES, D5_LAST_HOOK_ERROR, MCP_HINT_EVERY, PARSE_ERROR_DENY_LINE, POLICY_UNREADABLE_LINE, REPLACE_HANDLE_LINE, REPLACE_READ_LINE, REQUIRE_SECURITY_ENV, TOOL_ORDER, prefixToolNames } from "../src/core/contracts/constants.ts";
+import { SEARCH_TWIN_LINE, PERSISTED_FILE_LINE, SEARCH_WRAPPER_FILE, COMPACT_POINTER_LINE, OUTPUT_CAP, REPLACE_TRIGGER_BYTES, REPLACE_RETURN_BYTES, REPLACE_CHUNK_BYTES, SYNC_INDEX_MAX_BYTES, PENDING_COMPACT_META_PREFIX, COMPACTED_META_PREFIX, DECISION_OPTION_KEY, DECISION_SOURCE, RECALL_BUDGET_BYTES, RECALL_CLOSE_TAG, RECALL_OPEN_TAG, RECALL_RANK_MARGIN_MS, STATE_BUDGET, HOOK_TIMEOUT_MS, DB_TIMEOUT_MS, SPOOL_CLAIM_STALE_MS, SPOOL_DONE_META_PREFIX, SPOOL_DRAIN_MS, SPOOL_PIECE_BYTES, D5_LAST_HOOK_ERROR, MCP_HINT_EVERY, PARSE_ERROR_DENY_LINE, POLICY_UNREADABLE_LINE, REPLACE_HANDLE_LINE, REPLACE_READ_LINE, REQUIRE_SECURITY_ENV, TOOL_ORDER, prefixToolNames } from "../src/core/contracts/constants.ts";
 import { answerDecisions, askOptionLabels, listOptionLabels, optionEchoDecision } from "../src/core/hooks/decision.ts";
 import { decode } from "../src/adapters/claude-code.ts";
 import { openDb, closeDb, withWrite, metaGet } from "../src/core/store/db.ts";
@@ -2738,6 +2738,28 @@ describe("PRD-v2 section 10: hook entry argv and stdin handling (GP7)", () => {
     assert.equal(timedRun(JSON.stringify({ ...warm, prompt: "after the lock" })).status, 0);
     const bodies = readRows("SELECT body FROM events WHERE session_id = ? AND kind = 'prompt' ORDER BY seq", "lk1").map((x) => x.body);
     assert.deepEqual(bodies, ["warm", "written under the lock", "after the lock"]);
+  });
+
+  // #1580: a row spooled under a held lock and still in the spool at a compaction missed the state block, and the seq it
+  // got when it was applied later put it past the recall boundary, so recall skipped it as "still in live context".
+  test("[#1580] D-1580-SPOOL-COMPACT-1: a prompt spooled under a held lock before a compaction reaches its state block and its recall boundary", async () => {
+    const sid = "lc1580";
+    const ups = (prompt) => JSON.stringify({ session_id: sid, cwd: repo, hook_event_name: "UserPromptSubmit", prompt });
+    assert.equal(timedRun(ups("warm the store for this session")).status, 0);
+    const release = await holdWriteLock(projectDb());
+    try {
+      assert.equal(timedRun(ups("the quokkafence migration runs on the staging shard")).status, 0);
+    } finally {
+      await release();
+    }
+    assert.equal(readRows("SELECT count(*) AS n FROM events WHERE session_id = ? AND body LIKE '%quokkafence%'", sid)[0].n, 0, "the row waits in the spool");
+    assert.equal(timedRun(JSON.stringify({ session_id: sid, cwd: repo, hook_event_name: "PreCompact", trigger: "auto" })).status, 0);
+    const start = timedRun(JSON.stringify({ session_id: sid, cwd: repo, hook_event_name: "SessionStart", source: "compact" }));
+    assert.equal(start.status, 0, start.stderr);
+    assert.ok(start.stdout.includes("the quokkafence migration runs on the staging shard"), "the state block holds the spooled prompt: " + start.stdout.slice(0, 400));
+    const [{ seq }] = readRows("SELECT seq FROM events WHERE session_id = ? AND body LIKE '%quokkafence%'", sid);
+    const [{ value }] = readRows("SELECT value FROM meta WHERE key = ?", COMPACTED_META_PREFIX + sid);
+    assert.ok(seq <= JSON.parse(value).seq, "the row is inside the recall boundary: seq " + seq + ", boundary " + value);
   });
 
   test("#1401: a 200 KB Bash PostToolUse under a held write lock still replaces fast, and the output is indexed after", async () => {
