@@ -6,12 +6,13 @@
 const { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } = process.getBuiltinModule("node:fs") as typeof import("node:fs");
 import { basename, join } from "node:path";
 import {
-  HOOK_BUSY_MS, HOOK_SPOOL_DIR, INDEX_WRITE_CHUNK, SPOOL_CLAIM_ABANDONED_MS, SPOOL_CLAIM_STALE_MS, SPOOL_DONE_META_PREFIX, SPOOL_DRAIN_MS, SPOOL_PIECE_BYTES, SQLITE_BUSY_CODE,
+  COMPACTED_META_PREFIX, HOOK_BUSY_MS, HOOK_SPOOL_DIR, INDEX_WRITE_CHUNK, SPOOL_CLAIM_ABANDONED_MS, SPOOL_CLAIM_STALE_MS, SPOOL_DONE_META_PREFIX, SPOOL_DRAIN_MS, SPOOL_PIECE_BYTES, SQLITE_BUSY_CODE,
   SQLITE_PRIMARY_CODE_MASK,
 } from "../contracts/constants.ts";
 import type { Chunk, DbHandle, NewJournalRow, ProjectContext } from "../contracts/types.ts";
 import { closeDb, metaGet, metaSet, metaTake, openDb, withWrite } from "../store/db.ts";
 import { appendEvent, tagSubagent } from "../journal/append.ts";
+import { parseCompactBoundary } from "../journal/read.ts";
 import { deleteChunkRows, insertChunks, insertUnits, reserveSource, type SourceDraft } from "../store/fts.ts";
 import { chunkText } from "../index/chunk.ts";
 import { buildUnits } from "../index/units.ts";
@@ -204,7 +205,8 @@ function partsOf(op: SpoolOp & { t: "src" }, chunks?: Chunk[]): Parts {
 }
 function runOp(db: DbHandle, op: SpoolOp, chunks: Chunk[] | undefined, cur: Cur, piece?: Piece): number | null {
   if (op.t === "row") {
-    appendEvent(db, op.row, op.at);
+    if (piece === undefined) appendEvent(db, op.row, op.at);
+    else withWrite(db, (h) => noteLate(h, op.row.session_id, op.at, appendEvent(h, op.row, op.at)));
     return null;
   }
   if (op.t === "sub") {
@@ -240,6 +242,18 @@ function runOp(db: DbHandle, op: SpoolOp, chunks: Chunk[] | undefined, cur: Cur,
     cur.op = op;
     throw err;
   }
+}
+
+// #1580 D-1580-SPOOL-COMPACT-1: a row the hook took before the session's latest compaction and the drain applied after
+// its boundary was never in the live context the boundary stands for; its seq joins the boundary's `late` list, in the
+// same transaction as the row, so recall reads it. The next compaction writes a new boundary that covers it.
+function noteLate(db: DbHandle, sessionId: string, at: number, seq: number): void {
+  const key = COMPACTED_META_PREFIX + sessionId;
+  const value = metaGet(db, key);
+  if (value === null) return;
+  const b = parseCompactBoundary(value);
+  if (b.at === undefined || at > b.at || seq <= b.seq || b.late.includes(seq)) return;
+  metaSet(db, key, JSON.stringify({ seq: b.seq, source: b.source, at: b.at, late: [...b.late, seq] }));
 }
 
 function storeSrc(db: DbHandle, op: SpoolOp & { t: "src" }, c: Chunk[], units: Units, spooled: boolean, cur: Cur): number | null {

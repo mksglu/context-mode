@@ -21,11 +21,11 @@ const COST_SEQ_SQL = "SELECT seq FROM events WHERE kind = 'cost' AND session_id 
 export interface EventInsert { sql: string; args: SQLInputValue[]; keptSql?: string; keptArgs?: SQLInputValue[] }
 export const NOW_ARGS: readonly number[] = [14, 15];
 
-export function eventInsert(row: NewJournalRow, now: number): EventInsert {
+export function eventInsert(row: NewJournalRow, now: number, applied: number = now): EventInsert {
   const isCost = row.kind === "cost";
   const args: SQLInputValue[] = [
     row.session_id, row.worktree, row.agent, row.kind, row.tool, row.key, row.path, row.ok,
-    row.exit_code, row.bytes, row.body, row.turn, row.sandbox_bytes, row.returned_bytes, now, now, row.subagent ?? null,
+    row.exit_code, row.bytes, row.body, row.turn, row.sandbox_bytes, row.returned_bytes, now, applied, row.subagent ?? null,
     row.call_id ?? null,
   ];
   return isCost ? { sql: INSERT_COST_SQL, args, keptSql: COST_SEQ_SQL, keptArgs: [row.session_id, row.turn] } : { sql: INSERT_SQL, args };
@@ -36,8 +36,11 @@ export function eventInsert(row: NewJournalRow, now: number): EventInsert {
 export function appendEvent(db: DbHandle, row: NewJournalRow, at?: number): number {
   return withWrite(db, (h) => {
     // created_at is taken inside the write, so two writers never disagree on clock source (§10 step 1).
-    // D-1401-SPOOL-1: a spooled hook row keeps the time the hook took it (`at`), not the drain time.
-    const ins = eventInsert(row, at ?? Date.now());
+    // D-1401-SPOOL-1: a spooled hook row keeps the time the hook took it (`at`), not the drain time, as created_at.
+    // #1586 D-1586-WARM-APPLIED-1: accessed_at is the time the row reached the store, taken inside the write, so it
+    // grows with seq (retention's warm-session search reads it).
+    const now = Date.now();
+    const ins = eventInsert(row, at ?? now, now);
     const res = h.raw.prepare(ins.sql).run(...ins.args);
     // Read inside the same transaction, before commit (§10 step 3).
     if (res.changes === 1 || ins.keptSql === undefined) return Number(res.lastInsertRowid);

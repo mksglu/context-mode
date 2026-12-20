@@ -30,7 +30,7 @@ import { metaGet, metaSet, metaTake } from "../store/db.ts";
 import { hostPidOf, writeHostSession } from "../store/host-session.ts";
 import { betKeyOfLabel, clearLostBets, hasBet, isLostBet, markLostBet, noteBet } from "../store/lost-bet.ts";
 import { canonicalKey } from "../journal/append.ts";
-import { hasAgentRows, hasSessionRows, lastSessionSeq, readLastPrompt, readMaxSeq, readRecallRows, readSessionEvents, readStateRows } from "../journal/read.ts";
+import { hasAgentRows, hasSessionRows, lastSessionSeq, parseCompactBoundary, readLastPrompt, readMaxSeq, readRecallRows, readSessionEvents, readStateRows } from "../journal/read.ts";
 import { queryUnits, readMaxSourceId, recallQueryText, sourceHandle, type SourceDraft } from "../store/fts.ts";
 import { renderState } from "../compaction/render.ts";
 import { pickRecall } from "../compaction/recall.ts";
@@ -38,7 +38,7 @@ import { chunkText } from "../index/chunk.ts";
 import { moreLine, selectChunksInMemory } from "../index/select.ts";
 import { shapeDigest } from "../index/shape.ts";
 import { appendDetached } from "./detached.ts";
-import { answered, beginHookRun, hookDb, hookRun, indexAfterAnswer, readSeen, writeDetached, writeOrSpool, type SpoolOp } from "./spool.ts";
+import { answered, beginHookRun, drain, hookDb, hookRun, indexAfterAnswer, readSeen, writeDetached, writeOrSpool, type SpoolOp } from "./spool.ts";
 import { askedWords } from "./handle-query.ts";
 import { answerDecisions, askOptionLabels, optionEchoDecision, type DecisionPart } from "./decision.ts";
 import { shouldHint } from "./throttle.ts";
@@ -190,6 +190,7 @@ async function sessionStart(ev: CanonicalHookEvent, row: AdapterRow, project: Pr
       reportDetached(ev.agent, "session", err, "hooks: session record write failed: " + message(err) + "\n");
     }
   }
+  if (ev.source === "compact") applySpool(project, await hookDb(project));
   if (ev.source === "compact" && hasRecall(row)) markCompacted(await hookDb(project), ev.sessionId);
   if (ev.source === "compact") endLostBets(await hookDb(project), ev.sessionId); // D-0027-LOSTBET-1
   if (ev.source === "compact" && row.compactDelivery === "sessionstart") {
@@ -234,6 +235,7 @@ async function userPromptSubmit(ev: CanonicalHookEvent, row: AdapterRow, project
     const db = await hookDb(project);
     // §4.4 step 2.2: DELETE ... RETURNING inside BEGIN IMMEDIATE, so the delivery fires once.
     if (metaTake(db, PENDING_COMPACT_META_PREFIX + ev.sessionId) !== null) {
+      applySpool(project, db);
       return { kind: "hint", text: compactText(db, ev, row), onceKey: PENDING_COMPACT_KEY };
     }
   }
@@ -273,27 +275,19 @@ async function firstTurnResume(ev: CanonicalHookEvent, row: AdapterRow, project:
 
 // ---------- DECISIONS-r11 (B) turn-boundary recall ----------
 
-// #1394: the value is the boundary of the latest compaction, {"seq": newest journal seq, "source": newest
-// sources id}. Rows and outputs written after it are still in the model's live context, so recall skips them.
+// #1394: the value is the boundary of the latest compaction (parseCompactBoundary). Rows and outputs written after it
+// are still in the model's live context, so recall skips them. #1580 D-1580-SPOOL-COMPACT-1: the spool is applied
+// first, so a row a hook took before the compaction is inside the boundary; one the spool applies later still is
+// (`at`, noted by the drain as `late`).
 function markCompacted(db: DbHandle, sessionId: string): void {
   if (sessionId === "") return;
-  metaSet(db, COMPACTED_META_PREFIX + sessionId, JSON.stringify({ seq: readMaxSeq(db), source: readMaxSourceId(db) }));
+  metaSet(db, COMPACTED_META_PREFIX + sessionId, JSON.stringify({ seq: readMaxSeq(db), source: readMaxSourceId(db), at: Date.now() }));
 }
 
-// A value from before #1394 ("1") carries no boundary: every row stays a candidate, as before.
-function compactBoundary(value: string): { seq: number; source: number } {
-  const all = { seq: Number.MAX_SAFE_INTEGER, source: Number.MAX_SAFE_INTEGER };
-  try {
-    const v = JSON.parse(value) as unknown;
-    if (typeof v !== "object" || v === null) return all;
-    const { seq, source } = v as { seq?: unknown; source?: unknown };
-    return {
-      seq: typeof seq === "number" ? seq : all.seq,
-      source: typeof source === "number" ? source : all.source,
-    };
-  } catch {
-    return all;
-  }
+// #1580 D-1580-SPOOL-COMPACT-1: a compaction reads the journal (state block, boundary) after the spool is applied.
+// drain stops on a busy lock or at SPOOL_DRAIN_MS and never throws; what it leaves waits for the next hook.
+function applySpool(project: ProjectContext, db: DbHandle): void {
+  drain(project, db);
 }
 
 // No compaction in this session (or a row without UserPromptSubmit additionalContext): ALLOW, zero added
@@ -304,7 +298,7 @@ async function recall(ev: CanonicalHookEvent, row: AdapterRow, project: ProjectC
   const db = await hookDb(project);
   const compacted = metaGet(db, COMPACTED_META_PREFIX + ev.sessionId);
   if (compacted === null) return ALLOW;
-  const boundary = compactBoundary(compacted);
+  const boundary = parseCompactBoundary(compacted);
   const seenKey = RECALL_SEEN_META_PREFIX + ev.sessionId;
   const seen = readSeen(project, db, seenKey).filter((n): n is number => typeof n === "number");
   // r3-ledger: one ranked query over this session's line units, by the current prompt only (D-1330-RECALL-PROMPT-1).
@@ -315,7 +309,7 @@ async function recall(ev: CanonicalHookEvent, row: AdapterRow, project: ProjectC
   // counts from the hook run's start (the hook process: its spawn), so the time before recall (node start, store opens,
   // pending writes) is inside it; RECALL_RANK_MARGIN_MS keeps the time after the ranking (pick, reply) inside HOOK_TIMEOUT_MS.
   const deadline = hookRun().start + HOOK_TIMEOUT_MS - RECALL_RANK_MARGIN_MS;
-  const rows = readRecallRows(db, ev.sessionId, project.worktree, RECALL_MAX_ROWS, boundary.seq);
+  const rows = readRecallRows(db, ev.sessionId, project.worktree, RECALL_MAX_ROWS, boundary.seq, boundary.late);
   const units = (room: number) =>
     queryUnits(db, ev.sessionId, recallQueryText(prompt), RECALL_UNIT_CANDIDATES, boundary.source, { room, deadline });
   const picked = pickRecall(rows, prompt, new Set(seen), units, new Set(seenUnits));
@@ -882,6 +876,7 @@ export function sourceRowOf(project: ProjectContext, sessionId: string, label: s
 
 async function preCompact(ev: CanonicalHookEvent, row: AdapterRow, project: ProjectContext): Promise<Decision> {
   const db = await hookDb(project);
+  applySpool(project, db);
   metaSet(db, PENDING_COMPACT_META_PREFIX + ev.sessionId, PENDING_COMPACT_FLAG);
   if (hasRecall(row)) markCompacted(db, ev.sessionId);
   endLostBets(db, ev.sessionId); // D-0027-LOSTBET-1

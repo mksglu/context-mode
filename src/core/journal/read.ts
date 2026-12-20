@@ -117,9 +117,18 @@ export function readFirstPrompt(db: DbHandle, sessionId: string): string {
  */
 export function readRecallRows(
   db: DbHandle, sessionId: string, worktree: string, limit: number, maxSeq: number = Number.MAX_SAFE_INTEGER,
+  late: readonly number[] = [],
 ): JournalRow[] {
   if (sessionId === "") return [];
   // #1394: this session's rows after the latest compaction (seq > maxSeq) are still in the model's live context.
+  // #1580 D-1580-SPOOL-COMPACT-1: except `late`, rows a hook took before the compaction and the spool applied after it.
+  if (late.length > 0) {
+    const rows = readRecallRows(db, sessionId, worktree, limit, maxSeq);
+    const more = db.raw
+      .prepare("SELECT * FROM events WHERE seq IN (SELECT value FROM json_each(?)) AND session_id = ? AND kind <> 'cost'")
+      .all(JSON.stringify(late), sessionId) as unknown as JournalRow[];
+    return [...more, ...rows].sort((a, b) => b.seq - a.seq).slice(0, limit);
+  }
   if (db.raw.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_events_worktree_seq'").get() === undefined) {
     // D-1457-HOOK-DEFER-3: a hook on a store that waits for the v11 index reads the same rows by one walk back by seq.
     return db.raw
@@ -141,6 +150,29 @@ export function readRecallRows(
       ") ORDER BY seq DESC LIMIT ?",
     )
     .all(sessionId, maxSeq, limit, worktree, sessionId, limit, limit) as unknown as JournalRow[];
+}
+
+/** #1394: the boundary of the latest compaction of a session (meta COMPACTED_META_PREFIX + session id):
+ *  {"seq": newest journal seq, "source": newest sources id, "at": epoch ms, "late": seqs}. #1580: `at` is when it was
+ *  taken and `late` the rows a hook took before it that the spool applied after it. A value from before #1394 ("1")
+ *  carries no boundary: every row stays a candidate, as before. */
+export interface CompactBoundary { seq: number; source: number; at?: number; late: number[] }
+
+export function parseCompactBoundary(value: string): CompactBoundary {
+  const all: CompactBoundary = { seq: Number.MAX_SAFE_INTEGER, source: Number.MAX_SAFE_INTEGER, late: [] };
+  try {
+    const v = JSON.parse(value) as unknown;
+    if (typeof v !== "object" || v === null) return all;
+    const { seq, source, at, late } = v as { seq?: unknown; source?: unknown; at?: unknown; late?: unknown };
+    return {
+      seq: typeof seq === "number" ? seq : all.seq,
+      source: typeof source === "number" ? source : all.source,
+      ...(typeof at === "number" ? { at } : {}),
+      late: Array.isArray(late) ? late.filter((n): n is number => typeof n === "number") : [],
+    };
+  } catch {
+    return all;
+  }
 }
 
 /** #1394: the newest journal seq (0 for an empty journal); the recall boundary a compaction records. */
