@@ -1,8 +1,8 @@
 // impl/07 §5 step 7, ADR-0010 D8 (the one doctor write), impl/02 §7 owners.ts, impl/02 A-S3.
 // Runs only after D8's integrity_check sub-check failed. Sole live owner -> healLossless; else, or if
 // healLossless throws -> rename context.db, -wal, -shm aside as <file>.<ts>.bak and recreate via openDb.
-// All file steps are synchronous: no other code of this process runs between the copy and the swap.
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+// #1585 D-1585-HEAL-IN-PLACE-1: healLossless works on context.db itself, under SQLite's write lock; no file is swapped.
+import { existsSync, mkdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
   D8_HEALED_LOSSLESS_DETAIL,
@@ -11,12 +11,9 @@ import {
   D8_ORPHAN_HEALED_FIX,
   D8_ORPHAN_MOVE_FAILED,
   ORPHAN_DIR_PREFIX,
-  DB_SHM_SUFFIX,
   DB_SIBLING_SUFFIXES,
   DB_TIMEOUT_MS,
-  DB_WAL_SUFFIX,
   HEAL_BACKUP_SUFFIX,
-  HEAL_TMP_SUFFIX,
   HEAL_TS_SEP,
   INTEGRITY_OK,
   PRAGMA_INTEGRITY_CHECK,
@@ -27,7 +24,6 @@ import { renameWithRetry } from "./atomic-file.ts";
 import type { OrphanFile } from "../contracts/constants.ts";
 import type { DoctorRow, ProjectContext } from "../contracts/types.ts";
 import { closeDb, openDb } from "../store/db.ts";
-import { openReadOnlyHandle } from "../store/open-read.ts";
 import { listLiveOwners } from "../store/owners.ts";
 
 export interface HealD8Input {
@@ -42,35 +38,22 @@ function integrityOk(rows: unknown[]): boolean {
 }
 
 /**
- * Lossless heal: read-only open, VACUUM INTO <db>.heal, rebuild indexes and switch the copy to WAL,
- * check it, then swap it in. VACUUM INTO reads the WAL too, so the old -wal/-shm hold nothing the copy
- * lacks; they go before the rename, else SQLite would replay stale frames onto the new file
- * (DEVIATIONS D-M5-D5-2). Throws on any failure; the temp file never survives.
+ * Lossless heal, in place (#1585 D-1585-HEAL-IN-PLACE-1): REINDEX rebuilds every index from its table rows (a broken
+ * index is the usual integrity_check failure), VACUUM rebuilds the file's pages, integrity_check confirms. Each step
+ * holds SQLite's write lock on context.db itself, so a row that another connection commits meanwhile (a hook, an
+ * in-process host, a second server) waits for the lock and lands in the healed store. No file is copied, renamed or
+ * removed, so no connection is left on a removed file (the copy-and-rename heal lost those rows). Throws on any failure.
  */
 export async function healLossless(dbPath: string): Promise<void> {
+  if (!existsSync(dbPath)) throw new CtxError("DB_GONE"); // never creates a store
   const { DatabaseSync } = (await import(SQLITE_MODULE)) as typeof import("node:sqlite");
-  const tmp = dbPath + HEAL_TMP_SUFFIX;
-  rmSync(tmp, { force: true });
+  const db = new DatabaseSync(dbPath, { timeout: DB_TIMEOUT_MS });
   try {
-    const src = openReadOnlyHandle({ DatabaseSync } as typeof import("node:sqlite"), dbPath, { queryOnly: false }); // D-R44-OC-SQLITE-RO-1
-    try {
-      src.prepare("VACUUM INTO ?").run(tmp);
-    } finally {
-      src.close();
-    }
-    const copy = new DatabaseSync(tmp, { timeout: DB_TIMEOUT_MS });
-    try {
-      copy.exec("REINDEX"); // a broken index is copied as-is; rebuild it from the table rows
-      copy.exec("PRAGMA journal_mode = WAL"); // VACUUM INTO writes a rollback-journal file
-      if (!integrityOk(copy.prepare(PRAGMA_INTEGRITY_CHECK).all())) throw new CtxError("DB_CORRUPT");
-    } finally {
-      copy.close(); // last connection: SQLite checkpoints and removes the copy's -wal/-shm
-    }
-    rmSync(dbPath + DB_WAL_SUFFIX, { force: true });
-    rmSync(dbPath + DB_SHM_SUFFIX, { force: true });
-    renameWithRetry(tmp, dbPath);
+    db.exec("REINDEX");
+    db.exec("VACUUM");
+    if (!integrityOk(db.prepare(PRAGMA_INTEGRITY_CHECK).all())) throw new CtxError("DB_CORRUPT");
   } finally {
-    rmSync(tmp, { force: true });
+    db.close();
   }
 }
 
