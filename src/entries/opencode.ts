@@ -151,7 +151,8 @@ export async function setupLegacy(app: OpenCodeApp) {
   const turnOf = (sessionId: string): number => turns.get(sessionId) ?? 0;
 
   // §4.4 step 2, §4.6: the first hook seen for a session computes the one system payload (the
-  // SessionStart lines handleHook returns, then INSTRUCTIONS). It is never recomputed (Q12).
+  // SessionStart lines handleHook returns, then INSTRUCTIONS). It is never recomputed (Q12), except once after a
+  // compaction of that session (#1582 D-1582-OC-COMPACT-PAYLOAD-1, experimental.session.compacting).
   function payloadFor(sessionId: string): Promise<string> {
     let p = payloads.get(sessionId);
     if (p === undefined) {
@@ -254,9 +255,13 @@ export async function setupLegacy(app: OpenCodeApp) {
     },
 
     // PreCompact: handleHook sets the pending-compact marker the next session payload reads (§4.6 step 2).
+    // #1582 D-1582-OC-COMPACT-PAYLOAD-1: the kept payload goes, so the next one is computed and reads the marker (the
+    // state block). A compaction rewrites the conversation, so the cached prefix ends there anyway; the new payload
+    // then stays the same bytes until the next compaction.
     "experimental.session.compacting": async (input: { sessionID?: string }) => {
       const sessionId = input.sessionID ?? "";
       await call({ type: "compaction", sessionID: sessionId, turn: turnOf(sessionId) });
+      payloads.delete(sessionId);
     },
 
     // step-finish is the Usage event (D-M5-arch-2): one cost row per (session, turn), deduped by the store.
