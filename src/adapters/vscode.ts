@@ -73,12 +73,15 @@ function readResult(resp: unknown): ToolResultInfo {
 // camelCase events (docs.github.com/en/copilot/reference/hooks-reference): sessionId, toolName, toolArgs,
 // toolResult {resultType, textResultForLlm}; the documented payload names no event, a live next.6 payload
 // carried hookEventName. No cross-reading of keys between the two.
+// D-1592-VSCODE-FAILURE-1 (#1592): postToolUseFailure {toolName, toolArgs, error} is the failed call (GitHub hooks reference).
+const CAMEL_FAILURE = "postToolUseFailure";
 const CAMEL_EVENTS: Readonly<Record<string, CanonicalEventName | AuxEventName>> = {
-  sessionStart: "SessionStart", userPromptSubmitted: "UserPromptSubmit", preToolUse: "PreToolUse", postToolUse: "PostToolUse", preCompact: "PreCompact",
+  sessionStart: "SessionStart", userPromptSubmitted: "UserPromptSubmit", preToolUse: "PreToolUse", postToolUse: "PostToolUse", [CAMEL_FAILURE]: "PostToolUse", preCompact: "PreCompact",
 };
-// A camelCase payload with no event name: each event has its own key (GitHub hooks reference payload types).
-const EVENT_BY_KEY: readonly (readonly [string, string])[] = [
-  ["toolResult", "postToolUse"], ["toolName", "preToolUse"], ["prompt", "userPromptSubmitted"], ["source", "sessionStart"], ["trigger", "preCompact"],
+// A camelCase payload with no event name: each event has its own key set (GitHub hooks reference payload types).
+const EVENT_BY_KEY: readonly (readonly [readonly string[], string])[] = [
+  [["toolResult"], "postToolUse"], [["toolName", "error"], CAMEL_FAILURE], [["toolName"], "preToolUse"], [["prompt"], "userPromptSubmitted"],
+  [["source"], "sessionStart"], [["trigger"], "preCompact"],
 ];
 const SESSION_SOURCES: Readonly<Record<string, NonNullable<CanonicalHookEvent["source"]>>> = { new: "startup", startup: "startup", resume: "resume" };
 const RESULT_SUCCESS = "success";
@@ -99,10 +102,10 @@ function readArgs(v: unknown): Record<string, unknown> {
   }
 }
 
-function readCamelResult(v: unknown): ToolResultInfo {
+function readCamelResult(v: unknown, failure: boolean, error: unknown): ToolResultInfo {
   const r = isRecord(v) ? v : {};
-  const text = typeof r.textResultForLlm === "string" ? r.textResultForLlm : "";
-  return { isError: typeof r.resultType === "string" && r.resultType !== RESULT_SUCCESS, bytes: Buffer.byteLength(text), text };
+  const text = typeof r.textResultForLlm === "string" ? r.textResultForLlm : failure && typeof error === "string" ? error : "";
+  return { isError: failure || (typeof r.resultType === "string" && r.resultType !== RESULT_SUCCESS), bytes: Buffer.byteLength(text), text };
 }
 
 function decodeCamel(p: Record<string, unknown>, name: unknown): CanonicalHookEvent {
@@ -116,7 +119,7 @@ function decodeCamel(p: Record<string, unknown>, name: unknown): CanonicalHookEv
     const canonical = canonicalName(toolName);
     ev.tool = { name: toolName, canonicalName: canonical, input: policyInput(toolName, canonical, readArgs(p.toolArgs)) };
   }
-  if (event === "PostToolUse") ev.result = readCamelResult(p.toolResult);
+  if (event === "PostToolUse") ev.result = readCamelResult(p.toolResult, name === CAMEL_FAILURE, p.error);
   return ev;
 }
 
@@ -125,7 +128,7 @@ export function decode(raw: unknown): CanonicalHookEvent {
   const p = raw as Record<string, unknown>;
   if (p.hookEventName !== undefined) return decodeCamel(p, p.hookEventName);
   if (p.hook_event_name === undefined) {
-    const byKey = EVENT_BY_KEY.find(([key]) => Object.hasOwn(p, key))?.[1];
+    const byKey = EVENT_BY_KEY.find(([keys]) => keys.every((key) => Object.hasOwn(p, key)))?.[1];
     if (byKey === undefined) throw new Error("vscode: missing required field hook_event_name"); // never a silent drop
     return decodeCamel(p, byKey);
   }

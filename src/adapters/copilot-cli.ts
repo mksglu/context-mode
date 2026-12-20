@@ -4,7 +4,7 @@
 // tool_name, tool_input, tool_result). Subagent fields [U] (S-NAMES): never set.
 // Deny is plain deny-with-reason, never modifiedArgs (ADR-0008 per-adapter table: unverified).
 // Decisions not fixed by the docs: DEVIATIONS D-M3-A3-1..4.
-import type { CanonicalEventName, CanonicalHookEvent, Decision, HookOutput, ToolCall, ToolResultInfo } from "../core/contracts/types.ts";
+import type { AuxEventName, CanonicalEventName, CanonicalHookEvent, Decision, HookOutput, ToolCall, ToolResultInfo } from "../core/contracts/types.ts";
 
 // Copilot CLI 1.0.103 names MCP tools <server>-<tool> ("github-mcp-server-search_code",
 // "playwright-browser_take_screenshot" in the shipped bundle); server key "context-mode" (D-HQ-COPILOT-NAMES-2).
@@ -12,7 +12,7 @@ export const TOOL_NAME_PREFIX = "context-mode-";
 
 type Source = NonNullable<CanonicalHookEvent["source"]>;
 type Casing = "camel" | "snake";
-interface NativeEvent { event: CanonicalEventName; casing: Casing; failure: boolean }
+interface NativeEvent { event: CanonicalEventName | AuxEventName; casing: Casing; failure: boolean }
 
 // impl/10 §1.4 + §6 event row: both casings, plus the PostToolUse failure variant.
 const NATIVE_EVENTS: Readonly<Record<string, NativeEvent>> = {
@@ -21,11 +21,15 @@ const NATIVE_EVENTS: Readonly<Record<string, NativeEvent>> = {
   preToolUse: { event: "PreToolUse", casing: "camel", failure: false },
   postToolUse: { event: "PostToolUse", casing: "camel", failure: false },
   postToolUseFailure: { event: "PostToolUse", casing: "camel", failure: true },
+  // D-1583-COPILOT-PRECOMPACT-1 (#1583): preCompact {sessionId, cwd, transcriptPath, trigger, customInstructions} is the
+  // host's one compaction event (docs.github.com/en/copilot/reference/hooks-configuration); it sets the pending flag.
+  preCompact: { event: "PreCompact", casing: "camel", failure: false },
   SessionStart: { event: "SessionStart", casing: "snake", failure: false },
   UserPromptSubmit: { event: "UserPromptSubmit", casing: "snake", failure: false },
   PreToolUse: { event: "PreToolUse", casing: "snake", failure: false },
   PostToolUse: { event: "PostToolUse", casing: "snake", failure: false },
   PostToolUseFailure: { event: "PostToolUse", casing: "snake", failure: true },
+  PreCompact: { event: "PreCompact", casing: "snake", failure: false },
 };
 
 // impl/10 §6: enum startup/resume/new; "new" is a first start (D-M3-A3-2). No compact re-fire.
@@ -85,25 +89,32 @@ const RESULT_KEYS: Readonly<Record<Casing, { type: string; text: string }>> = {
   snake: { type: "result_type", text: "text_result_for_llm" },
 };
 
-function readResult(v: unknown, casing: Casing, failure: boolean): ToolResultInfo {
+// D-1591-COPILOT-FAILURE-1 (#1591): postToolUseFailure carries `error` (a string) and no toolResult, in both casings.
+function readResult(v: unknown, casing: Casing, failure: boolean, error: unknown): ToolResultInfo {
   const k = RESULT_KEYS[casing];
   const r = isRecord(v) ? v : {};
-  const text = typeof r[k.text] === "string" ? (r[k.text] as string) : "";
+  const text = typeof r[k.text] === "string" ? (r[k.text] as string) : failure && typeof error === "string" ? error : "";
   const isError = failure || (typeof r[k.type] === "string" && r[k.type] !== RESULT_SUCCESS);
   return { isError, bytes: Buffer.byteLength(text), text };
 }
 
 // D-HQ-COPILOT-EVENT-1: the documented camelCase payload (docs.github.com/en/copilot/reference/hooks-configuration)
-// names no event. Each event has its own key set: toolResult = postToolUse, toolName = preToolUse,
-// prompt = userPromptSubmitted, source = sessionStart. A payload that names its event keeps that name.
-const EVENT_BY_KEY: readonly (readonly [string, string])[] = [
-  ["toolResult", "postToolUse"], ["toolName", "preToolUse"], ["prompt", "userPromptSubmitted"], ["source", "sessionStart"],
+// names no event. Each event has its own key set: toolResult = postToolUse, toolName with error = postToolUseFailure
+// (D-1591-COPILOT-FAILURE-1), toolName = preToolUse, prompt = userPromptSubmitted, source = sessionStart, trigger =
+// preCompact (D-1583-COPILOT-PRECOMPACT-1). A payload that names its event keeps that name.
+const EVENT_BY_KEY: readonly (readonly [readonly string[], string])[] = [
+  [["toolResult"], "postToolUse"], [["toolName", "error"], "postToolUseFailure"], [["toolName"], "preToolUse"],
+  [["prompt"], "userPromptSubmitted"], [["source"], "sessionStart"], [["trigger"], "preCompact"],
 ];
+
+function eventByKey(raw: Record<string, unknown>, rows: readonly (readonly [readonly string[], string])[]): string | undefined {
+  return rows.find(([keys]) => keys.every((key) => Object.hasOwn(raw, key)))?.[1];
+}
 
 function eventName(raw: Record<string, unknown>): unknown {
   if (typeof raw.hookEventName === "string") return raw.hookEventName;
   if (raw.hook_event_name !== undefined) return raw.hook_event_name;
-  return EVENT_BY_KEY.find(([key]) => Object.hasOwn(raw, key))?.[1];
+  return eventByKey(raw, EVENT_BY_KEY);
 }
 
 export function decode(raw: unknown): CanonicalHookEvent {
@@ -121,7 +132,7 @@ export function decode(raw: unknown): CanonicalHookEvent {
     const tool: ToolCall = { name: toolName, canonicalName: canonicalName(toolName), input: viewRange(toolName, readArgs(raw[k.args])) };
     ev.tool = tool;
   }
-  if (event === "PostToolUse") ev.result = readResult(raw[k.result], native.casing, native.failure);
+  if (event === "PostToolUse") ev.result = readResult(raw[k.result], native.casing, native.failure, raw.error);
   return ev;
 }
 
