@@ -2,6 +2,7 @@
 // ctx_search ordered read and the search.mjs twin with blank terms. The pages put together are the source text.
 import { MAX_CHUNK_BYTES } from "../contracts/constants.ts";
 import type { DbHandle } from "../contracts/types.ts";
+import { sourceChunkRows } from "./fts.ts";
 
 const ORDERED_LINE_BACK = 512; // a page ends after its last newline when one is this close to the cut
 
@@ -13,7 +14,7 @@ function bytes(s: string): number {
  * that is neither line-ended nor a full-size cut of a long line), where the chunker dropped the blank-line gap; that
  * gap comes back as one blank line. */
 export function sourceText(db: DbHandle, id: number): string {
-  const rows = db.raw.prepare("SELECT body FROM chunks WHERE source_id = ? ORDER BY CAST(ord AS INTEGER)").all(id) as unknown as Array<{ body: string }>;
+  const rows = sourceChunkRows(db.raw, id); // D-1572-CHUNK-SPAN-1
   const parts: string[] = [];
   for (let i = 0; i < rows.length; i++) {
     const body = rows[i].body;

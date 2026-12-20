@@ -216,7 +216,11 @@ export const MS_PER_DAY = 86400000; // DEVIATIONS D-M1-3: day-to-ms factor for t
 
 // Store (impl/02 §0; DEVIATIONS D-M1-3: impl/00 names NODE_MIN and INDEX_WRITE_CHUNK cover the rest)
 export const PROJECT_KEY_HEX_LEN = 16; // impl/00 A5: first 16 hex chars of sha256(git common dir realpath)
-export const SCHEMA_VERSION = 11; // ADR-0002 decision 2: PRAGMA user_version; 2 = cost dedup index (D-M5-arch-2); 3 = chunks title + porter (D-SEARCH-3); 4 = trigram table + vocab (D-SEARCH-4); 5 = line_units (r3-ledger); 6 = path labels with forward slashes (D-PATH-LABEL-1); 7 = per-source line unit rowid span (D-1401-UNITS-SPAN-1); 8 = events.subagent (D-1437-STATS-ROW-1); 9 = events.call_id (D-1440-CC-SUBAGENT-1); 10 = state read index (D-1457-LEAN-READ-2); 11 = recall read index (D-1505-RECALL-READ-1)
+// D-1572-CHUNK-SPAN-1 (#1572): a read of one source takes its chunks by rowid, one FTS5 lookup per rowid of its span, while
+// the span is at most this share of the store's chunks; a source that holds more of the store is read by one scan. A
+// lookup costs 2.0-3.6 times a scanned row (40 B to 4 KB bodies, node:sqlite 3.53), so the rowid read never costs more.
+export const CHUNK_SPAN_SCAN_SHARE = 4;
+export const SCHEMA_VERSION = 12; // ADR-0002 decision 2: PRAGMA user_version; 2 = cost dedup index (D-M5-arch-2); 3 = chunks title + porter (D-SEARCH-3); 4 = trigram table + vocab (D-SEARCH-4); 5 = line_units (r3-ledger); 6 = path labels with forward slashes (D-PATH-LABEL-1); 7 = per-source line unit rowid span (D-1401-UNITS-SPAN-1); 8 = events.subagent (D-1437-STATS-ROW-1); 9 = events.call_id (D-1440-CC-SUBAGENT-1); 10 = state read index (D-1457-LEAN-READ-2); 11 = recall read index (D-1505-RECALL-READ-1); 12 = per-source chunk rowid span (D-1572-CHUNK-SPAN-1)
 export const RETENTION_IDLE_DAYS = 30; // impl/02 A-S1: row-level, age since last access
 export const RETENTION_SIZE_CAP_BYTES = 524288000; // impl/02 A-S2 (Q7b): 500 MB per project
 export const PROJECT_DEAD_IDLE_DAYS = 14; // DECISIONS-r9 V22 (#1024): project-level sweep, dead owner

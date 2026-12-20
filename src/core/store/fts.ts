@@ -6,7 +6,7 @@
 // M2: ftsInsert returns the new id (D-M2-1); ftsQueryTimeline (ADR-0009 §8.1, DECISIONS-r9 M14-M18,
 // D-M2-3, D-M2-T3-1); rankTexts, the in-memory BM25 form selectChunksInMemory calls (impl/05 §5 step 2).
 import { CtxError } from "../contracts/errors.ts";
-import { DECISION_SOURCE, ECHO_MAX_BYTES, INDEX_WRITE_CHUNK, LABEL_PREVIEW_BYTES, MEMORY_LABEL_PREFIX, RECALL_QUERY_MAX_TERMS, RRF_K, SNIPPET_CODE_MAX_BYTES, SNIPPET_MAX_BYTES, SOURCE_HANDLE_MAX_DIGITS } from "../contracts/constants.ts";
+import { CHUNK_SPAN_SCAN_SHARE, DECISION_SOURCE, ECHO_MAX_BYTES, INDEX_WRITE_CHUNK, LABEL_PREVIEW_BYTES, MEMORY_LABEL_PREFIX, RECALL_QUERY_MAX_TERMS, RRF_K, SNIPPET_CODE_MAX_BYTES, SNIPPET_MAX_BYTES, SOURCE_HANDLE_MAX_DIGITS } from "../contracts/constants.ts";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import type { Chunk, DbHandle, Hit, ProjectContext, SearchScope, SourceRow, TimelineRow, UnitCandidate } from "../contracts/types.ts";
 import { withWrite } from "./db.ts";
@@ -169,13 +169,58 @@ export function insertChunks(db: DbHandle, id: number, src: SourceDraft, chunks:
     withWrite(db, (h) => {
       const ins = h.raw.prepare(INSERT_CHUNK);
       const tri = h.raw.prepare(INSERT_TRI);
+      let lo = Number.MAX_SAFE_INTEGER;
+      let hi = 0;
       for (const c of rows) {
         const title = c.title ?? "";
         const rid = ins.run(id, src.sessionId, src.worktree, src.agent, c.ord, c.text, title).lastInsertRowid;
         tri.run(rid, c.text, title);
+        const r = Number(rid);
+        if (r < lo) lo = r;
+        if (r > hi) hi = r;
       }
+      // D-1572-CHUNK-SPAN-1: the source row keeps the rowid span of its chunks (same transaction), for sourceChunkRows.
+      if (rows.length > 0 && hasChunkSpan(h.raw)) h.raw.prepare(CHUNK_SPAN_SET).run(lo, lo, hi, hi, id);
     });
   }
+}
+
+// D-1572-CHUNK-SPAN-1 (#1572): source_id is UNINDEXED in the chunks FTS5 table, so `WHERE source_id = ?` reads every
+// chunk row of the store (a 17 B source took 69 ms next to 345,000 other chunks). A rowid range does not help: with no
+// MATCH, FTS5 still reads every row (12 ms for 90,000 rows, the same as no range); `rowid = ?` is one lookup. The sources
+// row keeps the rowid span of its chunks, and a read looks up each rowid of the span, keeps the rows that carry the
+// source id (batches of other sources may land inside the span) and uses them when they are as many as the source's
+// chunk_count. Otherwise (chunks that landed without the span, a store below version 12, a span wider than
+// 1/CHUNK_SPAN_SCAN_SHARE of the store) it reads by source id as before.
+const CHUNK_SPAN_SET = "UPDATE sources SET chunk_lo = min(coalesce(chunk_lo, ?), ?), chunk_hi = max(coalesce(chunk_hi, ?), ?) WHERE id = ?";
+const CHUNK_SPAN_OF = "SELECT chunk_lo AS lo, chunk_hi AS hi, chunk_count AS n, (SELECT coalesce(sum(chunk_count), 0) FROM sources) AS total FROM sources WHERE id = ?";
+const CHUNKS_IN_SPAN = `
+WITH RECURSIVE span(rid) AS (SELECT :lo UNION ALL SELECT rid + 1 FROM span WHERE rid < :hi)
+SELECT c.ord, c.body FROM span CROSS JOIN chunks c ON c.rowid = span.rid
+WHERE c.source_id = :id ORDER BY CAST(c.ord AS INTEGER)`;
+const CHUNKS_OF = "SELECT ord, body FROM chunks WHERE source_id = ? ORDER BY CAST(ord AS INTEGER)";
+const spanColumn = new WeakMap<DatabaseSync, boolean>();
+
+/** The store has the chunk span columns (version 12). An in-call open can leave a store below it (D-1457-INPROC-DEFER-4). */
+function hasChunkSpan(raw: DatabaseSync): boolean {
+  let has = spanColumn.get(raw);
+  if (has === undefined) {
+    has = raw.prepare("SELECT 1 AS x FROM pragma_table_info('sources') WHERE name = 'chunk_lo'").get() !== undefined;
+    spanColumn.set(raw, has);
+  }
+  return has;
+}
+
+/** D-1572-CHUNK-SPAN-1: the chunks of one source in ord order. */
+export function sourceChunkRows(raw: DatabaseSync, id: number): Array<{ ord: number; body: string }> {
+  if (hasChunkSpan(raw)) {
+    const span = raw.prepare(CHUNK_SPAN_OF).get(id) as { lo: number | null; hi: number | null; n: number; total: number } | undefined;
+    if (span !== undefined && span.lo !== null && span.hi !== null && (Number(span.hi) - Number(span.lo) + 1) * CHUNK_SPAN_SCAN_SHARE <= Number(span.total)) {
+      const rows = raw.prepare(CHUNKS_IN_SPAN).all({ lo: span.lo, hi: span.hi, id }) as unknown as Array<{ ord: number; body: string }>;
+      if (rows.length === Number(span.n)) return rows;
+    }
+  }
+  return raw.prepare(CHUNKS_OF).all(id) as unknown as Array<{ ord: number; body: string }>;
 }
 
 // The chunks a delete reaches: one source by id, every source with one label, every source one session indexed, or all of them.
@@ -188,6 +233,7 @@ export function deleteChunkRows(raw: DatabaseSync, scope: ChunkScope): number {
     raw.exec("INSERT INTO chunks_tri(chunks_tri) VALUES ('delete-all')");
     raw.exec("DELETE FROM line_units");
     raw.exec("UPDATE sources SET unit_lo = NULL, unit_hi = NULL WHERE unit_lo IS NOT NULL");
+    if (hasChunkSpan(raw)) raw.exec("UPDATE sources SET chunk_lo = NULL, chunk_hi = NULL WHERE chunk_lo IS NOT NULL");
     return Number(raw.prepare("DELETE FROM chunks").run().changes);
   }
   // D-1527-PURGE-SESSION-1: the session form finds its sources by idx_sources_session.
@@ -199,6 +245,7 @@ export function deleteChunkRows(raw: DatabaseSync, scope: ChunkScope): number {
   raw.prepare(TRI_DELETE + " WHERE " + where).run(arg);
   raw.prepare("DELETE FROM line_units WHERE " + where).run(arg);
   raw.prepare("UPDATE sources SET unit_lo = NULL, unit_hi = NULL WHERE " + own).run(arg); // D-1401-UNITS-SPAN-1
+  if (hasChunkSpan(raw)) raw.prepare("UPDATE sources SET chunk_lo = NULL, chunk_hi = NULL WHERE " + own).run(arg); // D-1572-CHUNK-SPAN-1
   return Number(raw.prepare("DELETE FROM chunks WHERE " + where).run(arg).changes);
 }
 

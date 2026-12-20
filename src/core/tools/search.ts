@@ -10,7 +10,7 @@ import { capBytes } from "../sandbox/cap.ts";
 import { closeDb, openDb } from "../store/db.ts";
 import { betKeyOfSource, isLostBet, markLostBet } from "../store/lost-bet.ts";
 import { pageEnd, pageStart, sourceText } from "../store/ordered-read.ts";
-import { collisionLine, ftsListSource, ftsQuery, ftsQueryTimeline, groupDigits, isLongLabel, labelPage, pickSource, rankTexts, shownLabel, sourceCardRow, sourceHandle, type SourcePick } from "../store/fts.ts";
+import { collisionLine, ftsListSource, ftsQuery, ftsQueryTimeline, groupDigits, isLongLabel, labelPage, pickSource, rankTexts, shownLabel, sourceCardRow, sourceChunkRows, sourceHandle, type SourcePick } from "../store/fts.ts";
 import { memoryChunks, memoryFileNamed, memoryHits, readAutoMemory } from "../index/auto-memory.ts";
 import { fitRow, jsonRows, namedKeys } from "../index/shape.ts";
 
@@ -195,7 +195,7 @@ function jsonRowsReply(db: DbHandle, input: CtxSearchInput, scope: SearchScope, 
   const id = handleIds(nm.pick)?.[0] ?? null;
   const src = db.raw.prepare(JSON_SOURCE).get({ source: input.source, id, scope, session_id: ctx.sessionId, worktree: ctx.project.worktree }) as { id: number; bytes_total: number } | undefined;
   if (src === undefined || Number(src.bytes_total) > JSON_SOURCE_MAX_BYTES) return null;
-  const bodies = (db.raw.prepare("SELECT body FROM chunks WHERE source_id = ? ORDER BY CAST(ord AS INTEGER)").all(Number(src.id)) as unknown as Array<{ body: string }>).map((r) => r.body);
+  const bodies = sourceChunkRows(db.raw, Number(src.id)).map((r) => r.body); // D-1572-CHUNK-SPAN-1
   const parsed = jsonRows(bodies.join("")) ?? jsonRows(bodies.join("\n"));
   if (parsed === null) return null;
   const { objs, keys } = parsed;

@@ -5,11 +5,10 @@
 // names the search that reaches every chunk that was not selected.
 import { ECHO_MAX_BYTES } from "../contracts/constants.ts";
 import type { Chunk, DbHandle } from "../contracts/types.ts";
-import { rankTexts } from "../store/fts.ts";
+import { rankTexts, sourceChunkRows } from "../store/fts.ts";
 
 export interface Selection { text: string; more: string | null; }
 
-const READ_CHUNKS = "SELECT ord, body FROM chunks WHERE source_id = ?";
 const READ_LABEL = "SELECT label FROM sources WHERE id = ?";
 // Selected chunks are joined by one newline; its byte is charged to the budget.
 const SEP = "\n";
@@ -17,7 +16,7 @@ const SEP_BYTES = 1;
 
 /** DB form: the chunks of one stored source, selected against `intent` within `budget` bytes. */
 export function selectChunks(db: DbHandle, sourceId: number, intent: string, budget: number): Selection {
-  const rows = db.raw.prepare(READ_CHUNKS).all(sourceId) as unknown as Array<{ ord: number; body: string }>;
+  const rows = sourceChunkRows(db.raw, sourceId); // D-1572-CHUNK-SPAN-1
   if (rows.length === 0) return { text: "", more: null };
   const chunks: Chunk[] = rows.map((r) => ({ ord: Number(r.ord), text: r.body, bytes: Buffer.byteLength(r.body, "utf8") }));
   const row = db.raw.prepare(READ_LABEL).get(sourceId) as { label: string } | undefined;

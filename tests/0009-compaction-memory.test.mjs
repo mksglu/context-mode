@@ -1474,7 +1474,7 @@ describe("ADR-0009 section 7: recall read cost (#1505)", { concurrency: CONC }, 
     try {
       const names = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'events' AND sql IS NOT NULL").all().map((x) => x.name);
       for (const n of names) if (!V10_EVENT_INDEXES.includes(n)) db.exec("DROP INDEX " + n);
-      db.exec("PRAGMA user_version = 10");
+      db.exec("ALTER TABLE sources DROP COLUMN chunk_lo; ALTER TABLE sources DROP COLUMN chunk_hi; PRAGMA user_version = 10");
       const left = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'events' AND sql IS NOT NULL ORDER BY name").all().map((x) => x.name);
       assert.deepEqual(left, V10_EVENT_INDEXES);
     } finally {

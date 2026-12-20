@@ -691,7 +691,7 @@ describe("ADR-0007 call shape on every host", () => {
     const dbPath = join(base, readdirSync(base)[0], "context.db");
     const db = new DatabaseSync(dbPath);
     try {
-      db.exec("DROP INDEX " + STATE_IDX_1457 + "; PRAGMA user_version = 9; BEGIN");
+      db.exec("ALTER TABLE sources DROP COLUMN chunk_lo; ALTER TABLE sources DROP COLUMN chunk_hi; DROP INDEX " + STATE_IDX_1457 + "; PRAGMA user_version = 9; BEGIN");
       const ins = db.prepare("INSERT INTO events(session_id, worktree, agent, kind, tool, key, path, ok, body, turn, created_at, accessed_at) VALUES (?, ?, 'claude-code', ?, ?, NULL, NULL, ?, ?, ?, 1, 1)");
       for (let i = 0; i < rows; i++) {
         const prompt = i % 4 === 0;

@@ -1669,7 +1669,7 @@ describe("ADR-0020 plugins", () => {
       assert.ok(!indexed.startsWith("context.db"), indexed);
       const db = new DatabaseSync(project.dbPath);
       try {
-        if (!keepV10) db.exec("DROP INDEX idx_events_worktree_seq; DROP INDEX " + STATE_IDX + "; PRAGMA user_version = 9");
+        if (!keepV10) db.exec("ALTER TABLE sources DROP COLUMN chunk_lo; ALTER TABLE sources DROP COLUMN chunk_hi; DROP INDEX idx_events_worktree_seq; DROP INDEX " + STATE_IDX + "; PRAGMA user_version = 9");
         const ins = db.prepare("INSERT INTO events(session_id, worktree, agent, kind, tool, key, path, ok, body, turn, created_at, accessed_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 1, 1)");
         for (let t = 1; t <= 40; t++) {
           for (const s of ["s-1457-inproc", "s-other"]) {
@@ -1703,7 +1703,7 @@ describe("ADR-0020 plugins", () => {
         const h = await openDb(project); // the open of the MCP server, ctx_doctor and ctx_upgrade
         closeDb(h);
         const done = shape(project.dbPath);
-        assert.equal(done.version, 11);
+        assert.equal(done.version, 12);
         assert.equal(done.index, true);
         assert.deepEqual(done.rows, after.rows);
       });
@@ -1712,7 +1712,7 @@ describe("ADR-0020 plugins", () => {
         const v9 = await seed(kind, kind + "-read9");
         const v10 = await seed(kind, kind + "-read10", true);
         assert.equal(shape(v9.project.dbPath).version, 9);
-        assert.equal(shape(v10.project.dbPath).version, 11);
+        assert.equal(shape(v10.project.dbPath).version, 12);
         const call9 = await host(kind, v9.repo, "s-1457-inproc");
         const call10 = await host(kind, v10.repo, "s-1457-inproc");
         const search = { queries: ["npm test inproc-1457"] };
@@ -1740,7 +1740,7 @@ describe("ADR-0020 plugins", () => {
         const call = await host(kind, repo, "s-1457-inproc");
         await call("ctx_upgrade", {});
         const done = shape(project.dbPath);
-        assert.equal(done.version, 11, "ctx_upgrade ran the deferred steps");
+        assert.equal(done.version, 12, "ctx_upgrade ran the deferred steps");
         assert.equal(done.index, true);
         assert.deepEqual(done.rows.slice(0, before.rows.length), before.rows, "every row stays the same");
         const own = done.rows.slice(before.rows.length).filter((r) => r.tool === "ctx_upgrade");

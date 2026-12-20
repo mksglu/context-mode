@@ -179,6 +179,17 @@ export const DDL_V11: string = `
 CREATE INDEX IF NOT EXISTS idx_events_worktree_seq ON events(worktree, seq, session_id, kind);
 `;
 
+// Version 12 (D-1572-CHUNK-SPAN-1, #1572): the rowid span of each source's chunks, so a read of one source takes its rows
+// by rowid (chunks.source_id is UNINDEXED: `WHERE source_id = ?` read every chunk of the store). Existing chunks get their
+// span from one pass over chunks, so the step grows with the table and runs after the reply in a call; every chunk stays.
+export const DDL_V12: string = `
+ALTER TABLE sources ADD COLUMN chunk_lo INTEGER;
+ALTER TABLE sources ADD COLUMN chunk_hi INTEGER;
+UPDATE sources SET chunk_lo = g.lo, chunk_hi = g.hi
+  FROM (SELECT source_id, MIN(rowid) AS lo, MAX(rowid) AS hi FROM chunks GROUP BY source_id) AS g
+  WHERE g.source_id = sources.id;
+`;
+
 // Ascending by version; step N brings the DB from N-1 to N. `indexesRows`: the step builds an index over the rows already
 // in events, so its cost grows with the table (D-1457-HOOK-DEFER-3: 28-32 s on a 113k-row store). An open inside a hook or
 // a ctx_* tool call (in OpenCode and Pi that is the host's own thread, D-1457-INPROC-DEFER-4) stops before such a step;
@@ -195,6 +206,7 @@ const MIGRATIONS: ReadonlyArray<{ version: number; sql: string; indexesRows?: tr
   { version: 9, sql: DDL_V9 },
   { version: 10, sql: DDL_V10, indexesRows: true },
   { version: 11, sql: DDL_V11, indexesRows: true },
+  { version: 12, sql: DDL_V12, indexesRows: true },
 ];
 
 /** D-1457-AFTER-REPLY-1: the steps after `version`, for the build that runs after the reply (store/deferred.ts). */
