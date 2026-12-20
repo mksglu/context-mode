@@ -446,6 +446,23 @@ describe("ADR-0021 OpenCode cache break guard", () => {
     assert.deepEqual(await systemOf(b, "oc-b"), ref, "session B turn 2 system[] differs");
   });
 
+  // #1582: the system payload is kept per session for the plugin instance, and only its first computation reads the
+  // pending-compact marker, so a compaction inside a live instance never delivered the state block. A compaction rewrites
+  // the conversation, so the cached prefix ends there anyway: the payload of that session is computed once more after
+  // it (with the state block), then stays the same bytes again.
+  test("[#1582] D-1582-OC-COMPACT-PAYLOAD-1: a compaction inside one plugin instance puts the state block in the session's next payload, then it stays", async () => {
+    const a = await opencodePlugin.setupLegacy({ directory: repo, tool: () => {} });
+    await a["chat.message"]({ sessionID: "oc-1582" }, { parts: [{ type: "text", text: "migrate the zebrafinch table" }] });
+    const before = (await systemOf(a, "oc-1582")).join("\n");
+    assert.ok(!before.includes("<context_mode_state"), before.slice(0, 300));
+    await a["experimental.session.compacting"]({ sessionID: "oc-1582" });
+    const after = await systemOf(a, "oc-1582");
+    assert.ok(after.join("\n").includes("<context_mode_state"), "the state block after the compaction: " + after.join("\n").slice(0, 300));
+    assert.ok(after.join("\n").includes("zebrafinch"), after.join("\n").slice(0, 300));
+    await a["chat.message"]({ sessionID: "oc-1582" }, { parts: [{ type: "text", text: "next" }] });
+    assert.deepEqual(await systemOf(a, "oc-1582"), after, "the payload stays the same bytes after it");
+  });
+
   // #1369: @opencode/core 2.2.6 SessionModelRequest sends the primary request through the session hook "context" and a
   // session.generate request (WarmingPlugin cache warming) through the hook "generate" (SessionGenerate extends
   // SessionContext). A generate request with other system bytes warms a prefix the next primary request never reads.
