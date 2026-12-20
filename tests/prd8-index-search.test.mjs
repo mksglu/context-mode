@@ -1458,6 +1458,25 @@ describe("PRD-v2 section 8: stage 1 (concurrent)", { concurrency: CONC }, () => 
         }
       });
 
+      // #1584: unicode61 keeps a run of CJK letters as one token, the porter pass matches a term only as a token prefix, and
+      // the trigram pass needs 3+ characters, so a 1-2 letter CJK word inside a run had no way to a hit.
+      test("[#1584] D-1584-CJK-SHORT-1: a 2-letter CJK word inside a longer run finds its chunk; other queries are unchanged", async () => {
+        const { db, root, project } = await freshDb("1584".repeat(4));
+        try {
+          const text = "数据库管理系统设计指南。本系统支持中文检索与全文索引。東京の天気は晴れです。한국어검색엔진";
+          const id = ftsInsert(db, src({ sessionId: "s1", worktree: project.worktree }), [{ ord: 0, text, bytes: Buffer.byteLength(text) }]);
+          const other = ftsInsert(db, src({ sessionId: "s1", worktree: project.worktree }), [{ ord: 0, text: "plain english words only", bytes: 24 }]);
+          for (const q of ["管理", "系统", "检索", "天気", "검색", "数据库", "据库管", "全文索引", "東京", "系统 管理"]) {
+            assert.deepEqual(ftsQuery(db, q, "session", project, "s1", 10, 0).map((h) => h.sourceId), [id], q);
+          }
+          assert.deepEqual(ftsQuery(db, "火星", "session", project, "s1", 10, 0), [], "a CJK word not in the text has no hit");
+          assert.deepEqual(ftsQuery(db, "english", "session", project, "s1", 10, 0).map((h) => h.sourceId), [other]);
+        } finally {
+          closeDb(db);
+          rmSync(root, { recursive: true, force: true });
+        }
+      });
+
       test("ftsQuery and rankTexts treat a NUL character as a word break, never an FTS5 error (D-SEARCH-6)", async () => {
         const { db, root, project } = await freshDb("9a".repeat(8));
         try {
