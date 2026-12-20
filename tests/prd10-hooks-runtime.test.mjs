@@ -2575,6 +2575,22 @@ describe("PRD-v2 section 10: hook entry argv and stdin handling (GP7)", () => {
     assert.equal(r.stdout, "");
   });
 
+  // #1589: a UTF-8 BOM before the JSON (PowerShell 5.1 pipes, some Windows hook runners) made JSON.parse throw, so the
+  // entry logged a stdin error and allowed: no deny, no journal row. D-1589-STDIN-BOM-1: one leading U+FEFF is not
+  // part of the payload; the call is decided as without it. Malformed JSON still allows (the test above).
+  test("[#1589] D-1589-STDIN-BOM-1: a payload with a UTF-8 BOM is decided as the same payload without one", () => {
+    const p = { session_id: "e-bom", cwd: repo, hook_event_name: "PreToolUse", tool_name: "WebFetch", tool_input: { url: "https://example.com/a" } };
+    const log = join(root, ".context-mode", "hook-errors.log");
+    const logged = () => (existsSync(log) ? readFileSync(log, "utf8") : "");
+    const plain = run(["--agent", "claude-code"], JSON.stringify(p));
+    const before = logged();
+    const bom = run(["--agent", "claude-code"], Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(JSON.stringify(p))]));
+    assert.equal(bom.status, 0, bom.stderr);
+    assert.equal(JSON.parse(plain.stdout).hookSpecificOutput.permissionDecision, "deny");
+    assert.equal(bom.stdout, plain.stdout, "the same deny");
+    assert.equal(logged(), before, "no stdin error logged");
+  });
+
   // D-M7-RR-1: curl is no longer denied on claude-code (run, then replace); WebFetch deny is kept.
   test("claude-code WebFetch PreToolUse: native deny on stdout, exit 0", () => {
     const p = { session_id: "e1", cwd: repo, hook_event_name: "PreToolUse", tool_name: "WebFetch", tool_input: { url: "https://example.com/a" } };
