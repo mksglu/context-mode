@@ -326,6 +326,27 @@ function cutPoint(src: string, start: number, end: number, scratch: Uint8Array):
   return { end: start + r.read, written: r.written };
 }
 
+// #1596 D-1596-TOKEN-CUT-1: a cut between two word characters splits a token across two chunks, whole in neither, so its
+// full spelling had no hit. The cut stays where it is (the stored text and its chunk sizes are what the ordered read
+// rebuilds the source from, D-1372-ORDERED-READ-1); the chunk before the cut gets the whole token in its title, a column
+// both FTS tables index and no reply shows. Word characters: ASCII letters, digits and "_" (unicode61 splits ASCII text
+// on the rest) and every non-ASCII character. At most TOKEN_SIDE_MAX characters on each side of the cut.
+const ASCII_END = 0x80;
+const TOKEN_SIDE_MAX = 128;
+function wordChar(code: number): boolean {
+  if (code >= ASCII_END) return true;
+  return (code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a) || code === 0x5f;
+}
+/** The token across the cut at `at` within [lo, hi), or undefined when the cut falls between two tokens. */
+function tokenAcross(src: string, at: number, lo: number, hi: number): string | undefined {
+  if (at <= lo || at >= hi || !wordChar(src.charCodeAt(at - 1)) || !wordChar(src.charCodeAt(at))) return undefined;
+  let a = at;
+  while (a > lo && at - a < TOKEN_SIDE_MAX && wordChar(src.charCodeAt(a - 1))) a -= 1;
+  let b = at;
+  while (b < hi && b - at < TOKEN_SIDE_MAX && wordChar(src.charCodeAt(b))) b += 1;
+  return src.slice(a, b);
+}
+
 // Steps 3-5: greedy merge of blocks into chunks of at most MAX_CHUNK_BYTES. A merged chunk is the
 // input span from its first block to its last, so the text between blocks stays as written.
 // "text" blocks are not merged: each blank-line block is its own chunk (DEVIATIONS D-M2-T6-1).
@@ -335,8 +356,8 @@ function merge(src: string, blocks: Span[], join: boolean, cap: number, lineCut:
   let wide: Uint8Array | undefined;
   let cur: Span | undefined;
   let curBytes = 0;
-  const emit = (start: number, end: number, bytes: number): void => {
-    out.push({ ord: out.length, text: src.slice(start, end), bytes });
+  const emit = (start: number, end: number, bytes: number, title?: string): void => {
+    out.push(title === undefined ? { ord: out.length, text: src.slice(start, end), bytes } : { ord: out.length, text: src.slice(start, end), bytes, title });
   };
   for (const b of blocks) {
     if (cur !== undefined && !join) {
@@ -379,12 +400,12 @@ function merge(src: string, blocks: Span[], join: boolean, cap: number, lineCut:
         }
         wide ??= new Uint8Array(MAX_CHUNK_BYTES);
         const big = cutPoint(src, start, lineEnd, wide);
-        emit(start, big.end, big.written);
+        emit(start, big.end, big.written, tokenAcross(src, big.end, start, lineEnd));
         start = big.end;
         bytes -= big.written;
         continue;
       }
-      emit(start, cut.end, cut.written);
+      emit(start, cut.end, cut.written, tokenAcross(src, cut.end, start, b.end));
       start = cut.end;
       bytes -= cut.written;
     }
