@@ -74,7 +74,7 @@ It puts each touched file back and puts the context-mode marketplace back as it 
 
 Run `context-mode doctor --agents claude-code`. A failed check prints a `gh issue create` command and a report file under `~/.context-mode/reports/`. Open the [v2 bug form](https://github.com/mksglu/context-mode/issues/new?template=bug.yml) and paste the report.
 
-To keep the data of each Claude Code profile apart, set `CONTEXT_MODE_DATA_DIR` to its own folder, for example in the `env` block of that profile's `settings.json`. Unset, the data stays in `~/.context-mode`.
+To keep the data of each Claude Code profile apart, set `CONTEXT_MODE_DATA_DIR` to its own folder, for example in the `env` block of that profile's `settings.json`. A relative path or one that starts with `~` is read under your home folder, so the server, the hooks and the CLI share it. Unset, the data stays in `~/.context-mode`.
 
 ## Verified
 
