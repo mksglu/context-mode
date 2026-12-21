@@ -103,7 +103,8 @@ describe("ADR-0002: config dir resolution", { concurrency: CONC }, () => {
   // CONTEXT_MODE_DATA_DIR resolved against each cwd split the store. A relative value (or one that starts with ~) is read
   // under the home directory, the same root for every process.
   test("[#1606] D-1606-DATA-DIR-HOME-1 a relative or ~ CONTEXT_MODE_DATA_DIR is the same dir under home from every cwd", () => {
-    const home = realpathSync(mkdtempSync(join(tmpdir(), "cm-1606-")));
+    // realpathSync.native: resolveConfigDir answers the long form; Windows tmpdir() can be an 8.3 short name (RUNNER~1).
+    const home = realpathSync.native(mkdtempSync(join(tmpdir(), "cm-1606-")));
     const before = process.cwd();
     try {
       const roots = [];
