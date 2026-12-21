@@ -720,34 +720,42 @@ describe("ADR-0013 repo: scheduled workflows", () => {
     assert.ok(l.includes("runs-on: ubuntu-latest"));
   });
 
-  test("weekly.yml: smoke on release for both agents, in order", () => {
+  // D-WEEKLY-SMOKE-1 (weekly red every week since 2026-11-16, run 50725854481): the smoke ran right after checkout, so
+  // smoke.mjs could not import @modelcontextprotocol/sdk (ERR_MODULE_NOT_FOUND). Past that it named --ref release, a
+  // branch MAIN-ONLY removed (D-MO-1), on a runner with no claude or codex CLI. Now: node, the dev install, the host
+  // CLIs as release.yml main-smoke installs them, then the smoke of the published main for both agents.
+  test("weekly.yml: node, dev install, host CLIs, then smoke of main (MAIN-ONLY layout) for both agents, in order (D-WEEKLY-SMOKE-1)", () => {
     const l = lines(read(".github/workflows/weekly.yml"));
-    const a = l.indexOf("- run: node scripts/release/smoke.mjs --ref release --agent claude-code");
-    const b = l.indexOf("- run: node scripts/release/smoke.mjs --ref release --agent codex");
-    assert.ok(a > 0 && b > a);
+    const at = (step) => l.indexOf(step);
+    const setup = at("- uses: actions/setup-node@v4");
+    const install = at("- run: node scripts/ci-install.mjs");
+    const hosts = at('- run: node scripts/ci-install.mjs --npm i -g "$CLAUDE_CODE_NPM" @openai/codex');
+    const cc = at("- run: node scripts/release/smoke.mjs --ref main --layout main --agent claude-code");
+    const cx = at("- run: node scripts/release/smoke.mjs --ref main --layout main --agent codex");
+    assert.ok(at("- uses: actions/checkout@v4") < setup && setup < install && install < hosts && hosts < cc && cc < cx, JSON.stringify({ setup, install, hosts, cc, cx }));
+    assert.ok(!l.some((x) => x.includes("--ref release")), "no release branch since MAIN-ONLY (D-MO-1)");
+    const pin = (f) => read(f).split("\n").map((x) => x.trim()).find((x) => x.startsWith("CLAUDE_CODE_NPM:"));
+    assert.equal(pin(".github/workflows/weekly.yml"), pin(".github/workflows/release.yml"), "the weekly smoke uses the Claude Code the release smoke uses");
   });
 
-  test("weekly.yml: branch-protection drift check with GITHUB_TOKEN", () => {
-    const l = lines(read(".github/workflows/weekly.yml"));
-    // Block form: the impl/13 flow map `{ GH_TOKEN: ${{ ... }} }` is not valid YAML (D-M6-Y2-1).
-    const env = l.indexOf("- env:");
-    assert.ok(env > 0);
-    assert.equal(l[env + 1], "GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}");
-    assert.ok(l[env + 2].startsWith("run: node scripts/release/check-branch-protection.mjs"));
+  test("weekly.yml: no branch-protection step: GITHUB_TOKEN cannot read it, and main takes the release push (D-WEEKLY-SMOKE-1)", () => {
+    const y = read(".github/workflows/weekly.yml");
+    assert.ok(!y.includes("check-branch-protection"), "GET branches/main/protection needs the Administration permission");
   });
 
-  test("weekly.yml: npm audit omits dev deps at level high (D-M6-arch-1)", () => {
+  test("weekly.yml: npm audit omits dev deps at level high, after the dev install (D-M6-arch-1)", () => {
     const l = lines(read(".github/workflows/weekly.yml"));
     const setup = l.indexOf("- uses: actions/setup-node@v4");
     assert.ok(setup > 0);
     assert.equal(l[setup + 1], 'with: { node-version: "24.15.0" }');
-    assert.ok(l.includes("- run: npm install && npm audit --omit=dev --audit-level=high"));
+    const audit = l.indexOf("- run: npm audit --omit=dev --audit-level=high");
+    assert.ok(audit > l.indexOf("- run: node scripts/ci-install.mjs"), "audit after the install");
     assert.ok(!l.includes("- run: npm install && npm audit --audit-level=high"));
   });
 
-  test("weekly.yml: no secrets other than GITHUB_TOKEN, no npx, no publish", () => {
+  test("weekly.yml: no secrets, no npx, no publish", () => {
     const y = read(".github/workflows/weekly.yml");
-    assert.equal(y.split("secrets.").length - 1, 1);
+    assert.equal(y.split("secrets.").length - 1, 0);
     assert.ok(!y.includes("npx "));
     assert.ok(!y.includes("npm publish"));
   });
