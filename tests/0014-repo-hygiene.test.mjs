@@ -3212,3 +3212,31 @@ describe("ADR-0014 issue flow: fixed-on-main label on push, close on release (D-
     assert.ok(rows[0].includes("bunu bot da uygulasin otomatik"), rows[0]);
   });
 });
+
+// #1608 D-1608-ROOT-MANIFESTS-1: the repo-root .claude-plugin/plugin.json and .codex-plugin/plugin.json carry the version
+// the release plan and dev-version read (scripts/release/plan.mjs MANIFEST, dev-version.mjs SOURCES); every install route
+// loads plugins/claude-code. They named v1 files (start.mjs, hooks/codex/*.mjs, the v1 signature setup removes), so a
+// consumer that loads the repo root got a server that cannot start. Every path they name exists, and none is a v1 file.
+describe("ADR-0015 repo: root plugin manifests name no missing or v1 file (D-1608-ROOT-MANIFESTS-1)", () => {
+  const ROOT_MANIFESTS = [".claude-plugin/plugin.json", ".codex-plugin/plugin.json"];
+  const PLUGIN_ROOT_TOKENS = ["${CLAUDE_PLUGIN_ROOT}/", "${PLUGIN_ROOT}/"];
+  const strings = (v) => typeof v === "string" ? [v] : Array.isArray(v) ? v.flatMap(strings) : v && typeof v === "object" ? Object.values(v).flatMap(strings) : [];
+  test("[#1608] the root plugin manifests and every file they name hold no path the repo lacks and no v1 file", () => {
+    const files = [...ROOT_MANIFESTS];
+    for (let i = 0; i < files.length; i += 1) {
+      const doc = JSON.parse(readRoot(files[i]));
+      for (const s of strings(doc)) {
+        assert.ok(!s.includes("start.mjs") && !s.includes("hooks/codex/") && !s.includes("CONTEXT_MODE_PLATFORM"), `${files[i]} names a v1 file: ${s}`);
+        for (const tok of PLUGIN_ROOT_TOKENS) {
+          const at = s.indexOf(tok);
+          if (at >= 0) assert.ok(existsSync(path.join(ROOT, s.slice(at + tok.length).split('"')[0])), `${files[i]}: ${s} is not in the repo`);
+        }
+        if (s.startsWith("./")) {
+          assert.ok(existsSync(path.join(ROOT, s)), `${files[i]}: ${s} is not in the repo`);
+          if (s.endsWith(".json") && !files.includes(s.slice(2))) files.push(s.slice(2));
+        }
+      }
+    }
+    for (const f of ROOT_MANIFESTS) assert.equal(typeof JSON.parse(readRoot(f)).version, "string", `${f} keeps the version the release reads`);
+  });
+});
