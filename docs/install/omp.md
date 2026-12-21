@@ -45,7 +45,7 @@ Update:
 omp plugin upgrade context-mode@context-mode
 ```
 
-The plugin ships `.omp-plugin/plugin.json`, which declares no MCP server, so OMP loads one native `ctx_*` set and no `mcp__context_mode_*` copy. This route comes with the first release that carries `.omp-plugin/plugin.json` (D-1574-OMP-MARKET-1). Until then, use `omp plugin install context-mode`.
+The plugin ships `.omp-plugin/plugin.json`, which declares no MCP server, so OMP loads one native `ctx_*` set and no `mcp__context_mode_*` copy. This route works from context-mode 2.2.23, the first release that carries `.omp-plugin/plugin.json` (D-1574-OMP-MARKET-1).
 
 OMP itself updates with its own command:
 
