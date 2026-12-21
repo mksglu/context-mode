@@ -2155,7 +2155,7 @@ describe("ADR-0010 D8 heal: lossless heal and rename-aside", { concurrency: CONC
     try { return d.prepare("SELECT body FROM events WHERE tool = 'ctx_execute' ORDER BY seq").all().map((r) => r.body); } finally { d.close(); }
   }
 
-  test("[#1579] D-1579-WRITER-INODE-1: after the D8 recreate the server's journal writer thread writes the next row into the new context.db", async (t) => {
+  test("[#1579] D-1579-WRITER-INODE-1: after the D8 recreate the server's journal writer thread writes the next row into the new context.db", { skip: process.platform === "win32" && "Windows renames no open file: a held handle never sees its store replaced" }, async (t) => {
     const { configDir, p } = await seed(t);
     // The writer thread lives for the process, as in the server: a child process runs it and exits.
     const src = (f) => JSON.stringify(new URL("../src/" + f, import.meta.url).href);
@@ -2187,7 +2187,7 @@ describe("ADR-0010 D8 heal: lossless heal and rename-aside", { concurrency: CONC
     assert.equal(existsSync(p.dbPath), false);
   });
 
-  test("[#1588] D-1588-OWNJOURNAL-INODE-1: after the D8 recreate the in-process journal writes the next row into the new context.db", async (t) => {
+  test("[#1588] D-1588-OWNJOURNAL-INODE-1: after the D8 recreate the in-process journal writes the next row into the new context.db", { skip: process.platform === "win32" && "Windows renames no open file: a held handle never sees its store replaced" }, async (t) => {
     const { configDir, p } = await seed(t);
     const pi = { ...p, agent: "pi" };
     const j = ownJournal();
