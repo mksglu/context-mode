@@ -1952,6 +1952,38 @@ exit 0`);
     });
   }
 
+  // #1609 (opencode, win32-x64, 2.2.22, fingerprint 88df6902aa5c): "opencode FAIL (rolled back) | list: opencode --version
+  // printed no version: error: could not find bin metadata file". That is Bun's Windows bin shim (bun_shim_impl): a host
+  // that `bun add -g` installed runs through ~/.bun/bin/<name>.exe, which reads <name>.bunx next to it; with that file gone
+  // or torn no host command runs, so setup again cannot help. SKIPPED with Bun's own reinstall of the host, the shim's line,
+  // nothing written. Text as bun_shim_impl.rs prints it (FailReason ShimNotFound, CouldNotReadShim, InvalidShimBounds).
+  const BUN_SHIM = (reason) => [`error: ${reason}`, "", "Bun failed to remap this bin to its proper location within node_modules.",
+    "This is an indication of a corrupted node_modules directory.", "", "Please run 'bun install --force' in the project root and try",
+    "it again. If this message persists, please open an issue:", "https://github.com/oven-sh/bun/issues", ""].join("\r\n");
+  for (const [agent, bin, fix, reason, file] of [
+    ["opencode", "opencode", "bun add -g opencode-ai@latest", "could not find bin metadata file", path.join(".config", "opencode", "opencode.json")],
+    ["opencode", "opencode", "bun add -g opencode-ai@latest", "bin metadata is corrupt (bounds)", path.join(".config", "opencode", "opencode.json")],
+    ["codex", "codex", "bun add -g @openai/codex@latest", "could not read bin metadata", path.join(".codex", "config.toml")],
+  ]) {
+    test(`[#1609] D-1609-BUN-SHIM-1: setup and doctor: a ${bin} whose Bun bin shim says "${reason}" is SKIPPED with ${fix}, nothing written`, SKIP_SH_1413, async (t) => {
+      const s = sandbox(t);
+      const f = path.join(s.root, `${bin}.shim`);
+      writeFileSync(f, BUN_SHIM(reason));
+      fakeBin(s.root, bin, `cat "${f}" >&2; exit 1`);
+      const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: [agent], runId: "r" });
+      const a = res.agents[0];
+      assert.equal(a.status, "SKIPPED", JSON.stringify(a, null, 2));
+      assert.equal(a.rolledBack, undefined, JSON.stringify(a, null, 2));
+      assert.equal(a.reason, `host broken: run ${fix} (error: ${reason})`);
+      assert.equal(a.fix, undefined, `no setup fix line, setup again would loop: ${a.fix}`);
+      assert.equal(res.exitCode, 0);
+      assert.equal(existsSync(path.join(s.home, file)), false, "nothing written for a host that cannot start");
+      const doc = await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: [agent] });
+      assert.equal(doc.agents[0].status, "SKIPPED", JSON.stringify(doc.agents[0], null, 2));
+      assert.equal(doc.agents[0].reason, `host broken: run ${fix} (error: ${reason})`);
+    });
+  }
+
   // #1475 (Windows, node 24.20.0, @openai/codex 0.175.0, @google/gemini-cli 0.73.0): setup said "codex FAIL list: codex
   // mcp get context-mode --json does not find context-mode: file:///C:/.../codex.js:108 throw new Error( ^ (rolled back)"
   // and "gemini FAIL gemini extensions link <pkg> --consent exited 1: node:internal/modules/cjs/loader:1568 ...", each
