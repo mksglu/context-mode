@@ -1257,6 +1257,53 @@ describe("ADR-0007 call shape on every host", () => {
     }
   });
 
+  // #1614 D-1614-JOURNAL-WAIT-1: the reply waited on its own journal row with no clock, so a writer thread stuck in its
+  // COMMIT (a stalled disk, a wedged worker) left the call unanswered and its computed reply lost. The preload stands in
+  // for that writer: the COMMIT of the ctx_index row sleeps 20 s. The reply goes out once the bound passes, unchanged,
+  // and the row still lands when the writer comes back.
+  test("[#1614] D-1614-JOURNAL-WAIT-1: a stuck journal writer bounds the reply wait; the reply is intact and the row lands later", { timeout: 90000 }, async (t) => {
+    const work = join(root, "journal-stall");
+    mkdirSync(work);
+    execFileSync("git", ["init", "-q", work]);
+    const STALL_MS = 20000;
+    const preload = join(root, "stuck-journal-commit.mjs");
+    writeFileSync(preload, [
+      "import { DatabaseSync, StatementSync } from 'node:sqlite';",
+      "let row = false;",
+      "const nap = new Int32Array(new SharedArrayBuffer(4));",
+      "const run = StatementSync.prototype.run;",
+      "StatementSync.prototype.run = function (...a) { if (this.sourceSQL.startsWith('INSERT INTO events') && a[4] === 'ctx_index') row = true; return run.apply(this, a); };",
+      "const exec = DatabaseSync.prototype.exec;",
+      `DatabaseSync.prototype.exec = function (sql) { if (row && sql === 'COMMIT') { row = false; Atomics.wait(nap, 0, 0, ${STALL_MS}); } return exec.call(this, sql); };`,
+    ].join("\n"));
+    const env = { HOME: root, USERPROFILE: root, NODE_OPTIONS: "--import=" + pathToFileURL(preload).href };
+    const projects = join(root, ".context-mode", "projects");
+    const had = existsSync(projects) ? readdirSync(projects) : [];
+    const client = spawnBundle(join(bundleDir, "server.mjs"), env, ["--agent", "opencode"], { cwd: work });
+    t.after(() => client.kill());
+    await client.request("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "journal-stall", version: "0" } });
+    const t0 = Date.now();
+    const r = await client.request("tools/call", { name: "ctx_index", arguments: { content: "JOURNAL_STALL_CANARY value=1614", source: "stall" } });
+    const ms = Date.now() - t0;
+    assert.notEqual(r.isError, true, r.content[0].text);
+    assert.ok(r.content[0].text.startsWith("Indexed 1 source(s)"), r.content[0].text);
+    const BOUND_MS = 2 * C.DB_TIMEOUT_MS; // past twice SQLite's busy wait the writer is stuck, not busy
+    assert.ok(ms >= BOUND_MS - 500 && ms < STALL_MS - 2000, `the reply waits the bound, not the stuck COMMIT: ${ms} ms`);
+    assert.equal(C.JOURNAL_REPLY_WAIT_MS, BOUND_MS);
+    const key = readdirSync(projects).filter((d) => !had.includes(d));
+    assert.equal(key.length, 1, key.join(","));
+    const { DatabaseSync } = await import("node:sqlite");
+    let n = 0;
+    for (const end = Date.now() + STALL_MS + 15000; n === 0 && Date.now() < end; await new Promise((res) => setTimeout(res, 250))) {
+      const db = new DatabaseSync(join(projects, key[0], "context.db"), { readOnly: true });
+      try { n = db.prepare("SELECT count(*) AS n FROM events WHERE tool = 'ctx_index'").get().n; } finally { db.close(); }
+    }
+    assert.equal(n, 1, "the row lands when the writer comes back");
+    const again = await client.request("tools/call", { name: "ctx_search", arguments: { queries: ["JOURNAL_STALL_CANARY"] } });
+    assert.ok(again.content[0].text.includes("value=1614"), again.content[0].text);
+    await client.close();
+  });
+
   // D-ORPHAN-WAL-1 (tester, published next.34): "With the main DB deliberately removed and WAL left, doctor just repeats
   // 'run ctx_doctor'." A server is killed with rows still in its WAL, then only context.db goes away.
   async function orphanProject(name) {
