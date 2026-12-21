@@ -228,6 +228,8 @@ A promise that resolves (never rejects — see Error cases) to:
 
 ### Error cases
 
+D-1611-COLLECT-BOUND-1 (#1611): stdout + stderr are kept up to `maxBytes` (default `COLLECT_MAX_BYTES`, V8's longest string, 536870888 B). The chunk that passes it kills the tree and drops what was kept, so the run resolves `killed: "output"` with empty buffers; ctx_execute, ctx_batch and run.mjs answer `OUTPUT_TOO_LARGE` in one line. Past that size no output can be decoded or indexed, so nothing that worked before is lost.
+
 `runProcess` never rejects. All failure classes (spawn error, timeout, cancel) resolve with a tagged result (step 6/7) so the caller always has one code path (`await runProcess(...)`, then branch on `.killed`/`.exitCode`), matching 00 rule P1 ("one path, no fallback chains"). The caller is responsible for turning `killed: "timeout"` into the `TIMEOUT` error text (`errors.ts`: `` `Timed out after <ms> ms. Fix: pass background: true.` ``) and `exitCode !== 0` for a non-grep tool into whatever that tool's own exit-class rule says (GP4: "grep exit 1 is not an error" is a caller-side rule, not enforced here).
 
 | Error case | Caller-side text |

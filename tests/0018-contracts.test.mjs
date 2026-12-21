@@ -99,7 +99,7 @@ describe("ADR-0018: contracts (concurrent)", { concurrency: CONC }, () => {
 
     const VARS = {
       NODE_TOO_OLD: { v: "22.1.0", file: "/opt/node22/bin/node" }, NO_SQLITE: {}, DB_GONE: {}, NO_PROJECT: { kind: "spawn-cwd" },
-      UNKNOWN_FIELD: { f: "query" }, TIMEOUT: { ms: 600000 }, NO_RUNTIME: { lang: "python" },
+      UNKNOWN_FIELD: { f: "query" }, TIMEOUT: { ms: 600000 }, OUTPUT_TOO_LARGE: { bytes: 536870888 }, NO_RUNTIME: { lang: "python" },
       NO_GIT_BASH: {}, FETCH_FAILED: { code: "ENOTFOUND" }, SSRF: { host: "127.0.0.1" }, OUTSIDE_ROOT: { p: "/etc/passwd", root: "/repo" },
       INVALID_ARGS: { field: "offset", action: "drop offset with sort:\"timeline\"" }, ONE_OF_INPUT: { names: "code, file" },
       SPAWN_FAILED: { detail: "ENOENT" }, KILLED_BY_SIGNAL: { sig: "SIGKILL" },
@@ -115,6 +115,7 @@ describe("ADR-0018: contracts (concurrent)", { concurrency: CONC }, () => {
       NO_PROJECT: "Project source spawn-cwd is missing. Fix: run ctx_doctor.",
       UNKNOWN_FIELD: 'Unknown field "query". Fix: use "queries".',
       TIMEOUT: "Timed out after 600000 ms. Fix: pass background: true.",
+      OUTPUT_TOO_LARGE: "Output passed 536870888 bytes, more than one call can index; the command was stopped. Fix: write the output to a file and read it in parts.", // #1611
       NO_RUNTIME: "No python runtime on PATH. Fix: install it or pick another language.",
       NO_GIT_BASH: "Git Bash not found. Fix: install Git for Windows.",
       FETCH_FAILED: "Fetch failed: ENOTFOUND. Fix: check the URL or proxy.",
@@ -136,8 +137,8 @@ describe("ADR-0018: contracts (concurrent)", { concurrency: CONC }, () => {
       CONFIG_PARSE_FAILED: "codex config at /home/u/.codex/config.toml did not parse as toml. Fix: fix the syntax error and re-run ctx_upgrade.",
     };
 
-    test("ERROR_TEXT has exactly the 23 codes (KILLED_BY_SIGNAL #1605, STORE_MIGRATING #1597), each one line with '. Fix: ' (A-C6, impl/07 A-T2)", () => {
-      assert.equal(Object.keys(ERROR_TEXT).length, 23);
+    test("ERROR_TEXT has exactly the 24 codes (KILLED_BY_SIGNAL #1605, STORE_MIGRATING #1597, OUTPUT_TOO_LARGE #1611), each one line with '. Fix: ' (A-C6, impl/07 A-T2)", () => {
+      assert.equal(Object.keys(ERROR_TEXT).length, 24);
       assert.deepEqual(Object.keys(ERROR_TEXT).sort(), Object.keys(EXPECTED).sort());
       assert.ok(Object.isFrozen(ERROR_TEXT));
       for (const [code, text] of Object.entries(ERROR_TEXT)) {

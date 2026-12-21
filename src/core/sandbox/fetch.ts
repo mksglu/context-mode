@@ -102,6 +102,7 @@ function baseHeaders(): Readonly<Record<string, string>> {
 // is capped, so a small compressed body cannot grow without bound.
 const ACCEPT_ENCODING = "gzip, deflate, br";
 const FETCH_DECODED_MAX_BYTES = 64 * 1024 * 1024;
+const BODY_TOO_LARGE = "ERR_BUFFER_TOO_LARGE"; // node:zlib's code past maxOutputLength; a plain body past the cap says the same
 const DEFLATE_ZLIB_CMF = 0x78; // RFC 1950: a zlib stream starts with CMF 0x78 (deflate, 32K window); else raw deflate
 function decodeOne(body: Buffer, coding: string): Buffer {
   // node:zlib only when a body is encoded: a static import costs every server start about 2 ms.
@@ -405,10 +406,19 @@ function request(u: URL, conn: Target, proxy: Proxy | undefined, signal: AbortSi
   });
 }
 
+// #1611 D-1611-COLLECT-BOUND-1: a plain body has the bound a compressed one has decoded (FETCH_DECODED_MAX_BYTES), and the
+// same line; past it the socket is closed and nothing is kept.
 function readBody(res: http.IncomingMessage): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const parts: Buffer[] = [];
-    res.on("data", (b: Buffer) => parts.push(b));
+    let size = 0;
+    res.on("data", (b: Buffer) => {
+      size += b.length;
+      if (size <= FETCH_DECODED_MAX_BYTES) return void parts.push(b);
+      parts.length = 0;
+      reject(fail(BODY_TOO_LARGE));
+      res.destroy();
+    });
     res.on("end", () => resolve(Buffer.concat(parts)));
     res.on("error", (err) => reject(fail(causeCode(err))));
     res.on("aborted", () => reject(fail("ECONNRESET")));

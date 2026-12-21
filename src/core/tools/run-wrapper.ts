@@ -10,6 +10,7 @@ import { constants as osConstants } from "node:os";
 import { dirname, join } from "node:path";
 import { getAdapter } from "../../adapters/table.ts";
 import {
+  COLLECT_MAX_BYTES,
   EXEC_TIMEOUT_MS,
   OUTPUT_CAP,
   PARSE_ERROR_DENY_LINE,
@@ -155,6 +156,7 @@ export async function runWrapperMain(argv: string[], env: NodeJS.ProcessEnv): Pr
     });
     // Step 11.
     if (r.killed === "timeout") return exit(RUN_TIMEOUT_EXIT, new CtxError("TIMEOUT", { ms: EXEC_TIMEOUT_MS }).toLine() + "\n", "");
+    if (r.killed === "output") return exit(RUN_FAIL_EXIT, new CtxError("OUTPUT_TOO_LARGE", { bytes: COLLECT_MAX_BYTES }).toLine() + "\n", ""); // #1611
     // D-1613-RUN-CANCEL-1: a cancelled run reports the output so far, with the shell's code for the signal.
     const exitCode = r.killed === "cancel" ? cancel.code() ?? null : r.exitCode;
     if (exitCode === null) throw new CtxError("SPAWN_FAILED", { detail: runtime + " gave no exit code in " + cwd });

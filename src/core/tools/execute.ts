@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, parse, resolve } from "node:path";
 import { z } from "zod/v4";
 import {
-  BACKGROUND_HOLD_NOTE, BACKGROUND_REPLY_PREFIX, CANCELLED_LINE, EXEC_LANGUAGES, EXEC_PREVIEW_BYTES, EXEC_TIMEOUT_MS, OUTPUT_CAP, SHELL_FAMILY, SOURCE_LABEL_MAX_CHARS,
+  BACKGROUND_HOLD_NOTE, BACKGROUND_REPLY_PREFIX, CANCELLED_LINE, COLLECT_MAX_BYTES, EXEC_LANGUAGES, EXEC_PREVIEW_BYTES, EXEC_TIMEOUT_MS, OUTPUT_CAP, SHELL_FAMILY, SOURCE_LABEL_MAX_CHARS,
 } from "../contracts/constants.ts";
 import { CtxError, formatError } from "../contracts/errors.ts";
 import type { ExecuteInput, JournalFacts, ToolContext, ToolReply } from "../contracts/types.ts";
@@ -229,6 +229,7 @@ async function handler(raw: ExecuteInput, ctx: ToolContext): Promise<ToolReply> 
     const r = await runProcess(argv, { cwd, env, signal: ctx.signal, timeoutMs });
     if (r.killed === "timeout") return fail(new CtxError("TIMEOUT", { ms: timeoutMs }).toLine(), journal);
     if (r.killed === "cancel") return fail(CANCELLED_LINE, journal);
+    if (r.killed === "output") return fail(formatError("OUTPUT_TOO_LARGE", { bytes: COLLECT_MAX_BYTES }), journal); // #1611
     // D-M2-T10-4: no exit code = the process did not start (deleted cwd, runtime gone) or died by an
     // outside signal. One line, no fallback directory.
     if (r.exitSignal !== undefined) return fail(formatError("KILLED_BY_SIGNAL", { sig: r.exitSignal }), journal); // #1605

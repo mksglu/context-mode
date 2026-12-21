@@ -5,7 +5,7 @@
 // D-M2-T11-1, D-M2-R4-1 (ingest byte budget, #961).
 import { z } from "zod/v4";
 import {
-  CANCELLED_LINE, ECHO_MAX_BYTES, EXEC_TIMEOUT_MS, INDEX_WRITE_CHUNK, OUTPUT_CAP, RETENTION_SIZE_CAP_BYTES, SEARCH_PAGE_SIZE,
+  CANCELLED_LINE, COLLECT_MAX_BYTES, ECHO_MAX_BYTES, EXEC_TIMEOUT_MS, INDEX_WRITE_CHUNK, OUTPUT_CAP, RETENTION_SIZE_CAP_BYTES, SEARCH_PAGE_SIZE,
 } from "../contracts/constants.ts";
 import { CtxError, formatError } from "../contracts/errors.ts";
 import type { BatchInput, Chunk, DbHandle, ToolContext, ToolReply } from "../contracts/types.ts";
@@ -94,6 +94,7 @@ async function runCommand(cmd: string, shell: string | null, ctx: ToolContext, d
   });
   if (r.killed === "timeout") return stoppedAt(cmd, formatError("TIMEOUT", { ms: boundMs }));
   if (r.killed === "cancel") return stoppedAt(cmd, CANCELLED_LINE);
+  if (r.killed === "output") return stoppedAt(cmd, formatError("OUTPUT_TOO_LARGE", { bytes: COLLECT_MAX_BYTES })); // #1611
   // #1605 D-1605-BATCH-SIGNAL-1: a shell that started and a signal ended is not a spawn failure.
   if (r.exitSignal !== undefined) return stoppedAt(cmd, formatError("KILLED_BY_SIGNAL", { sig: r.exitSignal }));
   if (r.exitCode === null && r.stdout.length === 0 && r.stderr.length === 0) {

@@ -159,6 +159,10 @@ export const SOURCE_HANDLE_MAX_DIGITS = 10;
 
 // Time budgets (ms)
 export const EXEC_TIMEOUT_MS = 600000; // S-TIMEOUT, Q8: default and max
+// #1611 D-1611-COLLECT-BOUND-1: the most output (stdout + stderr) one runProcess call keeps. It is V8's longest string
+// (buffer.constants.MAX_STRING_LENGTH on 64-bit Node 24): past it no output can be decoded, indexed or searched, so a
+// call that held it all failed at toString anyway. Fixed engine fact, not a tunable.
+export const COLLECT_MAX_BYTES = 536870888;
 export const KILL_GRACE_MS = 1000; // GP4
 // D-1337-EXIT-SETTLE-1 (#1337): after the child exits, runProcess waits this long for the pipes to end; each data chunk restarts it.
 export const PIPE_EOF_GRACE_MS = 250;
