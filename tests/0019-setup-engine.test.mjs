@@ -1027,6 +1027,33 @@ exit 0`);
     assert.equal(res.agents[0].status, "PASS", JSON.stringify(res.agents[0], null, 2));
   });
 
+  // #1607 D-1607-JSONC-HOOKFILE-1: Gemini and Qwen read settings.json as JSONC (comments, trailing commas), as their gates
+  // here do. Setup read it with JSON.parse, so a commented file was "does not parse" and the v1 hook cleanup never ran.
+  // Setup now parses and edits these two files as JSONC: the v1 hook goes, the comment and the user's keys stay.
+  for (const agent of ["gemini", "qwen"]) {
+    test(`[#1607] D-1607-JSONC-HOOKFILE-1 setup: a ${agent} settings.json with a comment and a trailing comma loses its v1 hook and keeps the comment`, { skip: process.platform === "win32" && "fake agent binaries are sh scripts" }, async (t) => {
+      const s = sandbox(t);
+      const state = path.join(s.root, `${agent}.state`);
+      fakeBin(s.root, agent, `case "$1 $2" in
+  "extensions list") if [ -f "${state}" ]; then echo "context-mode (2.0.0)"; fi ;;
+  "extensions link") cat >/dev/null; touch "${state}" ;;
+esac
+exit 0`);
+      const file = path.join(s.home, `.${agent}`, "settings.json");
+      mkdirSync(path.dirname(file), { recursive: true });
+      const text = `{\n  // my theme\n  "theme": "dark",\n  "hooks": {\n    "BeforeTool": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "context-mode hook ${agent} beforetool" }] }],\n  },\n}\n`;
+      writeFileSync(file, text);
+      const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: [agent], runId: "r" });
+      assert.equal(res.agents[0].status, "PASS", JSON.stringify(res.agents[0], null, 2));
+      const after = readFileSync(file, "utf8");
+      assert.ok(!after.includes("context-mode hook"), after);
+      assert.ok(after.includes("// my theme") && after.includes('"theme": "dark"'), after);
+      const rm = runRemove({ home: s.home, env: s.env });
+      assert.equal(rm.exitCode, 0, JSON.stringify(rm, null, 2));
+      assert.equal(readFileSync(file, "utf8"), text, "remove gives the file back byte for byte");
+    });
+  }
+
   // D-HF-OPENCODE-LIST-1: with our plugin entry in opencode.json, OpenCode 1.19.4 first installs @opencode-ai/plugin
   // (30-60 s, network) before `mcp list` prints, so the 10 s list check timed out and setup rolled back on a fresh
   // HOME. `mcp list --pure` (run without external plugins) lists the MCP servers without that install.
