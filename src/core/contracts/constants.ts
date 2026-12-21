@@ -992,7 +992,7 @@ export const UPGRADE_DATA_DELETED = "user data deleted"; // uninstall step 4 wit
 // No agent clones a branch: the agent's own updater (or npm for the setup-route agents) fetches the latest release.
 export const UPGRADE_HOST_COMMAND: Readonly<Record<AgentId, string>> = Object.freeze({
   "claude-code": "claude plugin marketplace update context-mode && claude plugin update context-mode@context-mode",
-  codex: "codex plugin marketplace upgrade context-mode",
+  codex: "codex plugin marketplace upgrade context-mode && context-mode setup --agents codex", // #1599: setup writes the hook trust Codex asks again
   gemini: "gemini extensions update context-mode",
   qwen: "qwen extensions update context-mode",
   pi: "pi update --extensions",
@@ -1001,8 +1001,12 @@ export const UPGRADE_HOST_COMMAND: Readonly<Record<AgentId, string>> = Object.fr
   "copilot-cli": "npm i -g context-mode && context-mode setup --agents copilot-cli",
   vscode: "npm i -g context-mode && context-mode setup --agents vscode",
   kiro: "npm i -g context-mode && context-mode setup --agents kiro",
-  zcode: "npm i -g context-mode && context-mode setup --agents zcode",
+  zcode: "zcode plugins update context-mode@context-mode", // #1598: the marketplace plugin ZCode loads
 });
+/** #1598 #1599: the npm route of an agent whose table entry is its plugin update (a bundle in no plugins/cache dir). */
+export const NPM_ROUTE_UPDATE = (agent: string): string => `npm i -g context-mode && context-mode setup --agents ${agent}`;
+/** #1598 #1599: the agents whose update command follows the running bundle: plugin cache, else the npm route. */
+export const PLUGIN_ROUTE_AGENTS: ReadonlySet<string> = new Set(["codex", "zcode"]);
 // D-RELEASE-COMMENT-CLI-1: the update of the context-mode CLI itself (setup, doctor and their issue reports run from it).
 export const CLI_UPDATE_COMMAND = "npm i -g context-mode";
 // D-1482-OC1-UPDATE-1 (#1482): OpenCode 1.19 (opencode-ai 1.19.6) updates a plugin with `plugin <module> --global --force`;

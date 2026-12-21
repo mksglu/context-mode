@@ -60,7 +60,7 @@ function pluginRootRow(adapter: AdapterRow, env: NodeJS.ProcessEnv): UpgradeChan
 }
 
 function hostRow(adapter: AdapterRow, env: NodeJS.ProcessEnv, hostMajor: number | undefined): UpgradeChangeRow {
-  return row(UPGRADE_HOST_AREA, "", hostUpdateCommand(adapter.id, env, process.platform, hostMajor)); // #1338: the profile words come from one function, shared with doctor D1
+  return row(UPGRADE_HOST_AREA, "", hostUpdateCommand(adapter.id, env, process.platform, hostMajor, bundleDir())); // #1338: the profile words come from one function, shared with doctor D1
 }
 
 // Steps 4-7. Step 4 is the agent's own update command (the user runs it); step 5 rewrites only context-mode's own
