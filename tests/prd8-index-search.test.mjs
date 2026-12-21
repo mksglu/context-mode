@@ -1478,6 +1478,37 @@ describe("PRD-v2 section 8: stage 1 (concurrent)", { concurrency: CONC }, () => 
         }
       });
 
+      // #1596 D-1596-TOKEN-CUT-1: a single line over MAX_CHUNK_BYTES was cut at a code point, so a token across the cut
+      // was whole in no chunk and its full spelling had no hit. The cut stays (the ordered read rebuilds the text from the
+      // chunk sizes); the chunk before it carries the whole token in its title, which both FTS tables index.
+      test("[#1596] D-1596-TOKEN-CUT-1: a token across the 4096-byte cut is whole in one chunk and found by its full spelling", async () => {
+        const { db, root, project } = await freshDb("1596".repeat(4));
+        try {
+          const token = "zqxjkvbnmstraddlepqrstuvwx";
+          const head = "word ".repeat(Math.floor((C.MAX_CHUNK_BYTES - 18) / 5));
+          const pad = "a".repeat(C.MAX_CHUNK_BYTES - 18 - head.length);
+          const text = head + pad + " " + token + " tail words after the token";
+          const chunks = chunkText(text, "text");
+          assert.equal(chunks.map((c) => c.text).join(""), text, "the chunks partition the text");
+          for (const c of chunks) assert.ok(c.bytes <= C.MAX_CHUNK_BYTES && c.bytes === Buffer.byteLength(c.text), String(c.bytes));
+          assert.deepEqual(chunks.map((c) => c.title), [token, undefined], "the chunk before the cut names the token");
+          assert.ok(!chunks[0].text.includes(token) && chunks[0].text.endsWith(token.slice(0, 17)), "the cut stays where it was");
+          const id = ftsInsert(db, src({ sessionId: "s1", worktree: project.worktree }), chunks);
+          assert.deepEqual(ftsQuery(db, token, "session", project, "s1", 10, 0).map((h) => h.sourceId), [id]);
+          assert.deepEqual(ftsQuery(db, token.slice(3, 22), "session", project, "s1", 10, 0).map((h) => h.sourceId), [id], "the trigram pass finds a part across the cut");
+          assert.deepEqual(chunkText("x".repeat(C.MAX_CHUNK_BYTES - 1) + " y", "text").map((c) => c.title), [undefined, undefined], "a cut between two words names no token");
+          const long = "b".repeat(C.MAX_CHUNK_BYTES + 100);
+          const cut = chunkText(long, "text");
+          assert.equal(cut.map((c) => c.text).join(""), long, "a token longer than a chunk is still cut, nothing lost");
+          assert.ok(cut.every((c) => c.bytes <= C.MAX_CHUNK_BYTES));
+          const small = chunkText("x ".repeat(100) + "c".repeat(5000), "text", 48);
+          assert.equal(small.map((c) => c.text).join(""), "x ".repeat(100) + "c".repeat(5000));
+        } finally {
+          closeDb(db);
+          rmSync(root, { recursive: true, force: true });
+        }
+      });
+
       test("ftsQuery and rankTexts treat a NUL character as a word break, never an FTS5 error (D-SEARCH-6)", async () => {
         const { db, root, project } = await freshDb("9a".repeat(8));
         try {
@@ -2740,7 +2771,9 @@ describe("PRD-v2 section 8: stage 1 (concurrent)", { concurrency: CONC }, () => 
           await ctxIndex.handler({ content: ORDERED_LINES + "\n" + Array.from({ length: 700 }, (_, i) => "w" + i).join(" "), source: "ordered-log" }, c);
           const golden = [
             [{ queries: ["ORDLINE 0417 closed"], source: "ordered-log" }, 2527, "a39e8368b94e984731ea3a6e7eaeb6ca3e71ab26df9d8af5bf5018d0164ea7be"],
-            [{ queries: ["ORDLINE 0417 closed"], source: "ordered-log", offset: 3 }, 4096, "d0693d360cbe140aac0d6d925eafd814c2310f8e6a44f9cc56e19ae734818564"],
+            // #1596 D-1596-TOKEN-CUT-1: the chunks cut inside a word carry that word in their title, so two equal hits of
+            // page 2 (#1 and #5) swap places; same hits, same 4096 B.
+            [{ queries: ["ORDLINE 0417 closed"], source: "ordered-log", offset: 3 }, 4096, "c79d3bf76deacd7200b0b615207c2df4cdde2f13b31a85b0754f8dbf4cb3a294"],
             [{ queries: ["ORDLINE 0417 closed", "w650"] }, 2980, "9dcef037516b4b262a491051f256bf375113eb0342a6f278218357e6e7b69833"],
           ];
           for (const [args, size, hash] of golden) {
