@@ -27,8 +27,6 @@
     "fts5",
     "pi-package"
   ],
-  "mcpServers": "./.codex-plugin/mcp.json",
-  "hooks": "./.codex-plugin/hooks.json",
   "skills": "./skills/",
   "interface": {
     "displayName": "context-mode",

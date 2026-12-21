@@ -27,13 +27,5 @@
     "fts5",
     "pi-package"
   ],
-  "mcpServers": {
-    "context-mode": {
-      "command": "node",
-      "args": [
-        "${CLAUDE_PLUGIN_ROOT}/start.mjs"
-      ]
-    }
-  },
   "skills": "./skills/"
 }
