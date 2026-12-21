@@ -2110,7 +2110,21 @@ exit 0`);
     chmodSync(path.join(d, name), 0o755);
     return { ...s.env, PATH: [d, s.env.PATH].join(path.delimiter) };
   };
+  // #1622 D-1622-HOST-BROKEN-CLAUDE-PI-1: claude and pi launch through npm like codex/qwen/gemini. @anthropic-ai/claude-code
+  // 2.x ships bin/claude.exe as a placeholder that its postinstall (install.cjs) replaces with the native binary; with the
+  // script skipped (npm 12 skips install scripts) the placeholder prints the text below to stderr and exits 126, its own
+  // fix line names --allow-scripts. pi 1.x runs node on dist/bundle/cli.js: a gone entry file is Node's CJS stop, a bundle
+  // that imports a package that is gone the ESM one. Claude text as the 2.1.351 tarball's placeholder holds it.
+  const CLAUDE_NO_NATIVE = (eol) => ["Error: claude native binary not installed.", "",
+    "Claude Code's install script didn't run, or the binary wasn't downloaded.", "npm 12 and later skip install scripts by default. If your organization",
+    "restricts install scripts, ask before you run these commands.", "", "For a global npm install, close Claude Code and reinstall the latest version:",
+    "  npm i -g @anthropic-ai/claude-code --allow-scripts=@anthropic-ai/claude-code", ""].join(eol);
+  const PI_JS = "C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\@earendil-works\\pi-coding-agent\\dist\\bundle\\cli.js";
   const HOST_NO_START = [
+    ["#1622", "pi", ["npm", "bin"], "\r\n", CJS_NO_ENTRY("\r\n", PI_JS, "v24.22.1"),
+      "npm install -g @earendil-works/pi-coding-agent@latest", `Cannot find module '${PI_JS}'`, [".pi"]],
+    ["#1622", "pi", ["home", ".bun", "bin"], "\n", ESM_NO_PACKAGE("\n", "/home/u/.bun/install/global/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"),
+      "bun add -g @earendil-works/pi-coding-agent@latest", "Cannot find package 'get-ripgrep'", [".pi"]],
     ["#1496", "codex", ["npm", "bin"], "\r\n", CJS_NO_ENTRY("\r\n", "C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\bin\\codex.js", "v26.15.0"),
       "npm install -g @openai/codex@latest", "Cannot find module 'C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\bin\\codex.js'", [".codex", "config.toml"]],
     ["#1492", "qwen", ["npm", "bin"], "\r\n", CJS_NO_ENTRY("\r\n", "C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\@qwen-code\\qwen-code\\dist\\index.js", "v26.13.0"),
@@ -2123,7 +2137,7 @@ exit 0`);
       "npm install -g @openai/codex@latest", `Error: spawn ${CODEX_DARWIN_BIN} ENOENT`, [".codex", "config.toml"]],
   ];
   for (const [issue, id, dir, eol, text, fix, cause, written] of HOST_NO_START) {
-    test(`[${issue}] setup and doctor: a ${id} that Node stops before it runs (${dir.join("/")}) is SKIPPED with ${fix} and the host's own line, nothing written (D-SETUP-HOST-BROKEN-1)`, SKIP_SH_1413, async (t) => {
+    test(`[${issue}] setup and doctor: a ${id} that Node stops before it runs (${dir.join("/")}, ${cause.slice(0, 40)}) is SKIPPED with ${fix} and the host's own line, nothing written (D-SETUP-HOST-BROKEN-1)`, SKIP_SH_1413, async (t) => {
       const s = sandbox(t);
       const log = path.join(s.root, `${id}.log`);
       const env = crashAt(s, dir, id, log, text);
@@ -2139,6 +2153,29 @@ exit 0`);
       const doc = await runDoctor({ home: s.home, pkgDir: s.pkgDir, env, agents: [id] });
       assert.equal(doc.agents[0].status, "SKIPPED", JSON.stringify(doc.agents[0], null, 2));
       assert.ok(doc.agents[0].reason.startsWith(`host broken: run ${fix}`), doc.agents[0].reason);
+    });
+  }
+
+  for (const [eol, variant] of [["\n", "LF"], ["\r\n", "CRLF"]]) {
+    test(`[#1622] D-1622-HOST-BROKEN-CLAUDE-PI-1: setup and doctor: a Claude Code whose bin/claude.exe is the npm placeholder (no native binary) is SKIPPED with its own reinstall line, nothing written (${variant})`, SKIP_SH_1413, async (t) => {
+      const s = sandbox(t);
+      const crash = path.join(s.root, "claude.crash");
+      writeFileSync(crash, CLAUDE_NO_NATIVE(eol));
+      const log = path.join(s.root, "claude.log");
+      fakeClaude(s.root, s.bin, `echo "$@" >> "${log}"\ncat "${crash}" >&2\nexit 126`);
+      const fix = "npm i -g @anthropic-ai/claude-code --allow-scripts=@anthropic-ai/claude-code";
+      const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["claude-code"], runId: "r" });
+      const a = res.agents[0];
+      assert.equal(a.status, "SKIPPED", JSON.stringify(a, null, 2));
+      assert.equal(a.rolledBack, undefined, JSON.stringify(a, null, 2));
+      assert.equal(a.reason, `host broken: run ${fix} (Error: claude native binary not installed.)`);
+      assert.equal(a.fix, undefined, `no setup fix line for a host that cannot start: ${a.fix}`);
+      assert.equal(res.exitCode, 0);
+      assert.equal(readFileSync(log, "utf8").includes("plugin install"), false, `no install for a host that cannot start: ${readFileSync(log, "utf8")}`);
+      assert.equal(existsSync(path.join(s.home, ".claude")), false, "nothing written for a host that cannot start");
+      const doc = await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["claude-code"] });
+      assert.equal(doc.agents[0].status, "SKIPPED", JSON.stringify(doc.agents[0], null, 2));
+      assert.equal(doc.agents[0].reason, `host broken: run ${fix} (Error: claude native binary not installed.)`);
     });
   }
 
