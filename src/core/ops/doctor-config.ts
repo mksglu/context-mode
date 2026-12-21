@@ -21,7 +21,7 @@ import { claudeDirOf, codexDirOf, copilotDirOf, homeDirOf, kiroDirOf, ompPlugins
 import { hostText } from "./host-text.ts";
 import { detectV1, opencodeBareLoadsV1, type V1Scope } from "./detect-v1.ts";
 import { hostConfigValueAt, isNodeCommand, mergeOwnEntries, opencodeConfigFile, opencodePluginFile, parseHostConfig, readHostConfig } from "./host-config.ts";
-import { marketplaceChoice, resolvePluginRoot } from "./plugin-root.ts";
+import { loadedPluginRoot, marketplaceChoice } from "./plugin-root.ts";
 import { ownBundleDir } from "./bundle-dir.ts";
 import { piInstalledIn } from "../../setup/pi-gate.ts";
 import { compareVersions } from "./doctor-env.ts";
@@ -377,7 +377,7 @@ function mcpWrong(row: AdapterRow, home: string, env: NodeJS.ProcessEnv, worktre
   const file = mcpFile(row, home, env);
   try {
     if (file === null) {
-      resolvePluginRoot(row, env, worktree);
+      loadedPluginRoot(row, env, worktree);
       return false;
     }
     if (row.id === "opencode") return !opencodeListed(file, worktree, opencodeBareLoadsV1(opencodeCacheDirOf(env, home)), seen);
@@ -392,7 +392,8 @@ function mcpWrong(row: AdapterRow, home: string, env: NodeJS.ProcessEnv, worktre
 /** Parts of the hook block that differ from the row: entries/matcher, or timeout (D-M5-D2-2). */
 /** The host file that holds our hook entries (impl/10 §1.5); throws when the plugin root is unknown. */
 function hookFile(row: AdapterRow, spec: NonNullable<(typeof HOOK_HOST_FILE)[AgentId]>, home: string, env: NodeJS.ProcessEnv, worktree: string): string {
-  const root = spec.root === "plugin" ? resolvePluginRoot(row, env, worktree) : spec.root === "home" ? home : worktree;
+  // #1624 D-1624-LINKED-EXT-1: a linked extension's hook file is in the link source, where the host loads it.
+  const root = spec.root === "plugin" ? loadedPluginRoot(row, env, worktree) : spec.root === "home" ? home : worktree;
   const native = row.id === "codex" ? codexNativeDir(env, home) : null;
   const file = native !== null ? join(native, CODEX_PLUGIN_HOOKS_FILE) // D-C166-NATIVE-CWD-1: the plugin's own hook file
       : row.id === "codex" ? join(codexDirOf(env, home), HOOKS_JSON_FILE) // D-N6-CODEX-HOME-2
@@ -641,7 +642,7 @@ export function configPaths(row: AdapterRow, env: NodeJS.ProcessEnv, worktree: s
   }
   if (spec !== null && spec.root === "plugin" || row.installMode === "marketplace" || row.installMode === "plugin") {
     try {
-      out.push({ label: "plugin root", path: resolvePluginRoot(row, env, worktree) });
+      out.push({ label: "plugin root", path: loadedPluginRoot(row, env, worktree) });
     } catch (err) {
       out.push({ label: "plugin root", path: err instanceof Error ? err.message : String(err) });
     }

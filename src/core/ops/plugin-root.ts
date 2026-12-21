@@ -218,3 +218,36 @@ export function resolvePluginRoot(adapter: RootInput, env: NodeJS.ProcessEnv, wo
     throw missing(adapter.id, path);
   }
 }
+
+/** #1624 D-1624-LINKED-EXT-1: `gemini|qwen extensions link <pkg>` (D-INST-1) keeps only this record in the extension dir,
+ *  { source: <pkg>, type: "link" }, and the host loads the extension from source. */
+const LINK_RECORD_SUFFIX = "-extension-install.json";
+const LINK_TYPE = "link";
+
+/** The source a link record names, or undefined when the dir holds no link record. */
+function linkSource(root: string, id: string): string | undefined {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(hostText(readFileSync(join(root, "." + id + LINK_RECORD_SUFFIX), "utf8")));
+  } catch {
+    return undefined;
+  }
+  if (typeof doc !== "object" || doc === null) return undefined;
+  const { type, source } = doc as Record<string, unknown>;
+  return type === LINK_TYPE && typeof source === "string" && source !== "" ? source : undefined;
+}
+
+/** #1624 D-1624-LINKED-EXT-1: the dir the host loads the plugin from, for reads (doctor D3, ctx_upgrade step 0). A linked
+ *  extension: the realpath of its source; any other install: resolvePluginRoot. Uninstall keeps resolvePluginRoot: it
+ *  removes the link dir, never the package the link names. */
+export function loadedPluginRoot(adapter: RootInput, env: NodeJS.ProcessEnv, worktree?: string): string {
+  const root = resolvePluginRoot(adapter, env, worktree);
+  if (adapter.installMode !== "extension") return root;
+  const source = linkSource(root, adapter.id);
+  if (source === undefined) return root;
+  try {
+    return realpathSync.native(source);
+  } catch {
+    throw missing(adapter.id, source);
+  }
+}
