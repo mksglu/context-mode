@@ -3684,8 +3684,9 @@ async function withDns(map, fn) {
     // A function map answers any name (it may throw a DNS error or never settle); an object map answers exact names.
     const address = typeof map === "function" ? await map(name) : map[name];
     if (address === undefined) return prev.call(dns.promises, name, opts);
-    const r = { address, family: address.includes(":") ? 6 : 4 };
-    return opts?.all ? [r] : r;
+    // An array is a dual-stack answer (#1616): every address, in order, as getaddrinfo gives them.
+    const rs = (Array.isArray(address) ? address : [address]).map((a) => ({ address: a, family: a.includes(":") ? 6 : 4 }));
+    return opts?.all ? rs : rs[0];
   };
   syncBuiltinESMExports();
   try { return await fn(); } finally {
@@ -4478,6 +4479,50 @@ describe("PRD-v2 section 8 / safeFetch", () => {
         })));
       assert.deepEqual(p.seen, [{ method: "CONNECT", url: "github.test:443" }]);
     } finally { await p.close(); }
+  });
+
+  // ---- #1616 dual-stack Fake-IP (D-1616-FAKEIP-DUAL-STACK-1, amends D-SSRF-FAKEIP-1) ----
+  // Clash Verge / mihomo TUN with IPv6 on answers every name, the .invalid probe included, with A in 198.18.0.0/15 and
+  // AAAA in 2001:2::/48 (Clash Verge on macOS) or fc00::/18 (the mihomo and sing-box default).
+  for (const v6 of ["2001:2::", "fc00::"]) {
+    test(`[#1616] D-1616-FAKEIP-DUAL-STACK-1: a dual-stack Fake-IP resolver (A 198.18 + AAAA ${v6}/..) is detected; a name is fetched`, async () => {
+      const safe = await freshSafeFetch();
+      const fake = fakeIpDns(["198.18.2.30", v6 + "21a"], { "github.test": [FAKE_POOL_HIT, v6 + "20f"] });
+      const srv = await localServer((req, res) => res.end("dual-stack ok"));
+      try {
+        await withDns(fake.resolve, () => withRoute(FAKE_POOL_HIT, () => withEnv({}, async () => {
+          const out = await safe(`http://github.test:${srv.port}/`, AbortSignal.timeout(5000));
+          assert.equal(out.body.toString("utf8"), "dual-stack ok");
+        })));
+        assert.equal(srv.hits(), 1);
+        assert.equal(fake.seen.probes, 1);
+      } finally { await srv.close(); }
+    });
+  }
+
+  test("[#1616] D-1616-FAKEIP-DUAL-STACK-1: pool literals, ULA outside fc00::/18 and a normal resolver stay blocked", async () => {
+    // Literals in every pool are blocked even behind a Fake-IP resolver; 2001:2::/48 is IPv6 benchmarking (RFC 5180).
+    {
+      const safe = await freshSafeFetch();
+      const fake = fakeIpDns(["198.18.0.1", "2001:2::1"], { "ula.test": ["198.18.0.9", "fd00::9"], "ula18.test": "fc00:4000::1" });
+      for (const host of ["[2001:2::9]", "[fc00::9]", "[fc00:3fff::1]", "ula.test", "ula18.test"]) {
+        await withDns(fake.resolve, () => withEnv({}, () =>
+          assert.rejects(safe(`http://${host}/latest/meta-data`, AbortSignal.timeout(5000)), (err) => {
+            assert.equal(err.code, "SSRF", host);
+            return true;
+          })));
+      }
+    }
+    // NXDOMAIN, or a probe answer with an address outside every pool, is no Fake-IP resolver.
+    for (const probe of ["nxdomain", ["198.18.0.1", "fd00::1"], ["198.18.0.1", "2001:db8::1"]]) {
+      const safe = await freshSafeFetch();
+      const fake = fakeIpDns(probe, { "github.test": [FAKE_POOL_HIT, "2001:2::20f"] });
+      await withDns(fake.resolve, () => withEnv({}, () =>
+        assert.rejects(safe("http://github.test/", AbortSignal.timeout(5000)), (err) => {
+          assert.equal(err.message, blockedText("github.test"), JSON.stringify(probe));
+          return true;
+        })));
+    }
   });
 
   test("GP5/fetch-error-one-line: every failure is one line, code FETCH_FAILED or SSRF", async () => {
