@@ -237,14 +237,17 @@ function chainEdit(prior: FileEdit, text: string, changes: Change[]): void {
   }
 }
 
+const JSONC_HOOK_FILES: ReadonlySet<string> = new Set(["gemini", "qwen"]);
 /** Rewrite (D4) or drop v1 hook commands in a hooks/settings JSON file; other entries stay as they are.
  *  D-R144-GW-KEEP-1: only the `hooks` value is written (key editor span edit), so every other key keeps its bytes and
  *  --remove can undo `hooks` alone in a file someone changed after setup (the Gateway env keys in ~/.claude/settings.json). */
 function planHookFile(row: CheckRow, hf: HookFile): FileEdit | undefined {
   const before = readOr(hf.file);
   if (before === undefined) return undefined;
+  // #1607 D-1607-JSONC-HOOKFILE-1: Gemini and Qwen read settings.json as JSONC (their gates here do the same).
+  const format: HostConfigFormat = JSONC_HOOK_FILES.has(row.id) ? "jsonc" : "json";
   let doc: unknown;
-  try { doc = JSON.parse(before); } catch (e) { throw new Error(parseFail(row, hf.file, e)); }
+  try { doc = parseHostConfig(row.id, hf.file, before, format); } catch (e) { throw new Error(parseFail(row, hf.file, e)); }
   if (!isObj(doc) || !isObj(doc.hooks)) return undefined;
   const changes: Change[] = [];
   const want = hookCommandString(row);
@@ -274,9 +277,9 @@ function planHookFile(row: CheckRow, hf: HookFile): FileEdit | undefined {
   }
   if (!changes.length) return undefined;
   let res;
-  try { res = editHostConfigText(row.id, hf.file, before, "json", [[["hooks"], doc.hooks]]); }
+  try { res = editHostConfigText(row.id, hf.file, before, format, [[["hooks"], doc.hooks]]); }
   catch (e) { if (e instanceof CtxError) throw new Error(parseFail(row, hf.file, e)); throw e; }
-  return { file: hf.file, before, after: res.text, changes, keys: res.edits.map((e) => ({ file: hf.file, ...e })), format: "json" };
+  return { file: hf.file, before, after: res.text, changes, keys: res.edits.map((e) => ({ file: hf.file, ...e })), format };
 }
 
 // Z-WIN-4 (D-WIN-HOOKMERGE-1): an own hook command is found by a stable marker, not by the full command string. The
