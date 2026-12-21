@@ -102,7 +102,7 @@ describe("ADR-0018: contracts (concurrent)", { concurrency: CONC }, () => {
       UNKNOWN_FIELD: { f: "query" }, TIMEOUT: { ms: 600000 }, NO_RUNTIME: { lang: "python" },
       NO_GIT_BASH: {}, FETCH_FAILED: { code: "ENOTFOUND" }, SSRF: { host: "127.0.0.1" }, OUTSIDE_ROOT: { p: "/etc/passwd", root: "/repo" },
       INVALID_ARGS: { field: "offset", action: "drop offset with sort:\"timeline\"" }, ONE_OF_INPUT: { names: "code, file" },
-      SPAWN_FAILED: { detail: "ENOENT" },
+      SPAWN_FAILED: { detail: "ENOENT" }, KILLED_BY_SIGNAL: { sig: "SIGKILL" },
       DB_CORRUPT: {}, SCHEMA_STALE: { found: 2, want: 1 }, NO_GIT_DIR: { path: "/repo" }, NO_HOME: { name: "HOME" },
       // tools-ops additions (impl/07 A-T2)
       PLUGIN_ROOT_MISSING: { agent: "pi", path: "/home/u/.context-mode/plugins/pi/current" }, BUNDLE_HASH_MISMATCH: {},
@@ -123,6 +123,7 @@ describe("ADR-0018: contracts (concurrent)", { concurrency: CONC }, () => {
       INVALID_ARGS: 'Invalid argument offset. Fix: drop offset with sort:"timeline".',
       ONE_OF_INPUT: "Pass exactly one of code, file. Fix: drop the extra field.",
       SPAWN_FAILED: "Failed to start the process: ENOENT. Fix: check the command and PATH.",
+      KILLED_BY_SIGNAL: "Killed by signal SIGKILL: the process started and the signal ended it. Fix: check what sent SIGKILL (the command itself, a memory limit or a timeout tool); the command and PATH are fine.", // #1605
       // store additions (DEVIATIONS D-M1-2)
       DB_CORRUPT: "context.db failed integrity_check. Fix: run ctx_doctor.",
       SCHEMA_STALE: "context.db schema is version 2, expected 1. Fix: run ctx_doctor.",
@@ -134,8 +135,8 @@ describe("ADR-0018: contracts (concurrent)", { concurrency: CONC }, () => {
       CONFIG_PARSE_FAILED: "codex config at /home/u/.codex/config.toml did not parse as toml. Fix: fix the syntax error and re-run ctx_upgrade.",
     };
 
-    test("ERROR_TEXT has exactly the 21 codes, each one line with '. Fix: ' (A-C6, impl/07 A-T2)", () => {
-      assert.equal(Object.keys(ERROR_TEXT).length, 21);
+    test("ERROR_TEXT has exactly the 22 codes (KILLED_BY_SIGNAL, #1605), each one line with '. Fix: ' (A-C6, impl/07 A-T2)", () => {
+      assert.equal(Object.keys(ERROR_TEXT).length, 22);
       assert.deepEqual(Object.keys(ERROR_TEXT).sort(), Object.keys(EXPECTED).sort());
       assert.ok(Object.isFrozen(ERROR_TEXT));
       for (const [code, text] of Object.entries(ERROR_TEXT)) {

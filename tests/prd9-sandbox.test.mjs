@@ -586,6 +586,44 @@ describe("PRD-v2 section 9: ctx_batch", { concurrency: CONC }, () => {
     }
   });
 
+  // #1604 D-1604-BATCH-EXITS-1: every non-zero exit is named, not only the last one's, and when the batch stops early the
+  // commands that never started are named by position (the caller holds its list), so "No hits." is not read as "ran".
+  test("[#1604] D-1604-BATCH-EXITS-1 ctx_batch names a non-zero exit before the last command, and the commands a stop left unrun", { skip: process.platform === "win32" && "sh exit codes and kill" }, async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-1604-"));
+    try {
+      const a = await ctxBatch.handler({ commands: ["echo outA; exit 3", "echo outB"], queries: ["outA", "outB"] }, ctxFor(root));
+      assert.equal(a.isError, false, a.text);
+      assert.ok(a.text.startsWith("exit 3 (command 1)\n"), a.text);
+      const b = await ctxBatch.handler({ commands: ["echo outC; exit 4", "echo outD; exit 5"], queries: ["outC"] }, ctxFor(root));
+      assert.ok(b.text.startsWith("exit 4 (command 1)\nexit 5\n"), b.text);
+      const { runBatch } = await import("../src/core/tools/batch.ts");
+      const c = await runBatch({ commands: ["echo first-1604", "sleep 3600", "echo third-1604", "echo fourth-1604"], queries: ["first-1604"] }, ctxFor(root), 800, C.RETENTION_SIZE_CAP_BYTES);
+      assert.ok(c.text.includes("Not run: commands 3 to 4."), c.text);
+      const ok = await ctxBatch.handler({ commands: ["echo fine-1604"], queries: ["fine-1604"] }, ctxFor(root));
+      assert.ok(!ok.text.includes("exit ") && !ok.text.includes("Not run"), ok.text);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // #1605 D-1605-BATCH-SIGNAL-1: a shell that started and was ended by a signal is named as that, not as a spawn failure.
+  test("[#1605] D-1605-BATCH-SIGNAL-1 ctx_batch and ctx_execute name a signal death, not \"Failed to start the process\"", { skip: process.platform === "win32" && "POSIX signals" }, async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-1605-"));
+    try {
+      const b = await ctxBatch.handler({ commands: ["kill -9 $$", "echo never-ran-marker"], queries: ["never-ran-marker"] }, ctxFor(root));
+      assert.ok(!b.text.includes("Failed to start the process"), b.text);
+      assert.ok(b.text.includes("Killed by signal SIGKILL: the process started and the signal ended it."), b.text);
+      assert.ok(b.text.includes("Not run: command 2."), b.text);
+      const { ctxExecute } = await import("../src/core/tools/execute.ts");
+      const e = await ctxExecute.handler({ language: "shell", code: "kill -TERM $$" }, ctxFor(root));
+      assert.equal(e.isError, true, e.text);
+      assert.ok(!e.text.includes("Failed to start the process"), e.text);
+      assert.ok(e.text.includes("Killed by signal SIGTERM"), e.text);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("ctx_batch: reply stays inside OUTPUT_CAP and every output byte is indexed", async () => {
     const root = mkdtempSync(join(tmpdir(), "cm-ba7-"));
     try {
