@@ -6,7 +6,7 @@
 import { describe, test } from "node:test";
 import { CONC } from "./_lib/concurrency.mjs";
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { atomicWriteFile, renameWithRetry, unlinkWithRetry } from "../src/core/ops/atomic-file.ts";
@@ -272,6 +272,51 @@ describe("ADR-0019 host config (concurrent blocks)", { concurrency: CONC }, () =
       const { rename } = failing("EACCES", 99, () => {});
       assert.throws(() => atomicWriteFile(file, "x", { platform: "linux", rename, sleep: noSleep }), /EACCES/);
       assert.deepEqual(readdirSync(dir), []);
+    });
+
+    // #1590: the rename put the new file where the path's symlink was (a dotfiles manager's link became a plain file and
+    // its tracked target kept the old text), and the tmp file's umask mode replaced the file's own (0600 came back 0660).
+    const POSIX = process.platform === "win32" && "symlinks and POSIX modes";
+    test("[#1590] D-1590-ATOMIC-LINK-MODE-1: a write through a symlinked config keeps the link and writes its target", { skip: POSIX }, (t) => {
+      const dir = tmp(t);
+      const real = path.join(dir, "dotfiles", "claude", "settings.json");
+      mkdirSync(path.dirname(real), { recursive: true });
+      writeFileSync(real, "old");
+      const link = path.join(dir, "home", ".claude", "settings.json");
+      mkdirSync(path.dirname(link), { recursive: true });
+      symlinkSync(path.relative(path.dirname(link), real), link);
+      const before = readlinkSync(link);
+      atomicWriteFile(link, "new");
+      assert.equal(lstatSync(link).isSymbolicLink(), true, "the config path is still a link");
+      assert.equal(readlinkSync(link), before);
+      assert.equal(readFileSync(real, "utf8"), "new", "the link's target holds the new text");
+      assert.deepEqual(readdirSync(path.dirname(link)), ["settings.json"], "no tmp file left by the link");
+      assert.deepEqual(readdirSync(path.dirname(real)), ["settings.json"], "no tmp file left by the target");
+    });
+
+    test("[#1590] D-1590-ATOMIC-LINK-MODE-1: a write keeps the file's own mode", { skip: POSIX }, (t) => {
+      const dir = tmp(t);
+      const file = path.join(dir, "settings.json");
+      writeFileSync(file, "old");
+      chmodSync(file, 0o600);
+      atomicWriteFile(file, "new");
+      assert.equal(statSync(file).mode & 0o777, 0o600);
+      assert.equal(readFileSync(file, "utf8"), "new");
+    });
+
+    test("[#1590] D-1590-ATOMIC-LINK-MODE-1: uninstall edits a symlinked 0600 pi settings.json through its link", { skip: POSIX }, (t) => {
+      const home = tmp(t);
+      const real = path.join(home, "dotfiles", "pi-settings.json");
+      mkdirSync(path.dirname(real), { recursive: true });
+      writeFileSync(real, JSON.stringify({ theme: "dark", packages: ["npm:other", PI_GIT_PACKAGE] }, null, 2) + "\n");
+      chmodSync(real, 0o600);
+      const link = path.join(home, ".pi", "agent", "settings.json");
+      mkdirSync(path.dirname(link), { recursive: true });
+      symlinkSync(real, link);
+      runUninstall({ adapter: { id: "pi", installMode: "in-process" }, project: { projectKey: "abcdef0123456789" }, env: { HOME: home, USERPROFILE: home }, confirmDelete: false });
+      assert.equal(lstatSync(link).isSymbolicLink(), true);
+      assert.deepEqual(JSON.parse(readFileSync(real, "utf8")).packages, ["npm:other"]);
+      assert.equal(statSync(real).mode & 0o777, 0o600);
     });
 
     // Guard: the file replace sites go through the one helper, not a bare renameSync (no regex: plain string search).
