@@ -16,6 +16,7 @@
   "files": [
     ".claude-plugin",
     ".codex-plugin",
+    ".omp-plugin",
     ".zcode-plugin",
     "LICENSE",
     "README.md",
@@ -76,5 +77,5 @@
     "url": "git+https://github.com/mksglu/context-mode.git"
   },
   "type": "module",
-  "version": "2.2.22"
+  "version": "2.2.23"
 }

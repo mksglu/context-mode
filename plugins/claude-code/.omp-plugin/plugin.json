@@ -1,0 +1,10 @@
+{
+  "author": {
+    "name": "Mert Koseoglu",
+    "url": "https://github.com/mksglu/context-mode#readme"
+  },
+  "description": "Context window saver for 11 coding agents. Local and free: sandboxed code execution, FTS5 search, session continuity.",
+  "mcpServers": {},
+  "name": "context-mode",
+  "version": "2.2.23"
+}

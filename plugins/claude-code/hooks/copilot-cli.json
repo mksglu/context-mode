@@ -7,6 +7,13 @@
         "type": "command"
       }
     ],
+    "preCompact": [
+      {
+        "command": "node hook.mjs --agent copilot-cli",
+        "timeoutSec": 5,
+        "type": "command"
+      }
+    ],
     "preToolUse": [
       {
         "command": "node hook.mjs --agent copilot-cli",
