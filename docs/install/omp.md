@@ -30,6 +30,23 @@ omp plugin upgrade context-mode
 
 Check: `context-mode doctor`, or inside OMP call the `ctx_doctor` tool, or run `/skill:ctx-doctor`.
 
+### From the OMP Marketplace
+
+OMP can also install context-mode from this repository's marketplace:
+
+```sh
+omp plugin marketplace add mksglu/context-mode
+omp plugin install context-mode@context-mode
+```
+
+Update:
+
+```sh
+omp plugin upgrade context-mode@context-mode
+```
+
+The plugin ships `.omp-plugin/plugin.json`, which declares no MCP server, so OMP loads one native `ctx_*` set and no `mcp__context_mode_*` copy. This route comes with the first release that carries `.omp-plugin/plugin.json` (D-1574-OMP-MARKET-1). Until then, use `omp plugin install context-mode`.
+
 OMP itself updates with its own command:
 
 ```sh
@@ -65,7 +82,7 @@ context-mode doctor --agents omp
 omp plugin list
 ```
 
-`omp plugin list` must show `context-mode`. Inside OMP, `ctx_doctor` prints `agent omp`. Doctor reads the plugin store and checks that context-mode is there and enabled. When a check fails, it prints the fix: `omp plugin install context-mode`, `omp plugin enable context-mode` or `omp plugin upgrade context-mode`.
+`omp plugin list` must show `context-mode`. Inside OMP, `ctx_doctor` prints `agent omp`. Doctor reads the plugin store and checks that context-mode is there and enabled. For a Marketplace install it reads `installed_plugins.json` and checks that the install folder and its OMP extension are on disk. When a check fails, it prints the fix: `omp plugin install context-mode`, `omp plugin install context-mode@context-mode`, `omp plugin enable context-mode` or `omp plugin upgrade context-mode`.
 
 ## Remove
 

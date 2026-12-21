@@ -12,7 +12,7 @@ import {
   HOOKS_KEY, MCP_ANY_MATCH, POST_TOOL_USE, KIRO_ACTION_FIELD, KIRO_TOOL_MATCHERS, KIRO_TRIGGER_FIELD, MATCHER_ALT, MATCHER_ANY, MATCHER_CLOSE, MATCHER_OPEN,
   OPENCODE_BASE_CONFIG_FILE, OPENCODE_CONFIG_FILES, OPENCODE_GIT_SPEC, OPENCODE_NPM_SPEC_PREFIX, OPENCODE_MCP_COMMAND_FIELD, OPENCODE_PACKAGE_FIELD, OPENCODE_PLUGIN_KEY, OPENCODE_PLUGIN_PATH, OPENCODE_PLUGINS_KEY, OWN_MCP_ENTRY, OWN_TOOL_PREFIX, REGEX_ESCAPE,
   REGEX_SPECIAL_CHARS, SETTINGS_FILE, SHELL_QUOTE, TOOL_HOOK_EVENTS, V1_PATH_SEPS, VSCODE_CLAUDE_HOOKS_SETTING,
-  VSCODE_DIR_NAME, VSCODE_SETTINGS_FILE, OMP_CONTENT_INFO, OMP_ENABLE_COMMAND, OMP_FLOOR_INFO, OMP_IMPORT_INFO, OMP_MIN_VERSION, OMP_PRINT_MODE_INFO,
+  VSCODE_DIR_NAME, VSCODE_SETTINGS_FILE, OMP_CONTENT_INFO, OMP_ENABLE_COMMAND, OMP_MARKET_INSTALL, OMP_FLOOR_INFO, OMP_IMPORT_INFO, OMP_MIN_VERSION, OMP_PRINT_MODE_INFO,
   OMP_SCRIPTS_INFO, PI_PACKAGE_JSON_FILE, REPLACE_TRIGGER_ENV, REPLACE_TRIGGER_RETIRED_INFO,
 } from "../contracts/constants.ts";
 import type { AdapterRow, AgentId, DoctorRow } from "../contracts/types.ts";
@@ -482,6 +482,28 @@ function ownEntry(doc: Record<string, unknown> | undefined, key: string): unknow
   const map = doc?.[key];
   return typeof map === "object" && map !== null ? (map as Record<string, unknown>)[SERVER_KEY] : undefined;
 }
+// #1574 D-1574-OMP-MARKET-1: the Marketplace install's record (OMP 19.8.6 live layout): installed_plugins.json
+// { plugins: { "context-mode@<catalog>": [{ installPath }] } }, and node_modules/context-mode -> installPath.
+const OMP_INSTALLED_FILE = "installed_plugins.json";
+const OMP_EXTENSIONS_KEY = "omp";
+function ompMarketPath(dir: string): string | undefined {
+  const plugins = readJson(join(dir, OMP_INSTALLED_FILE))?.plugins;
+  if (typeof plugins !== "object" || plugins === null) return undefined;
+  for (const [id, recs] of Object.entries(plugins as Record<string, unknown>)) {
+    if (!id.startsWith(SERVER_KEY + "@") || !Array.isArray(recs)) continue;
+    for (const rec of recs as unknown[]) {
+      const at = typeof rec === "object" && rec !== null ? (rec as { installPath?: unknown }).installPath : undefined;
+      if (typeof at === "string" && at !== "") return at;
+    }
+  }
+  return undefined;
+}
+/** The extension files OMP loads for our package: omp.extensions of <dir>/node_modules/context-mode/package.json. */
+function ompExtensionFiles(dir: string): string[] {
+  const root = join(dir, "node_modules", SERVER_KEY);
+  const list = (readJson(join(root, PI_PACKAGE_JSON_FILE))?.[OMP_EXTENSIONS_KEY] as { extensions?: unknown } | undefined)?.extensions;
+  return Array.isArray(list) ? list.filter((x): x is string => typeof x === "string").map((x) => resolve(root, x)) : [];
+}
 function checkOmpInstall(env: NodeJS.ProcessEnv, home: string): DoctorRow {
   const dir = ompPluginsDirOf(env, home);
   const lock = join(dir, OMP_LOCK_FILE);
@@ -489,8 +511,17 @@ function checkOmpInstall(env: NodeJS.ProcessEnv, home: string): DoctorRow {
   const entry = ownEntry(readJson(lock), "plugins");
   const missing = (file: string): DoctorRow => fail("D3", D3_DETAIL([PART_MCP]) + D4_REASON_JOIN + file, NATIVE_INSTALL.omp[0]);
   if (typeof entry !== "object" || entry === null) return missing(lock);
-  if (ownEntry(readJson(pkg), "dependencies") === undefined) return missing(pkg);
+  // The npm route lists us in OMP's package.json; the Marketplace route has the installed_plugins.json record instead.
+  const npm = ownEntry(readJson(pkg), "dependencies") !== undefined;
+  const market = npm ? undefined : ompMarketPath(dir);
+  if (!npm && market === undefined) return missing(pkg);
   if ((entry as { enabled?: unknown }).enabled !== true) return fail("D3", D3_DETAIL([PART_MCP]) + D4_REASON_JOIN + lock, OMP_ENABLE_COMMAND);
+  if (market !== undefined) {
+    // A stale Marketplace install: the cached plugin dir or the extension entry it names is gone.
+    const files = ompExtensionFiles(dir);
+    const lost = !existsSync(market) ? market : files.length === 0 ? join(dir, "node_modules", SERVER_KEY, PI_PACKAGE_JSON_FILE) : files.find((f) => !existsSync(f));
+    if (lost !== undefined) return fail("D3", D3_DETAIL([PART_MCP]) + D4_REASON_JOIN + lost, OMP_MARKET_INSTALL);
+  }
   return { ...pass("D3"), detail: lock };
 }
 

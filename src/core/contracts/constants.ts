@@ -1042,6 +1042,10 @@ export const PI_LIST_COMMAND = "pi list"; // D-R38-PI-CMD-1: Pi's own command th
 // ADR-0026 decision 7 (D-OMP-DOCTOR-1): OMP's own plugin verbs and the host-limit info lines of the support matrix.
 export const OMP_LIST_COMMAND = "omp plugin list";
 export const OMP_ENABLE_COMMAND = "omp plugin enable context-mode";
+// #1574 D-1574-OMP-MARKET-1: the Marketplace route (`omp plugin marketplace add mksglu/context-mode`): catalog
+// context-mode, plugin context-mode. OMP's install verb takes plugin@catalog for a Marketplace plugin.
+export const OMP_MARKET_ID = "context-mode@context-mode";
+export const OMP_MARKET_INSTALL = "omp plugin install " + OMP_MARKET_ID;
 export const OMP_MIN_VERSION = "14.7.0"; // first OMP with systemPrompt: string[] (ADR-0026 decision 15)
 export const OMP_FLOOR_INFO = (v: string): string => `OMP ${v} is older than the tested floor ${OMP_MIN_VERSION}. Update it with: omp update`;
 export const OMP_CONTENT_INFO = "OMP keeps tool output in content; context-mode writes its notes there.";
