@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import path, { join } from "node:path";
 import { dataRootOf, resolveConfigDir } from "../src/core/project/config-dir.ts";
 import { hookLogPath } from "../src/core/hooks/fallback.ts";
@@ -2210,6 +2211,40 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  // D-1524-RETENTION-TIMING-1 (CI run 50727460964, windows-latest node 26: "250 sources 386 ms, one source with the same
+  // rows 93 ms"). The 250 one-row sources write 3.8x the WAL bytes of one 250-row source (1030032 vs 271952 B: 249 more
+  // source rows, their index entries, 250 distinct FTS terms). On a runner disk whose flush costs per byte the COMMIT made
+  // the ratio follow those bytes. The preload stands in for that disk on every OS: a synchronous COMMIT waits 1 ms per
+  // 1500 B it added to the WAL. The cost check above must hold there too: it measures retention's work, not the flush.
+  test("[D-1524-RETENTION-TIMING-1] the #1524 cost check holds on a disk whose flush costs per byte written", { timeout: 240000 }, (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "cm-1524-flush-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const preload = join(dir, "slow-flush.mjs");
+    writeFileSync(preload, [
+      "import { DatabaseSync } from 'node:sqlite';",
+      "import { statSync } from 'node:fs';",
+      "const nap = new Int32Array(new SharedArrayBuffer(4));",
+      "const exec = DatabaseSync.prototype.exec;",
+      "DatabaseSync.prototype.exec = function (sql) {",
+      "  if (sql !== 'COMMIT') return exec.call(this, sql);",
+      "  const wal = this.prepare('PRAGMA database_list').get().file + '-wal';",
+      "  const sync = this.prepare('PRAGMA synchronous').get().synchronous;",
+      "  const before = statSync(wal, { throwIfNoEntry: false })?.size ?? 0;",
+      "  const out = exec.call(this, sql);",
+      "  const grew = (statSync(wal, { throwIfNoEntry: false })?.size ?? 0) - before;",
+      "  if (sync > 0 && grew > 0) Atomics.wait(nap, 0, 0, grew / 1500);",
+      "  return out;",
+      "};",
+    ].join("\n"));
+    const r = spawnSync(process.execPath, ["--import", pathToFileURL(preload).href, "--test", "--test-reporter=tap",
+      "--test-name-pattern=cleanupProject deletes many small expired sources", fileURLToPath(import.meta.url)], {
+      // NODE_TEST_CONTEXT would make the child report to this runner's protocol instead of TAP on its stdout.
+      encoding: "utf8", timeout: 200000, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "NODE_TEST_CONTEXT")),
+    });
+    assert.equal(r.status, 0, (r.stdout.split("\n").filter((l) => l.includes("retention cost") || l.includes("# ")).join("\n") || r.stdout.slice(-2000)) + r.stderr.slice(-1000));
+    assert.ok(r.stdout.includes("# pass 1"), r.stdout.slice(-2000));
   });
 });
 
