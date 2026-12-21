@@ -1848,7 +1848,7 @@ describe("PRD-v2 section 8: stage 1 (concurrent)", { concurrency: CONC }, () => 
     describe("PRD-v2 section 8 / ctx_index ported from v1", () => {
       // W1-core PORT of tests/stale-detection.test.ts, tests/core/echo-commands.test.ts, tests/executor/win-sandbox-782-788.test.ts (#788)
       // to the v2 tool handlers. v2 has no search-time stale check (ADR-0016: one path, no fallback); a changed file is
-      // refreshed by ctx_index(path) again; the store only appends, so the old text stays.
+      // refreshed by ctx_index(path) again, which replaces that path's old text (D-1595-REINDEX-SUPERSEDE-1).
 
 
 
@@ -1865,7 +1865,14 @@ describe("PRD-v2 section 8: stage 1 (concurrent)", { concurrency: CONC }, () => 
       }
       const search = (ctx, q) => ctxSearch.handler({ queries: [q] }, ctx);
 
-      test("[W1-core] stale-detection: re-indexing a changed file adds the new text (old text kept, new token found)", async () => {
+      // #1595 D-1595-REINDEX-SUPERSEDE-1: a path or a URL names one document, so indexing it again makes the new text
+      // the text: the earlier sources of that path go once the new one has landed, and an unchanged file is not stored twice.
+      // A content label may hold several texts on purpose and keeps every one (D-V1DIFF-REINDEX-1, #1489).
+      const pathSources = (ctx, label) => {
+        const raw = new DatabaseSync(ctx.project.dbPath);
+        try { return raw.prepare("SELECT id, session_id AS session FROM sources WHERE label = ? ORDER BY id").all(label).map((r) => ({ ...r })); } finally { raw.close(); }
+      };
+      test("[W1-core] [#1595] D-1595-REINDEX-SUPERSEDE-1: re-indexing a changed file replaces its old text; the new token is found", async () => {
         const root = realpathSync(mkdtempSync(join(tmpdir(), "cm-stale-")));
         try {
           const ctx = ctxFor(root);
@@ -1873,10 +1880,41 @@ describe("PRD-v2 section 8: stage 1 (concurrent)", { concurrency: CONC }, () => 
           await ctxIndex.handler({ path: "a.md" }, ctx);
           assert.ok((await search(ctx, "alphaoldtoken")).text.includes("alphaoldtoken here"));
           writeFileSync(join(root, "a.md"), "# T\n\nbetanewtoken here\n");
-          assert.equal((await ctxIndex.handler({ path: "a.md" }, ctx)).isError, false);
+          const again = await ctxIndex.handler({ path: "a.md" }, ctx);
+          assert.equal(again.isError, false);
+          assert.ok(again.text.startsWith("Indexed 1 source(s), 1 chunk(s) from s2. Label: a.md"), again.text);
           assert.ok((await search(ctx, "betanewtoken")).text.includes("betanewtoken here"));
-          // v2 is append-only (no data loss): the earlier text stays searchable. v1 deleted it (D-M7-CLN-3).
-          assert.ok((await search(ctx, "alphaoldtoken")).text.includes("alphaoldtoken here"));
+          const old = await ctxSearch.handler({ queries: ["alphaoldtoken"], source: "a.md" }, ctx);
+          assert.equal(old.text.includes("alphaoldtoken here"), false, "the old text no longer answers for a.md: " + old.text);
+          assert.deepEqual(pathSources(ctx, "a.md").map((r) => r.id), [2], "one source for the path");
+          const same = await ctxIndex.handler({ path: "a.md" }, ctx);
+          assert.ok(same.text.startsWith("Indexed 1 source(s), 1 chunk(s) from s2. Label: a.md"), same.text);
+          assert.ok(same.text.includes("Unchanged since s2"), same.text);
+          assert.deepEqual(pathSources(ctx, "a.md").map((r) => r.id), [2], "an unchanged file is stored once");
+          const other = { ...ctx, sessionId: "s2" };
+          await ctxIndex.handler({ path: "a.md" }, other);
+          assert.deepEqual(pathSources(ctx, "a.md").map((r) => r.session), ["s2"], "another session gets its own copy; the earlier one goes");
+          assert.ok((await search(other, "betanewtoken")).text.includes("betanewtoken here"));
+          mkdirSync(join(root, "docs"));
+          writeFileSync(join(root, "docs", "x.md"), "# X\n\nfolderoldword\n");
+          writeFileSync(join(root, "docs", "y.md"), "# Y\n\nfolderkeptword\n");
+          await ctxIndex.handler({ path: "docs" }, ctx);
+          writeFileSync(join(root, "docs", "x.md"), "# X\n\nfoldernewword\n");
+          await ctxIndex.handler({ path: "docs" }, ctx);
+          assert.equal(pathSources(ctx, "docs/x.md").length, 1);
+          assert.equal(pathSources(ctx, "docs/y.md").length, 1);
+          assert.equal((await search(ctx, "folderoldword")).text.includes("folderoldword"), false);
+          assert.ok((await search(ctx, "foldernewword")).text.includes("foldernewword"));
+          assert.ok((await search(ctx, "folderkeptword")).text.includes("folderkeptword"));
+          await ctxIndex.handler({ content: "contentfirstword", source: "notes" }, ctx);
+          await ctxIndex.handler({ content: "contentsecondword", source: "notes" }, ctx);
+          await ctxIndex.handler({ content: "contentsecondword", source: "notes" }, ctx);
+          assert.equal(pathSources(ctx, "notes").length, 3, "a content label keeps every text");
+          writeFileSync(join(root, "b.md"), "# B\n\nnamedfirstword\n");
+          writeFileSync(join(root, "c.md"), "# C\n\nnamedsecondword\n");
+          await ctxIndex.handler({ path: "b.md", source: "named" }, ctx);
+          await ctxIndex.handler({ path: "c.md", source: "named" }, ctx);
+          assert.equal(pathSources(ctx, "named").length, 2, "two files under one given label are two documents");
         } finally { rmSync(root, { recursive: true, force: true }); }
       });
 
@@ -3815,6 +3853,29 @@ describe("PRD-v2 section 8 / ctx_index", () => {
 
   // #1602 D-1602-FETCH-CHARSET-1: a page in a legacy charset is decoded by the charset it declares (the content-type
   // parameter, else an HTML <meta charset> or http-equiv in the first 1024 bytes); UTF-8 or no charset stays as before.
+  test("[#1595] D-1595-REINDEX-SUPERSEDE-1: ctx_index url again replaces the page's old text; an unchanged page is stored once", async () => {
+    let body = "urloldword page text";
+    const p = await recordingProxy((req, res) => {
+      if (req.url.endsWith("/page")) { res.writeHead(200, { "content-type": "text/plain; charset=utf-8" }); res.end(body); return true; }
+      return false;
+    });
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "cm-1595-")));
+    try {
+      const ctx = ctxFor(root);
+      const index = () => withProxyEnv({ HTTP_PROXY: `http://127.0.0.1:${p.port}` }, () => ctxIndex.handler({ url: "http://docs.parity.test/page" }, ctx));
+      const count = () => { const raw = new DatabaseSync(ctx.project.dbPath); try { return Number(raw.prepare("SELECT count(*) AS n FROM sources WHERE kind = 'url'").get().n); } finally { raw.close(); } };
+      assert.equal((await index()).isError, false);
+      body = "urlnewword page text";
+      assert.equal((await index()).isError, false);
+      assert.equal(count(), 1);
+      assert.equal((await ctxSearch.handler({ queries: ["urloldword"] }, ctx)).text.includes("urloldword"), false);
+      assert.ok((await ctxSearch.handler({ queries: ["urlnewword"] }, ctx)).text.includes("urlnewword page text"));
+      const same = await index();
+      assert.ok(same.text.includes("Unchanged since s2"), same.text);
+      assert.equal(count(), 1);
+    } finally { rmSync(root, { recursive: true, force: true }); await p.close(); }
+  });
+
   test("[#1602] D-1602-FETCH-CHARSET-1: ctx_index url decodes a windows-1253 page by its header or its meta charset; its Greek is searchable", async () => {
     const greek = Buffer.from("c720ebddeee720e1ebf6e1e2e7f4ef20e5dfede1e920e5e4fe2e", "hex"); // "Η λέξη αλφαβητο είναι εδώ." in windows-1253
     const page = (meta) => Buffer.concat([Buffer.from(`<html><head>${meta}<title>Greek page</title></head><body><h1>Greek page</h1><p>`), greek, Buffer.from("</p></body></html>")]);
