@@ -97,10 +97,10 @@ function ownHookEntry(entry: unknown): boolean {
  *  version, which picks the keys it reads (undefined: the 0.28+ keys). */
 export function geminiSettingsGate(env: Env, home: string, cwd: string, version?: string): string | undefined {
   const srcs = sources(env, home, cwd);
-  for (const s of srcs) {
-    if (hostConfigValueAt(s.doc, ["admin", "extensions", "enabled"]) === false) {
-      return `${s.file}: admin.extensions.enabled is false, so gemini loads no extension and runs no context-mode hook; an administrator must change it`;
-    }
+  // #1594 D-1594-GEMINI-ADMIN-WINNER-1: ExtensionManager reads the merged value, so the scope that wins decides.
+  const admin = winner(srcs, ["admin", "extensions", "enabled"]);
+  if (admin?.value === false) {
+    return `${admin.file}: admin.extensions.enabled is false, so gemini loads no extension and runs no context-mode hook; an administrator must change it`;
   }
   const keys = hookKeys(version);
   const tools = winner(srcs, ["tools", "enableHooks"]);
