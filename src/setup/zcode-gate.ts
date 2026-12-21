@@ -6,7 +6,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
-import { parseHostConfig } from "../core/ops/host-config.ts";
+import { parseHostConfig, type HostGate } from "../core/ops/host-config.ts";
 import { hostText } from "../core/ops/host-text.ts";
 
 const OWN_AGENT = "zcode";
@@ -103,8 +103,8 @@ export function zcodeSchemaBad(doc: unknown): Bad {
   );
 }
 
-/** One line (what stops the hooks, and the fix), or undefined when zcode would load the file. */
-export function zcodeConfigGate(home: string): string | undefined {
+/** The row line (what stops the hooks) and the user's fix (#1615), or undefined when zcode would load the file. */
+export function zcodeConfigGate(home: string): HostGate | undefined {
   const file = path.join(home, ".zcode", "cli", "config.json");
   if (!existsSync(file)) return undefined;
   let doc: unknown;
@@ -112,5 +112,8 @@ export function zcodeConfigGate(home: string): string | undefined {
   catch { return undefined; } // an unreadable file is reported by the parse check
   const bad = zcodeSchemaBad(doc);
   if (!bad) return undefined;
-  return `${file}: ${bad.key} ${bad.why}, so zcode drops the whole config.json and runs no context-mode hook; fix or remove that key`;
+  return {
+    detail: `${file}: ${bad.key} ${bad.why}, so zcode drops the whole config.json and runs no context-mode hook; fix or remove that key`,
+    fix: `fix or remove ${bad.key} in ${file}`,
+  };
 }

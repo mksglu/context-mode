@@ -9,7 +9,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 import { vscodeUserDirOf } from "../core/project/config-dir.ts";
-import { hostConfigValueAt, parseHostConfig } from "../core/ops/host-config.ts";
+import { hostConfigValueAt, parseHostConfig, type HostGate } from "../core/ops/host-config.ts";
 import { hostText } from "../core/ops/host-text.ts";
 
 const SETTINGS_FILE = "settings.json";
@@ -35,13 +35,14 @@ export function managedSettingsPath(env: Env): string {
   return "/etc/github-copilot/managed-settings.json";
 }
 
-/** One line (what stops the hooks, and the fix), or undefined when no setting gates our hooks. */
-export function vscodeSettingsGate(env: Env, home: string, cwd: string, managedFile: string = managedSettingsPath(env)): string | undefined {
+/** The row line (what stops the hooks) and the user's fix (#1615), or undefined when no setting gates our hooks. */
+export function vscodeSettingsGate(env: Env, home: string, cwd: string, managedFile: string = managedSettingsPath(env)): HostGate | undefined {
   const managed = load(managedFile);
   if (managed) {
     for (const key of MANAGED_KEYS) {
       if (hostConfigValueAt(managed.doc, [key]) === true) {
-        return `${managed.file}: ${key} is true, so VS Code runs no user hook file; an administrator must change it`;
+        return { detail: `${managed.file}: ${key} is true, so VS Code runs no user hook file; an administrator must change it`,
+          fix: `an administrator must change ${key} in ${managed.file}` };
       }
     }
   }
@@ -56,12 +57,13 @@ export function vscodeSettingsGate(env: Env, home: string, cwd: string, managedF
     if (typeof v === "object" && v !== null && !Array.isArray(v)) locations = s;
   }
   if (hooks && hostConfigValueAt(hooks.doc, [USE_HOOKS_KEY]) === false) {
-    return `${hooks.file}: ${USE_HOOKS_KEY} is false, so VS Code runs no hook; set it to true`;
+    return { detail: `${hooks.file}: ${USE_HOOKS_KEY} is false, so VS Code runs no hook; set it to true`, fix: `set ${USE_HOOKS_KEY} to true in ${hooks.file}` };
   }
   if (locations) {
     const v = hostConfigValueAt(locations.doc, [LOCATIONS_KEY]) as Record<string, unknown>;
     if (v[OWN_LOCATION] !== true) {
-      return `${locations.file}: ${LOCATIONS_KEY} leaves out "${OWN_LOCATION}", so VS Code does not read the context-mode hook file; add "${OWN_LOCATION}": true`;
+      return { detail: `${locations.file}: ${LOCATIONS_KEY} leaves out "${OWN_LOCATION}", so VS Code does not read the context-mode hook file; add "${OWN_LOCATION}": true`,
+        fix: `add "${OWN_LOCATION}": true to ${LOCATIONS_KEY} in ${locations.file}` };
     }
   }
   return undefined;

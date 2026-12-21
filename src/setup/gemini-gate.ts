@@ -15,7 +15,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
-import { parseHostConfig, hostConfigValueAt } from "../core/ops/host-config.ts";
+import { parseHostConfig, hostConfigValueAt, type HostGate } from "../core/ops/host-config.ts";
 import { geminiDirOf } from "../core/project/config-dir.ts";
 import { hostText } from "../core/ops/host-text.ts";
 import { AGENT_FLAG, HOOK_BUNDLE } from "./registry.ts";
@@ -93,35 +93,41 @@ function ownHookEntry(entry: unknown): boolean {
   return typeof entry === "string" && entry.includes(HOOK_BUNDLE) && entry.includes(`${AGENT_FLAG} ${OWN_AGENT}`);
 }
 
-/** One line (what stops the hooks, and the fix), or undefined when no setting gates our hooks. version: the Gemini CLI
+/** The row line (what stops the hooks) and the user's fix (#1615), or undefined when no setting gates our hooks. version: the Gemini CLI
  *  version, which picks the keys it reads (undefined: the 0.28+ keys). */
-export function geminiSettingsGate(env: Env, home: string, cwd: string, version?: string): string | undefined {
+export function geminiSettingsGate(env: Env, home: string, cwd: string, version?: string): HostGate | undefined {
   const srcs = sources(env, home, cwd);
   // #1594 D-1594-GEMINI-ADMIN-WINNER-1: ExtensionManager reads the merged value, so the scope that wins decides.
   const admin = winner(srcs, ["admin", "extensions", "enabled"]);
   if (admin?.value === false) {
-    return `${admin.file}: admin.extensions.enabled is false, so gemini loads no extension and runs no context-mode hook; an administrator must change it`;
+    return { detail: `${admin.file}: admin.extensions.enabled is false, so gemini loads no extension and runs no context-mode hook; an administrator must change it`,
+      fix: `an administrator must change admin.extensions.enabled in ${admin.file}` };
   }
   const keys = hookKeys(version);
   const tools = winner(srcs, ["tools", "enableHooks"]);
   if (keys === "tools" && tools?.value !== true) {
-    return `${tools?.file ?? userSettingsPath(env, home)}: gemini ${version} runs hooks when tools.enableHooks is true; set it to true`;
+    const file = tools?.file ?? userSettingsPath(env, home);
+    return { detail: `${file}: gemini ${version} runs hooks when tools.enableHooks is true; set it to true`, fix: `set tools.enableHooks to true in ${file}` };
   }
   if ((keys === "hooks" || keys === "both") && tools?.value === false) {
-    return `${tools.file}: gemini ${version} runs hooks when tools.enableHooks is true; set it to true`;
+    return { detail: `${tools.file}: gemini ${version} runs hooks when tools.enableHooks is true; set it to true`, fix: `set tools.enableHooks to true in ${tools.file}` };
   }
   const hooks = keys === "hooks" ? winner(srcs, ["hooks", "enabled"]) : undefined;
   if (keys === "hooks" && hooks?.value !== true) {
-    return `${hooks?.file ?? userSettingsPath(env, home)}: gemini ${version} runs hooks when hooks.enabled is true; set it to true`;
+    const file = hooks?.file ?? userSettingsPath(env, home);
+    return { detail: `${file}: gemini ${version} runs hooks when hooks.enabled is true; set it to true`, fix: `set hooks.enabled to true in ${file}` };
   }
   const hooksConfig = keys === "both" || keys === "hooksConfig" ? winner(srcs, ["hooksConfig", "enabled"]) : undefined;
   if (hooksConfig?.value === false) {
-    return `${hooksConfig.file}: hooksConfig.enabled is false, so gemini runs no hook; set it to true`;
+    return { detail: `${hooksConfig.file}: hooksConfig.enabled is false, so gemini runs no hook; set it to true`, fix: `set hooksConfig.enabled to true in ${hooksConfig.file}` };
   }
   for (const s of srcs) {
     const off = hostConfigValueAt(s.doc, ["hooksConfig", "disabled"]);
     const own = Array.isArray(off) ? off.find(ownHookEntry) : undefined;
-    if (own !== undefined) return `${s.file}: hooksConfig.disabled lists the context-mode hook (${own}), so gemini skips it; remove that entry`;
+    if (own !== undefined) {
+      return { detail: `${s.file}: hooksConfig.disabled lists the context-mode hook (${own}), so gemini skips it; remove that entry`,
+        fix: `remove the context-mode hook from hooksConfig.disabled in ${s.file}` };
+    }
   }
   return undefined;
 }

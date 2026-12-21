@@ -20,6 +20,9 @@ import { hostLayout, hostText, withLayout } from "./host-text.ts";
 import type { HostLayout } from "./host-text.ts";
 import type { AdapterRow, AgentId, HostConfigEdit, HostConfigFormat, HostConfigResult } from "../contracts/types.ts";
 
+/** #1615 D-1615-GATE-FIX-1: a host setting that stops our hooks. detail is the row's one line; fix is the user's edit (or
+ *  the host's own command), never setup: doctor and setup only read that setting, so setup cannot change it. */
+export interface HostGate { detail: string; fix: string; }
 export interface HostConfigText { agent: AgentId; text: string; format: HostConfigFormat; path: string; layout?: HostLayout; }
 type KeyPath = readonly string[];
 

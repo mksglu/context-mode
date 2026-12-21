@@ -9,7 +9,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 
 import { PI_PACKAGES_KEY, PI_PACKAGE_SOURCE_KEY, SERVER_KEY, SETTINGS_FILE } from "../core/contracts/constants.ts";
-import { hostConfigValueAt, parseHostConfig } from "../core/ops/host-config.ts";
+import { hostConfigValueAt, parseHostConfig, type HostGate } from "../core/ops/host-config.ts";
 import { hostText } from "../core/ops/host-text.ts";
 import { piAgentDirOf } from "../core/project/config-dir.ts";
 
@@ -119,8 +119,8 @@ export function piInstalledIn(env: Env, home: string, pkgDir: string, cwd: strin
   return user && ownEntries(user, pkgDir).length > 0 ? user.file : undefined;
 }
 
-/** One line (what stops the hooks, and the fix), or undefined when no setting gates our extension. */
-export function piSettingsGate(env: Env, home: string, pkgDir: string, cwd: string): string | undefined {
+/** The row line (what stops the hooks) and the user's fix (#1615), or undefined when no setting gates our extension. */
+export function piSettingsGate(env: Env, home: string, pkgDir: string, cwd: string): HostGate | undefined {
   const agentDir = piAgentDirOf(env as NodeJS.ProcessEnv, home);
   const user = load(path.join(agentDir, SETTINGS_FILE));
   const project = load(path.join(cwd, PROJECT_DIR, SETTINGS_FILE));
@@ -132,5 +132,8 @@ export function piSettingsGate(env: Env, home: string, pkgDir: string, cwd: stri
   if (effective.some((e) => e.patterns === undefined || loads(e.patterns, pkgDir))) return undefined;
   const e = effective[0];
   if (!e) return undefined;
-  return `${e.source.file}: the packages[] entry for context-mode has extensions ${JSON.stringify(e.patterns)}, which leaves out ${OWN_FILE}, so pi loads no hook; remove the "extensions" filter from that entry`;
+  return {
+    detail: `${e.source.file}: the packages[] entry for context-mode has extensions ${JSON.stringify(e.patterns)}, which leaves out ${OWN_FILE}, so pi loads no hook; remove the "extensions" filter from that entry`,
+    fix: `remove the "extensions" filter from the context-mode entry in ${e.source.file}`,
+  };
 }
