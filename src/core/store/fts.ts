@@ -1114,6 +1114,7 @@ function withRankClock(raw: DatabaseSync): void {
 export interface UnitRankOpts {
   room?: number; // bytes the recall block has left for unit lines; under the shortest unit line, no ranking
   deadline?: number; // performance.now() time; a ranking past it gives no units (never a partial ranking)
+  startBy?: number; // D-1623-RANK-START-1: performance.now() time; a ranking that would start at or after it starts none
 }
 
 /** One ranked query over this session's line units (any-word form); best first, -bm25 as the score. */
@@ -1132,8 +1133,11 @@ export function queryUnits(
   // the whole table, so the scores and the top `limit` are the ones the store-wide query gave.
   if (limit <= 0) return [];
   // D-1504-RECALL-ROOM-1 (#1504): a deadline already past ranks nothing.
-  const { room, deadline } = opts;
+  const { room, deadline, startBy } = opts;
   if (deadline !== undefined && performance.now() >= deadline) return [];
+  // D-1623-RANK-START-1 (#1623): the deadline clock runs in the WHERE clause, so it cannot stop bm25's first step, the
+  // document counts of the query terms over the whole table; a ranking that starts late enough runs past its deadline.
+  if (startBy !== undefined && performance.now() >= startBy) return [];
   const spans = stmt(db.raw,
     "SELECT unit_lo AS lo, unit_hi AS hi, coalesce(length(CAST(label AS BLOB)), 0) AS lb FROM sources WHERE session_id = ? AND id <= ? AND unit_lo IS NOT NULL ORDER BY unit_lo",
   ).all(sessionId, maxSourceId) as Array<{ lo: number; hi: number; lb: number }>;
