@@ -6,7 +6,7 @@
 const { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } = process.getBuiltinModule("node:fs") as typeof import("node:fs");
 import { basename, join } from "node:path";
 import {
-  COMPACTED_META_PREFIX, HOOK_BUSY_MS, HOOK_SPOOL_DIR, INDEX_WRITE_CHUNK, SPOOL_CLAIM_ABANDONED_MS, SPOOL_CLAIM_STALE_MS, SPOOL_DONE_META_PREFIX, SPOOL_DRAIN_MS, SPOOL_PIECE_BYTES, SQLITE_BUSY_CODE,
+  COMPACTED_META_PREFIX, DB_WAL_SUFFIX, HOOK_BUSY_MS, HOOK_EXIT_WAL_MAX_BYTES, HOOK_SPOOL_DIR, INDEX_WRITE_CHUNK, SPOOL_CLAIM_ABANDONED_MS, SPOOL_CLAIM_STALE_MS, SPOOL_DONE_META_PREFIX, SPOOL_DRAIN_MS, SPOOL_PIECE_BYTES, SQLITE_BUSY_CODE,
   SQLITE_PRIMARY_CODE_MASK,
 } from "../contracts/constants.ts";
 import type { Chunk, DbHandle, NewJournalRow, ProjectContext } from "../contracts/types.ts";
@@ -138,10 +138,39 @@ export async function closeHookDbs(dbs: HookDbs): Promise<void> {
   for (const p of all) await p.then(({ db }) => closeDb(db), () => undefined);
 }
 
-async function openHookDb(project: ProjectContext): Promise<DbHandle> {
+// D-1623-HOOK-NO-CKPT-1: the stores this hook process opened, for its exit (walLeftToServer).
+const processStores = new Set<string>();
+
+async function openHookDb(project: ProjectContext, inProcessHost: boolean): Promise<DbHandle> {
   const db = await openDb(project, { inHook: true }); // D-1457-AFTER-REPLY-1: never waits for this process's index build
   db.raw.exec("PRAGMA busy_timeout = " + String(HOOK_BUSY_MS));
+  // D-1623-HOOK-NO-CKPT-1 (#1623): SQLite's autocheckpoint runs inside a COMMIT once the WAL holds 1000 pages, and copies
+  // the whole backlog, so its time follows the WAL, not this hook's write (2.2 GB: 3.5-4.1 s under load, before the
+  // answer). The host's limit counts until this process exits, so a hook process never checkpoints: the store's
+  // long-lived connections do (ADR-0002 Q6: the server's journal thread and its ctx_* closes). An in-process host keeps
+  // SQLite's rule (no hook limit; its kept handle is the one long-lived connection it has).
+  if (!inProcessHost) {
+    db.raw.exec("PRAGMA wal_autocheckpoint = 0");
+    processStores.add(project.dbPath);
+  }
   return db;
+}
+
+/**
+ * D-1623-HOOK-NO-CKPT-1: true when the hook process should end without closing its store handles. Node closes them at a
+ * natural exit, and the store's last connection then checkpoints the whole WAL. Over HOOK_EXIT_WAL_MAX_BYTES of -wal
+ * file (an upper bound of what that close copies) the WAL is left to the next open, which replays it; under it the close
+ * runs as before, so a store with no server open keeps a small WAL. Every write of the run has committed by then.
+ */
+export function walLeftToServer(): boolean {
+  for (const path of processStores) {
+    try {
+      if (statSync(path + DB_WAL_SUFFIX).size > HOOK_EXIT_WAL_MAX_BYTES) return true;
+    } catch {
+      // no -wal file: nothing to checkpoint
+    }
+  }
+  return false;
 }
 
 const inoOf = (path: string): number => { try { return statSync(path).ino; } catch { return -1; } };
@@ -152,7 +181,7 @@ const inoOf = (path: string): number => { try { return statSync(path).ino; } cat
  *  when that file is gone or replaced (ctx_purge, a store set aside), so a row never lands in a removed file. */
 export async function hookDb(project: ProjectContext): Promise<DbHandle> {
   const dbs = scope?.getStore()?.dbs;
-  if (dbs === undefined || dbs.closed) return openHookDb(project);
+  if (dbs === undefined || dbs.closed) return openHookDb(project, dbs !== undefined);
   const key = project.dbPath;
   const kept = dbs.open.get(key);
   if (kept !== undefined) {
@@ -161,7 +190,7 @@ export async function hookDb(project: ProjectContext): Promise<DbHandle> {
     if (dbs.open.get(key) === kept) dbs.open.delete(key);
     if (got !== undefined) closeDb(got.db);
   }
-  const opening = openHookDb(project).then((db) => ({ db, ino: inoOf(key) }));
+  const opening = openHookDb(project, true).then((db) => ({ db, ino: inoOf(key) }));
   dbs.open.set(key, opening);
   opening.catch(() => { if (dbs.open.get(key) === opening) dbs.open.delete(key); });
   return (await opening).db;

@@ -6,7 +6,7 @@
 import type { HookOutput } from "../core/contracts/types.ts";
 import { AGENT_IDS, type AgentId } from "../core/contracts/agents.ts";
 import { AGENT_ARG } from "../core/contracts/constants.ts";
-import { failureOutput, handleHook, logHookError, readStdin, writeOut } from "../core/hooks/dispatch.ts";
+import { failureOutput, handleHook, logHookError, readStdin, walLeftToServer, writeOut } from "../core/hooks/dispatch.ts";
 
 const EMPTY: HookOutput = { stdout: "", exitCode: 0 };
 
@@ -56,5 +56,12 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv): Promise<void
     return finish(failed(agent, raw, "load", err, env));
   }
 }
+
+// D-1623-HOOK-NO-CKPT-1 (#1623): the event loop is empty, so every write of the run has committed. At a natural exit Node
+// closes the store handles, and the last connection's close checkpoints the whole WAL inside the host's limit; over
+// HOOK_EXIT_WAL_MAX_BYTES the process ends here instead, and the next open replays the WAL (as after D-WIN-EXIT-1).
+process.once("beforeExit", () => {
+  if (walLeftToServer()) process.exit();
+});
 
 void main(process.argv.slice(2), process.env);
