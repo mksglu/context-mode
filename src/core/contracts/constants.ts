@@ -411,8 +411,12 @@ export const HOOK_FAIL_TOOLS = Object.freeze({
 export function HOOK_FAIL_LINE(label: string, prefix: string): string { return `${DENY_PREFIX}the hook failed (${label}). Fix: run ${prefix}ctx_doctor.`; } // prefix: the host's own tool prefix (D-HL-NAMES-1)
 // D-1538-LITERAL-CALL-1 (#1538): each redirect shows one literal ctx_execute call that passes the schema as is, not the
 // signature form, which small models copied into the language field. Each text is no longer than before.
+/** #1620 D-1620-OMP-RANGE-HINT-1: the host whose read takes the line range in `path` (D-1392-OMP-RANGE-1), not offset/limit. */
+export const PATH_RANGE_AGENT = "omp";
 export const HOOK_FAIL_REDIRECT = Object.freeze({
   read: 'Read it in parts with offset and limit, or call ctx_execute({language:"shell",code:"head -50 FILE"}); print only the answer.',
+  // #1620 D-1620-OMP-RANGE-HINT-1: the read redirect for a host whose read takes the line range in the path (OMP).
+  readPath: 'Call read({"path":"FILE:1-200"}) or ctx_execute({language:"shell",code:"head -50 FILE"}); print only the answer.',
   shell: 'Call ctx_execute({language:"shell",code:"ls"}) or ctx_batch instead; only the part that matches your intent comes back.',
   grep: 'Call ctx_execute({language:"shell",code:"grep -rn x ."}), or ctx_index the files and query ctx_search.',
   fetch: "Index the URL with ctx_index and query it with ctx_search.",

@@ -10,7 +10,7 @@ import {
   DENY_EXEC_TOOL, DENY_INTENT_DEFAULT, DENY_PREFIX, DENY_RUN_HERE_LINE, DENY_TOOL_LABEL, DENY_WEBFETCH_JOIN,
   DENY_WEBFETCH_TOOLS, DENY_WHAT, DENY_WHAT_SUFFIX, DUMP_BYTE_FLAGS, DUMP_COUNT_COMMANDS, DUMP_COUNT_FLAGS, FETCH_CALL, FETCH_QUOTES,
   HTTP_SCHEME, INLINE_HTTP_CALLS, JQ_COMMAND, JQ_WHITELIST, NEVER_DENY_HOSTS,
-  OUTPUT_CAP, PARSE_ERROR_DENY_LINE, prefixToolNames, POLICY_UNREADABLE_LINE, POLICY_UNREADABLE_WARNING,
+  OUTPUT_CAP, PARSE_ERROR_DENY_LINE, PATH_RANGE_AGENT, prefixToolNames, POLICY_UNREADABLE_LINE, POLICY_UNREADABLE_WARNING,
   READ_PATH_KEYS, READ_PATH_LIST_KEY, REQUIRE_SECURITY_ENV, SED_COMMAND, SED_QUIET_FLAGS, SHELL_DUMP_COMMANDS, SHELL_FAMILY,
   USER_ASK_REASON_PREFIX, USER_DENY_REASON_PREFIX,
 } from "../contracts/constants.ts";
@@ -21,7 +21,7 @@ import { psDumpFiles } from "./powershell.ts";
 import { isScriptCall, isSubagentCall } from "./subagent.ts";
 import { unwrap } from "./unwrap.ts";
 import { codeTextHit, denyPatternFromAny, matchesAnyDenyPattern } from "./user-deny.ts";
-import { READ_DENY_MESSAGE, READ_DENY_RANGE_MESSAGE } from "./read-deny.ts";
+import { READ_DENY_MESSAGE, READ_DENY_PATH_RANGE_MESSAGE, READ_DENY_RANGE_MESSAGE } from "./read-deny.ts";
 import { isOwnFile } from "./own-file.ts";
 import { isInsideAny } from "../project/contain.ts";
 import { isMediaRead } from "./read-media.ts";
@@ -341,7 +341,9 @@ function fileSize(abs: string): number {
 function bigDeny(ev: CanonicalHookEvent, row: AdapterRow, cwd: string, p: string, size: number, root: DenyRoot): Decision | null {
   const abs = resolve(cwd, p);
   if (size <= OUTPUT_CAP || isOwnFile(ev.agent, cwd, p)) return null;
-  return deny(executeCanOpen(root, abs) ? READ_DENY_MESSAGE(abs, size, row.toolNamePrefix) : READ_DENY_RANGE_MESSAGE(abs, size));
+  if (executeCanOpen(root, abs)) return deny(READ_DENY_MESSAGE(abs, size, row.toolNamePrefix));
+  // #1620 D-1620-OMP-RANGE-HINT-1: OMP's read has no offset or limit; the range goes in the path.
+  return deny(ev.agent === PATH_RANGE_AGENT ? READ_DENY_PATH_RANGE_MESSAGE(abs, size) : READ_DENY_RANGE_MESSAGE(abs, size));
 }
 
 /** True when ctx_execute(file=abs) passes its containment check. A failed git lookup counts as outside: the ranged

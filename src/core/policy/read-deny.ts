@@ -3,10 +3,10 @@
 // the exact ctx_execute call for this file. A ranged Read stays allowed (decide.ts); the text no longer lists it.
 // D-1538-LITERAL-CALL-1 (#1538): the call is a literal object a model copies as is; the path goes in JSON-escaped, so a
 // Windows backslash or a quote in it keeps the call valid.
-import { READ_DENY_RANGE_TEMPLATE, READ_DENY_TEMPLATE } from "../../prompt/_generated.ts";
+import { READ_DENY_PATH_RANGE_TEMPLATE, READ_DENY_RANGE_TEMPLATE, READ_DENY_TEMPLATE } from "../../prompt/_generated.ts";
 import { prefixToolNames } from "../contracts/constants.ts";
 
-export { READ_DENY_RANGE_TEMPLATE, READ_DENY_TEMPLATE };
+export { READ_DENY_PATH_RANGE_TEMPLATE, READ_DENY_RANGE_TEMPLATE, READ_DENY_TEMPLATE };
 const SIZE = "{size}";
 const PATH = "{path}";
 
@@ -20,4 +20,10 @@ export function READ_DENY_MESSAGE(path: string, size: number | string, prefix = 
  *  for it: the host's own ranged read, or a bounded sed range, both of which the hooks always allow. */
 export function READ_DENY_RANGE_MESSAGE(path: string, size: number | string): string {
   return READ_DENY_RANGE_TEMPLATE.split(SIZE).join(String(size)).split(PATH).join(path);
+}
+
+/** #1620 D-1620-OMP-RANGE-HINT-1: OMP's read takes `path` only, with the line range inline (D-1392-OMP-RANGE-1), so its
+ *  range deny shows one literal read call; the path goes in JSON-escaped, so a Windows backslash or a quote keeps it valid. */
+export function READ_DENY_PATH_RANGE_MESSAGE(path: string, size: number | string): string {
+  return READ_DENY_PATH_RANGE_TEMPLATE.split(SIZE).join(String(size)).split(PATH).join(JSON.stringify(path).slice(1, -1));
 }

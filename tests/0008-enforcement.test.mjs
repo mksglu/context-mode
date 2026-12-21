@@ -1058,7 +1058,7 @@ describe("ADR-0008 security rules (ported from v1)", { concurrency: CONC }, () =
       const pay = (input) => ({ type: "tool_call", sessionId: "s", cwd: root, toolName: "read", input });
       const d = decide(omp.decode(pay({ path: files.outside })), omp, [], root);
       assert.equal(d.kind, "deny");
-      assert.equal(d.reason.includes("offset") || d.reason.includes("limit"), false, d.reason);
+      assert.equal(d.reason.includes("offset"), false, d.reason);
       const call = shownRead(d.reason);
       assert.deepEqual(Object.keys(call), ["path"], "OMP read takes path only: " + d.reason);
       assert.equal(call.path, files.outside + ":1-200");
