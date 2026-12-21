@@ -28,7 +28,7 @@ import { buildUnits } from "../src/core/index/units.ts";
 import { pickRecall, pickUnits, unitLine } from "../src/core/compaction/recall.ts";
 import { walkDir } from "../src/core/index/walk.ts";
 import { appendEvent } from "../src/core/journal/append.ts";
-import { blankTokens, isWordChar, wordTokens } from "../src/core/store/words.ts";
+import { blankTokens, isWordChar, wordTokens, WORD_TABLE_UNICODE } from "../src/core/store/words.ts";
 import ts from "typescript";
 import { ctxIndex } from "../src/core/tools/index.ts";
 import { ctxExecute } from "../src/core/tools/execute.ts";
@@ -1789,13 +1789,29 @@ describe("PRD-v2 section 8: stage 1 (concurrent)", { concurrency: CONC }, () => 
         assert.deepEqual(wordTokens(" \u0000 .,! "), []);
       });
 
-      test("isWordChar matches /[\\p{L}\\p{N}_]/u on every code point", () => {
-        const re = /[\p{L}\p{N}_]/u;
+      // The code points where isWordChar and the runtime's /[\p{L}\p{N}_]/u disagree. On the table's own Unicode
+      // version both ways count; on newer data only a table letter the runtime lacks (#1618).
+      const wordMisses = (isWord, re, unicode = process.versions.unicode) => {
+        const exact = unicode === WORD_TABLE_UNICODE;
+        const out = [];
         for (let cp = 0; cp <= 0x10ffff; cp++) {
           if (cp >= 0xd800 && cp <= 0xdfff) continue; // lone surrogates are not characters
-          const ch = String.fromCodePoint(cp);
-          assert.equal(isWordChar(cp), re.test(ch), "code point U+" + cp.toString(16));
+          const mine = isWord(cp), theirs = re.test(String.fromCodePoint(cp));
+          if (exact ? mine !== theirs : mine && !theirs) out.push("U+" + cp.toString(16));
         }
+        return out;
+      };
+      test("isWordChar matches /[\\p{L}\\p{N}_]/u on every code point", () => {
+        assert.deepEqual(wordMisses(isWordChar, /[\p{L}\p{N}_]/u), []);
+      });
+      // #1618 D-1618-WORD-TABLE-UNICODE-1: WORD_RANGES is the Unicode 17.0 table. A runtime with newer Unicode data (a
+      // Homebrew node on ICU 79.1, Unicode 18.0) has letters the table lacks; Unicode never removes a letter or a digit.
+      test("[#1618] D-1618-WORD-TABLE-UNICODE-1: a runtime on newer Unicode data has the table's letters and more; that is no miss", () => {
+        const newer = { test: (ch) => ch === "\u0558" || /[\p{L}\p{N}_]/u.test(ch) }; // U+0558, a Unicode 18.0 letter
+        assert.deepEqual(wordMisses(isWordChar, newer, "18.0"), [], "a letter only the newer data has");
+        assert.deepEqual(wordMisses(isWordChar, newer, WORD_TABLE_UNICODE), ["U+558"], "on the table's own version it counts");
+        const older = { test: (ch) => ch !== "\u00aa" && /[\p{L}\p{N}_]/u.test(ch) };
+        assert.deepEqual(wordMisses(isWordChar, older, "18.0"), ["U+aa"], "a table letter the runtime lacks is still a miss");
       });
 
       test("blankTokens splits on NUL and whitespace only; punctuation stays inside a token", () => {
@@ -3873,6 +3889,28 @@ describe("PRD-v2 section 8 / ctx_index", () => {
       const same = await index();
       assert.ok(same.text.includes("Unchanged since s2"), same.text);
       assert.equal(count(), 1);
+    } finally { rmSync(root, { recursive: true, force: true }); await p.close(); }
+  });
+
+  // #1617 D-1617-PROXY-CREDENTIAL-1: a proxy credential is %-decoded for the Basic header; a bare "%" made
+  // decodeURIComponent throw a raw URIError out of safeFetch (the server's internal-error line). It is a bad proxy
+  // setting, so it gets the FETCH_FAILED line a proxy URL that does not parse gets.
+  test("[#1617] D-1617-PROXY-CREDENTIAL-1: a proxy credential with a bare % is a FETCH_FAILED line; a valid escape is sent as Basic", async () => {
+    let auth;
+    const p = await recordingProxy((req, res) => {
+      if (!req.url.endsWith("/cred")) return false;
+      auth = req.headers["proxy-authorization"];
+      res.writeHead(200, { "content-type": "text/plain" }); res.end("credentialok words"); return true;
+    });
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "cm-1617-")));
+    try {
+      const ok = await withProxyEnv({ HTTP_PROXY: `http://u%40x:p%40ss@127.0.0.1:${p.port}` }, () => ctxIndex.handler({ url: "http://docs.parity.test/cred" }, ctxFor(root)));
+      assert.equal(ok.isError, false, ok.text);
+      assert.equal(auth, "Basic " + Buffer.from("u@x:p@ss").toString("base64"));
+      for (const cred of ["user:p%ss", "us%zzer:pw", "user:%"]) {
+        const bad = await withProxyEnv({ HTTP_PROXY: `http://${cred}@127.0.0.1:${p.port}` }, () => ctxIndex.handler({ url: "http://docs.parity.test/cred" }, ctxFor(root)));
+        assert.deepEqual([bad.isError, bad.text], [true, "Fetch failed: ERR_INVALID_URL. Fix: check the URL or proxy."], cred);
+      }
     } finally { rmSync(root, { recursive: true, force: true }); await p.close(); }
   });
 
