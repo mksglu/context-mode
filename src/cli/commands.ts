@@ -16,6 +16,8 @@ import { dataRootOf, homeDirOf } from "../core/project/config-dir.ts";
 import { formUrl } from "../core/ops/doctor-issue.ts";
 import { formatError } from "../core/contracts/errors.ts";
 import { nodeTooOld } from "../core/hooks/fallback.ts";
+import { bundleVersion, compareVersions } from "../core/ops/doctor-env.ts";
+import { verifySums } from "../core/ops/verify-sums.ts";
 import { buildRegistry, detectAgents, LOCK_HELD, printPlan, printText, runDoctor, runRemove, runSetup } from "../setup/index.ts";
 import type { AgentResult, SetupContext, SetupResult } from "../setup/index.ts";
 import { HELP, parseFlags, UsageError, type Command, type Flags } from "./args.ts";
@@ -374,6 +376,9 @@ async function upgrade(ui: Ui): Promise<number> {
   const install = `npm i -g ${spec}`;
   const agentArgs = f.agents ? ["--agents", f.agents.join(",")] : [];
   const repairArgs = ["setup", "--repair", "--yes", ...agentArgs, ...(f.json ? ["--json"] : []), ...(f.quiet ? ["--quiet"] : [])];
+  // #1600 D-1600-UPGRADE-NODE-1: Node first, as setup and doctor (D-NODE-OLD-1): npm would replace a working install
+  // whose repair then refuses on the same Node.
+  if (nodeTooOld(process.version)) { err(`context-mode: ${formatError("NODE_TOO_OLD", { v: process.version, file: process.execPath })}`); return EXIT_FAIL; }
   if (f.dryRun) { out(install); out(`context-mode ${repairArgs.join(" ")}`); return EXIT_OK; }
   if (!f.yes) {
     const p = ui.clack;
@@ -396,9 +401,26 @@ async function upgrade(ui: Ui): Promise<number> {
     err(`FAIL upgrade: ${cli} not found after ${install}. Fix: ${install}`);
     return EXIT_FAIL;
   }
+  // #1601 D-1601-UPGRADE-READBACK-1: read back what npm installed. A torn install fails its SHA256SUMS; on the running
+  // channel (no --tag) an older version than the one that ran (a lagging mirror) is a downgrade. Neither gets a repair.
+  const dir = path.dirname(cli);
+  try { verifySums(dir); } catch {
+    err(`FAIL upgrade: ${dir} does not match its SHA256SUMS after ${install}. Fix: ${install}`);
+    return EXIT_FAIL;
+  }
+  const had = ui.env.version;
+  const back = `npm i -g context-mode@${had}`;
+  const got = bundleVersion(dir) ?? "?";
+  if (f.tag === undefined && compareVersions(got, had) === -1) {
+    err(`FAIL upgrade: ${install} installed ${got}, older than the ${had} that ran. Fix: ${back}`);
+    return EXIT_FAIL;
+  }
+  progress(ui, `context-mode ${had} -> ${got}`); // #1600: the version replaced, for the way back
   progress(ui, `running context-mode ${repairArgs.join(" ")}`);
   const c = spawnSync(process.execPath, [cli, ...repairArgs], { env: ui.ctx.env, stdio: "inherit", windowsHide: true });
-  return c.status ?? (c.signal === "SIGINT" ? EXIT_SIGINT : EXIT_FAIL);
+  const code = c.status ?? (c.signal === "SIGINT" ? EXIT_SIGINT : EXIT_FAIL);
+  if (code !== EXIT_OK && code !== EXIT_SIGINT) err(`To go back to ${had}: ${back}`);
+  return code;
 }
 
 /** Entry for setup, doctor and upgrade. Returns the exit code; never throws. */
