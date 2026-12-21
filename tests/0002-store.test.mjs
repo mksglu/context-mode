@@ -99,6 +99,35 @@ describe("ADR-0002: config dir resolution", { concurrency: CONC }, () => {
     }
   });
 
+  // #1606 D-1606-DATA-DIR-HOME-1: the server, the hooks and the CLI run in different working directories, so a relative
+  // CONTEXT_MODE_DATA_DIR resolved against each cwd split the store. A relative value (or one that starts with ~) is read
+  // under the home directory, the same root for every process.
+  test("[#1606] D-1606-DATA-DIR-HOME-1 a relative or ~ CONTEXT_MODE_DATA_DIR is the same dir under home from every cwd", () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "cm-1606-")));
+    const before = process.cwd();
+    try {
+      const roots = [];
+      for (const cwd of ["a", "b"]) {
+        mkdirSync(join(home, cwd), { recursive: true });
+        process.chdir(join(home, cwd));
+        roots.push(dataRootOf({ HOME: home, CONTEXT_MODE_DATA_DIR: "relative-store" }, home));
+        roots.push(dataRootOf({ HOME: home, CONTEXT_MODE_DATA_DIR: "relative-store" }, ""));
+        roots.push(hookLogPath({ HOME: home, CONTEXT_MODE_DATA_DIR: "relative-store" }));
+        roots.push(resolveConfigDir({ HOME: home, CONTEXT_MODE_DATA_DIR: "relative-store" }));
+      }
+      const want = join(home, "relative-store");
+      assert.deepEqual(roots, [want, want, join(want, "hook-errors.log"), want, want, want, join(want, "hook-errors.log"), want]);
+      assert.equal(existsSync(join(home, "a", "relative-store")), false, "no store inside a project folder");
+      assert.equal(dataRootOf({ HOME: home, CONTEXT_MODE_DATA_DIR: "~/cm-data" }, home), join(home, "cm-data"));
+      assert.equal(dataRootOf({ HOME: home, CONTEXT_MODE_DATA_DIR: "~" }, home), home);
+      const abs = join(home, "abs-store");
+      assert.equal(dataRootOf({ HOME: home, CONTEXT_MODE_DATA_DIR: abs }, home), abs, "an absolute value stays as it is");
+    } finally {
+      process.chdir(before);
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   test("resolveConfigDir never reads process.env directly beyond the passed env object (pure function of its input)", () => {
     const home1 = mkdtempSync(join(tmpdir(), "cm-cfg-a-"));
     const home2 = mkdtempSync(join(tmpdir(), "cm-cfg-b-"));
