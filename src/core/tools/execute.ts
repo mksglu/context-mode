@@ -59,19 +59,25 @@ const SOFT_EXIT = 1;
 // Step 9 (D-M2-T10-2): the background launcher runs through runProcess like any other call. "start"
 // starts itself again detached in "run" mode, prints that pid and exits; "run" leads the new process
 // group, runs the code, then removes the temp dir. The pid names the whole background tree.
+// #1612 D-1612-BG-TIMEOUT-1: <ms> after the dir is the caller's own timeoutMs ("0": none given). At that bound "run" removes
+// the dir and ends the tree: SIGKILL to the group it leads (POSIX), taskkill /T on the child (Windows). With no timeoutMs
+// the tree runs until it ends: background is the way past EXEC_TIMEOUT_MS (the TIMEOUT fix line names it).
 export const LAUNCHER = [
-  'const { spawn } = require("node:child_process");',
+  'const { spawn, spawnSync } = require("node:child_process");',
   'const { rmSync } = require("node:fs");',
-  "const [mode, dir, ...argv] = process.argv.slice(1);",
+  "const [mode, dir, ms, ...argv] = process.argv.slice(1);",
   'if (mode === "start") {',
-  '  const b = spawn(process.execPath, [...process.execArgv.filter((a) => a !== "--"), "--", "run", dir, ...argv], { detached: true, stdio: "ignore", windowsHide: true });',
+  '  const b = spawn(process.execPath, [...process.execArgv.filter((a) => a !== "--"), "--", "run", dir, ms, ...argv], { detached: true, stdio: "ignore", windowsHide: true });',
   "  b.unref();",
   "  process.stdout.write(String(b.pid));",
   "} else {",
   '  const done = () => { if (dir !== "") rmSync(dir, { recursive: true, force: true }); };',
   '  const c = spawn(argv[0], argv.slice(1), { stdio: "ignore", windowsHide: true });',
-  '  c.on("close", done);',
-  '  c.on("error", done);',
+  '  const stop = () => { done(); if (process.platform === "win32") spawnSync("taskkill", ["/T", "/F", "/PID", String(c.pid)], { windowsHide: true }); else process.kill(-process.pid, "SIGKILL"); };',
+  '  const t = Number(ms) > 0 ? setTimeout(stop, Number(ms)) : undefined;',
+  '  const end = () => { clearTimeout(t); done(); };',
+  '  c.on("close", end);',
+  '  c.on("error", end);',
   "}",
 ].join("\n");
 
@@ -212,7 +218,8 @@ async function handler(raw: ExecuteInput, ctx: ToolContext): Promise<ToolReply> 
     // Step 9.
     if (input.background === true) {
       const node = nodeLaunch(env); // D-R44-OC-HOSTNODE-1: a Bun host's execPath is the host binary
-      const r = await runProcess([node.file, "-e", LAUNCHER, "--", "start", tmpDir ?? "", ...argv], { cwd, env: node.env, signal: ctx.signal, timeoutMs });
+      const bound = String(input.timeoutMs ?? 0); // D-1612-BG-TIMEOUT-1: only the caller's own timeoutMs bounds the tree
+      const r = await runProcess([node.file, "-e", LAUNCHER, "--", "start", tmpDir ?? "", bound, ...argv], { cwd, env: node.env, signal: ctx.signal, timeoutMs });
       const pid = r.stdout.toString("utf8");
       if (r.exitCode !== 0 || pid === "" || !Number.isSafeInteger(Number(pid))) return fail(spawnFailed(argv[0], cwd), journal);
       handedOff = true;

@@ -312,7 +312,7 @@ describe("PRD-v2 section 9: ctx_execute", { concurrency: CONC }, () => {
     try {
       const mark = join(root, "ran.txt");
       const { LAUNCHER } = await import("../src/core/tools/execute.ts");
-      const r = spawnSync(process.execPath, ["-e", 'process.execArgv.push("--");' + LAUNCHER, "--", "start", "", "/bin/sh", "-c", `echo ok > ${mark}`], { encoding: "utf8" });
+      const r = spawnSync(process.execPath, ["-e", 'process.execArgv.push("--");' + LAUNCHER, "--", "start", "", "0", "/bin/sh", "-c", `echo ok > ${mark}`], { encoding: "utf8" });
       assert.equal(r.status, 0, r.stderr);
       assert.ok(Number.isSafeInteger(Number(r.stdout)), r.stdout);
       for (let i = 0; i < 50 && !existsSync(mark); i++) await new Promise((res) => setTimeout(res, 100));
