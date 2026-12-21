@@ -242,12 +242,22 @@ function noProxy(u: URL): boolean {
 }
 
 // Step 1: per-scheme proxy env, upper case first; an http:// or https:// proxy (https: TLS to the proxy, #1518).
+// #1617 D-1617-PROXY-CREDENTIAL-1: a credential with a bare "%" (not a %-escape) is a bad proxy setting: the same
+// FETCH_FAILED line as a proxy URL that does not parse, never a raw URIError out of safeFetch.
+function credential(part: string): string {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    throw fail("ERR_INVALID_URL");
+  }
+}
+
 function pickProxy(u: URL): Proxy | undefined {
   const raw = envValue(u.protocol === "https:" ? "HTTPS_PROXY" : "HTTP_PROXY");
   if (raw === undefined || noProxy(u)) return undefined;
   const p = parseUrl(raw.includes("://") ? raw : "http://" + raw);
   const auth = p.username === "" ? undefined
-    : "Basic " + Buffer.from(decodeURIComponent(p.username) + ":" + decodeURIComponent(p.password)).toString("base64");
+    : "Basic " + Buffer.from(credential(p.username) + ":" + credential(p.password)).toString("base64");
   return { url: p, auth };
 }
 

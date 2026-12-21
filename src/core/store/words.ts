@@ -6,6 +6,9 @@
 
 // Unicode 17.0 letters and digits (\p{L}, \p{N}) at or above U+0080: flat [lo, hi] pairs, ascending.
 // ASCII is checked in isWordChar. Generated once by a loop over /[\p{L}\p{N}]/u; the test checks every code point.
+// #1618 D-1618-WORD-TABLE-UNICODE-1: the table is fixed, so a token is the same on every runtime. A runtime with newer
+// Unicode data has every letter here and more; the test checks both ways only on the table's own version.
+export const WORD_TABLE_UNICODE = "17.0";
 const WORD_RANGES: readonly number[] = Object.freeze([
   0x00aa, 0x00aa, 0x00b2, 0x00b3, 0x00b5, 0x00b5, 0x00b9, 0x00ba, 0x00bc, 0x00be, 0x00c0, 0x00d6,
   0x00d8, 0x00f6, 0x00f8, 0x02c1, 0x02c6, 0x02d1, 0x02e0, 0x02e4, 0x02ec, 0x02ec, 0x02ee, 0x02ee,
