@@ -10,6 +10,7 @@ import {
   SQLITE_PRIMARY_CODE_MASK,
 } from "../contracts/constants.ts";
 import type { Chunk, DbHandle, NewJournalRow, ProjectContext } from "../contracts/types.ts";
+import { CtxError } from "../contracts/errors.ts";
 import { closeDb, metaGet, metaSet, metaTake, openDb, withWrite } from "../store/db.ts";
 import { appendEvent, tagSubagent } from "../journal/append.ts";
 import { parseCompactBoundary } from "../journal/read.ts";
@@ -64,6 +65,7 @@ function parseClaim(name: string): { base: string; pid: number | null } | null {
 }
 
 export function isBusy(err: unknown): boolean {
+  if (err instanceof CtxError && err.code === "STORE_MIGRATING") return true; // #1597: the rows wait, as behind a held lock
   const code = (err as { errcode?: unknown } | null)?.errcode;
   return typeof code === "number" && (code & SQLITE_PRIMARY_CODE_MASK) === SQLITE_BUSY_CODE;
 }

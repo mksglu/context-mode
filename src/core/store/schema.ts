@@ -194,11 +194,13 @@ UPDATE sources SET chunk_lo = g.lo, chunk_hi = g.hi
 // in events, so its cost grows with the table (D-1457-HOOK-DEFER-3: 28-32 s on a 113k-row store). An open inside a hook or
 // a ctx_* tool call (in OpenCode and Pi that is the host's own thread, D-1457-INPROC-DEFER-4) stops before such a step;
 // D-1457-AFTER-REPLY-1 runs it after the reply on a worker thread (store/deferred.ts); a plain open runs it in place.
-const MIGRATIONS: ReadonlyArray<{ version: number; sql: string; indexesRows?: true }> = [
+// #1597 D-1597-REBUILD-DEFER-1: `rebuildsRows`: the step copies every chunk (3 rebuilds chunks, 4 fills the trigram
+// table), so it grows with the table too; an in-call or hook open stops before it as well. No read works below it.
+const MIGRATIONS: ReadonlyArray<{ version: number; sql: string; indexesRows?: true; rebuildsRows?: true }> = [
   { version: 1, sql: DDL },
   { version: 2, sql: DDL_V2 },
-  { version: 3, sql: DDL_V3 },
-  { version: 4, sql: DDL_V4 },
+  { version: 3, sql: DDL_V3, rebuildsRows: true },
+  { version: 4, sql: DDL_V4, rebuildsRows: true },
   { version: 5, sql: DDL_V5 },
   { version: 6, sql: DDL_V6 },
   { version: 7, sql: DDL_V7 },
@@ -221,7 +223,7 @@ function targetVersion(fromVersion: number, inCall: boolean): number {
   let to = fromVersion;
   for (const step of MIGRATIONS) {
     if (step.version <= fromVersion) continue;
-    if (step.indexesRows === true) break;
+    if (step.indexesRows === true || step.rebuildsRows === true) break;
     to = step.version;
   }
   return to;
