@@ -273,6 +273,38 @@ describe("PRD-v2 section 9: ctx_execute", { concurrency: CONC }, () => {
     }
   });
 
+  // #1612 D-1612-BG-TIMEOUT-1: a background run got no lifecycle after the handoff, so timeoutMs bounded only the
+  // launcher's start. An explicit timeoutMs now bounds the background tree (the group the reply's pid leads); without
+  // it the tree runs until it ends, as before (background is the way past EXEC_TIMEOUT_MS: the TIMEOUT fix line).
+  test("[#1612] D-1612-BG-TIMEOUT-1: background with timeoutMs ends its tree at the bound; without timeoutMs it keeps running", async () => {
+    if (process.platform === "win32") return;
+    const root = mkdtempSync(join(tmpdir(), "cm-bg1612-"));
+    const live = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const pids = [];
+    try {
+      const shellOf = async (f) => { for (let i = 0; i < 100 && !existsSync(f); i++) await wait(50); return Number(readFileSync(f, "utf8")); };
+      const boundF = join(root, "bound.pid");
+      const bound = await ctxExecute.handler({ language: "shell", code: `echo $$ > ${boundF}; sleep 30`, background: true, timeoutMs: 1500 }, ctxFor(root));
+      assert.equal(bound.isError, false, bound.text);
+      const boundPid = Number(bound.text.slice(C.BACKGROUND_REPLY_PREFIX.length));
+      const boundShell = await shellOf(boundF);
+      pids.push(boundPid, boundShell);
+      const freeF = join(root, "free.pid");
+      const free = await ctxExecute.handler({ language: "shell", code: `echo $$ > ${freeF}; sleep 30`, background: true }, ctxFor(root));
+      const freePid = Number(free.text.slice(C.BACKGROUND_REPLY_PREFIX.length));
+      pids.push(freePid, await shellOf(freeF));
+      const t0 = Date.now();
+      while ((live(boundPid) || live(boundShell)) && Date.now() - t0 < 6000) await wait(50);
+      assert.equal(live(boundShell), false, "the command a timeoutMs of 1500 bounds is gone");
+      assert.equal(live(boundPid), false, "and the launcher that leads its group");
+      assert.equal(live(freePid), true, "a background run without timeoutMs keeps running");
+    } finally {
+      for (const p of pids) { try { process.kill(-p, "SIGKILL"); } catch {} try { process.kill(p, "SIGKILL"); } catch {} }
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   // D-R44-OC-BG-1 (#1310, opencode-2): Bun keeps "--" in execArgv, so the launcher drops it before it adds its own.
   test("[D-R44-OC-BG-1] ctx_execute background:true runs under a host whose execArgv holds the -- separator", async () => {
     if (process.platform === "win32") return;
