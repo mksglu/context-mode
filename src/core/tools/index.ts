@@ -14,9 +14,9 @@ import { capBytes } from "../sandbox/cap.ts";
 import { bodyText, safeFetch } from "../sandbox/fetch.ts";
 import { unknownField } from "./search.ts";
 import { closeDb, openDb } from "../store/db.ts";
-import { indexedLabelLine, pathLabel, shownLabel, sourceHandle } from "../store/fts.ts";
+import { documentSources, dropSources, indexedLabelLine, pathLabel, sameChunks, shownLabel, sourceHandle, touchSource, type DocumentSource } from "../store/fts.ts";
 import { indexText, storeText, type ChunkKind } from "../index/text.ts";
-import { hasMdStructure } from "../index/chunk.ts";
+import { chunkText, hasMdStructure } from "../index/chunk.ts";
 import { htmlToReadable } from "../index/html-text.ts";
 import { RAW_LABEL_SUFFIX } from "../store/fts.ts";
 import { matchesAnyDenyPattern, readUserRules } from "../policy/user-deny.ts";
@@ -40,7 +40,8 @@ const DEFAULT_CONTENT_LABEL = "content";
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
 // One text to index. `read` runs only when the item is stored, so a folder never holds every file at once.
-interface Item { sourceKind: SourceKind; label: string; kind: ChunkKind; read(): string | undefined; base?: string; file?: string; }
+// doc: the label is the path or URL itself, one document, so indexing it again replaces it (D-1595-REINDEX-SUPERSEDE-1).
+interface Item { sourceKind: SourceKind; label: string; kind: ChunkKind; read(): string | undefined; base?: string; file?: string; doc?: true; }
 
 // ADR-0009 §8.2: "decision" is the reserved ctx_search source; a user text with that label is renamed
 // once, for every branch, so the reserved label only ever names decision rows.
@@ -118,12 +119,13 @@ function pathItems(input: CtxIndexInput & { path: string }, project: ProjectCont
       label: pathLabel(join(base, f.relPath)),
       kind: kindOfPath(f.relPath),
       read: () => readUtf8(f.absPath),
+      doc: true,
     }));
   }
   // #1442: a single file is stored under the given `source`, like content= (v1 parity: `source ?? resolvedPath`);
   // its path stays in the reply and the journal row.
   const file = pathLabel(base === "" ? input.path : base);
-  return [{ sourceKind: "path", label: input.source ?? file, kind: kindOfPath(abs), read: () => readUtf8(abs), ...(input.source === undefined ? {} : { file }) }];
+  return [{ sourceKind: "path", label: input.source ?? file, kind: kindOfPath(abs), read: () => readUtf8(abs), ...(input.source === undefined ? { doc: true as const } : { file }) }];
 }
 
 async function itemsOf(input: CtxIndexInput, ctx: ToolContext, skipped: { n: number }): Promise<{ items: Item[]; from: string; file?: string }> {
@@ -145,7 +147,7 @@ async function itemsOf(input: CtxIndexInput, ctx: ToolContext, skipped: { n: num
   const kind = kindOfType(res.contentType);
   const text = bodyText(res.body, res.contentType, kind === "html"); // #1602: by its declared charset
   const label = res.finalUrl;
-  return { items: [{ sourceKind: "url", label, kind, read: () => text, base: label }], from: label };
+  return { items: [{ sourceKind: "url", label, kind, read: () => text, base: label, doc: true }], from: label };
 }
 
 async function handler(input: CtxIndexInput, ctx: ToolContext): Promise<ToolReply> {
@@ -163,7 +165,29 @@ async function handler(input: CtxIndexInput, ctx: ToolContext): Promise<ToolRepl
     let chunks = 0;
     let bytes = 0;
     let lastId = 0;
+    let unchanged = 0;
     const notes: string[] = [];
+    // #1595: the earlier sources of each document, read once per kind for the whole call (a folder walk included).
+    const docs = new Map<SourceKind, Map<string, DocumentSource[]>>();
+    const put = (it: Item, label: string, text: string, kind: ChunkKind): { sourceId: number; chunks: number } => {
+      if (it.doc !== true || it.sourceKind === "content") return storeText(db, ctx.project, ctx.sessionId, it.sourceKind, label, text, kind);
+      let byLabel = docs.get(it.sourceKind);
+      if (byLabel === undefined) docs.set(it.sourceKind, byLabel = documentSources(db.raw, ctx.project.worktree, it.sourceKind));
+      const prior = byLabel.get(label) ?? [];
+      const chunks = chunkText(text, kind);
+      const last = prior[0];
+      if (last !== undefined && last.session === ctx.sessionId && sameChunks(db.raw, last, chunks)) {
+        touchSource(db, last.id, Date.now());
+        dropSources(db, prior.slice(1).map((r) => r.id));
+        byLabel.set(label, [last]);
+        unchanged += 1;
+        return { sourceId: last.id, chunks: chunks.length };
+      }
+      const stored = storeText(db, ctx.project, ctx.sessionId, it.sourceKind, label, text, kind, chunks);
+      dropSources(db, prior.map((r) => r.id)); // after the new text has landed
+      byLabel.set(label, [{ id: stored.sourceId, session: ctx.sessionId, bytes: Buffer.byteLength(text, "utf8"), n: chunks.length }]);
+      return stored;
+    };
     try {
       for (const it of items) {
         const text = it.read();
@@ -175,21 +199,28 @@ async function handler(input: CtxIndexInput, ctx: ToolContext): Promise<ToolRepl
           try { readable = htmlToReadable(text, it.base); } catch { readable = undefined; }
           if (readable !== undefined) {
             const rawLabel = it.label + RAW_LABEL_SUFFIX;
-            const raw = storeText(db, ctx.project, ctx.sessionId, it.sourceKind, rawLabel, text, "text");
+            const seen = unchanged;
+            const raw = put(it, rawLabel, text, "text");
+            unchanged = seen; // the reply counts the page once, by its readable text
             notes.push("Raw HTML kept as \"" + rawLabel + "\" (" + raw.chunks + " chunk(s)); pass it as `source` to search the markup.");
             lastId = raw.sourceId;
             if (readable.words === 0 || readable.sparse) {
+              if (it.doc === true && it.sourceKind !== "content") {
+                const byLabel = docs.get(it.sourceKind) ?? documentSources(db.raw, ctx.project.worktree, it.sourceKind);
+                dropSources(db, (byLabel.get(it.label) ?? []).map((r) => r.id)); // the page has no readable text now
+                byLabel.delete(it.label);
+              }
               notes.unshift("No readable text found in " + it.label + " (the page is client-rendered or empty); nothing was added to default search.");
               continue;
             }
-            const stored = storeText(db, ctx.project, ctx.sessionId, it.sourceKind, it.label, readable.text, "md");
+            const stored = put(it, it.label, readable.text, "md");
             chunks += stored.chunks;
             lastId = stored.sourceId;
             sources += 1;
             continue;
           }
         }
-        const stored = storeText(db, ctx.project, ctx.sessionId, it.sourceKind, it.label, text, it.kind);
+        const stored = put(it, it.label, text, it.kind);
         chunks += stored.chunks;
         lastId = stored.sourceId;
         sources += 1;
@@ -205,6 +236,7 @@ async function handler(input: CtxIndexInput, ctx: ToolContext): Promise<ToolRepl
     const first = sources === 1 && lastId > 0
       ? head + sourceHandle(lastId) + ". " + indexedLabelLine(from, lastId) + (got.file === undefined ? "" : " (file: " + got.file + ")")
       : head + shownLabel(from, null) + ".";
+    if (unchanged > 0) notes.unshift(sources === 1 && lastId > 0 ? "Unchanged since " + sourceHandle(lastId) + "; nothing new stored." : unchanged + " source(s) unchanged since the last index; nothing new stored for them.");
     if (skipped.n > 0) notes.push(SKIPPED_LINE(skipped.n));
     const line = [first, ...notes].join("\n");
     return {

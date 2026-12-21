@@ -223,6 +223,63 @@ export function sourceChunkRows(raw: DatabaseSync, id: number): Array<{ ord: num
   return raw.prepare(CHUNKS_OF).all(id) as unknown as Array<{ ord: number; body: string }>;
 }
 
+// #1595 D-1595-REINDEX-SUPERSEDE-1: a path or a URL names one document in its worktree. ctx_index of it again makes the
+// new text the text: an unchanged text in the same session keeps its source (accessed now), a changed one is stored and
+// the earlier sources of that document go once it has landed. Content labels may hold several texts and keep every one.
+const DOCUMENT_SOURCES = "SELECT id, label, session_id AS session, bytes_total AS bytes, chunk_count AS n FROM sources WHERE worktree = ? AND kind = ? ORDER BY id DESC";
+export interface DocumentSource { id: number; session: string; bytes: number; n: number; }
+
+/** The sources of every document of one kind in one worktree, by label, newest first. One pass over sources. */
+export function documentSources(raw: DatabaseSync, worktree: string, kind: "path" | "url"): Map<string, DocumentSource[]> {
+  const out = new Map<string, DocumentSource[]>();
+  for (const r of raw.prepare(DOCUMENT_SOURCES).all(worktree, kind) as unknown as Array<DocumentSource & { label: string }>) {
+    const row = { id: Number(r.id), session: r.session, bytes: Number(r.bytes), n: Number(r.n) };
+    const list = out.get(r.label);
+    if (list === undefined) out.set(r.label, [row]);
+    else list.push(row);
+  }
+  return out;
+}
+
+/** The source holds exactly these chunks: same bytes, same count, same text in the same order. */
+export function sameChunks(raw: DatabaseSync, src: DocumentSource, chunks: Chunk[]): boolean {
+  let bytes = 0;
+  for (const c of chunks) bytes += c.bytes;
+  if (src.bytes !== bytes || src.n !== chunks.length) return false;
+  const rows = sourceChunkRows(raw, src.id);
+  return rows.length === chunks.length && rows.every((r, i) => r.body === chunks[i].text);
+}
+
+/** An unchanged document keeps its source; it counts as used now (retention reads accessed_ts). */
+export function touchSource(db: DbHandle, id: number, now: number): void {
+  withWrite(db, (h) => { h.raw.prepare("UPDATE sources SET accessed_ts = ? WHERE id = ?").run(now, id); });
+}
+
+const SPAN_ROWS = "WITH RECURSIVE span(rid) AS (SELECT :lo UNION ALL SELECT rid + 1 FROM span WHERE rid < :hi) SELECT rid FROM span";
+const TRI_DELETE_SPAN = "INSERT INTO chunks_tri(chunks_tri, rowid, body, title) SELECT 'delete', c.rowid, c.body, c.title FROM (" + SPAN_ROWS + ") AS s CROSS JOIN chunks c ON c.rowid = s.rid WHERE c.source_id = :id";
+const CHUNK_DELETE_SPAN = "DELETE FROM chunks WHERE rowid IN (" + SPAN_ROWS + ") AND source_id = :id";
+
+/** Sources and their chunks leave the store in one transaction; a source with a chunk span is read by rowid. */
+export function dropSources(db: DbHandle, ids: readonly number[]): void {
+  if (ids.length === 0) return;
+  withWrite(db, (h) => {
+    for (const id of ids) {
+      let done = false;
+      if (hasChunkSpan(h.raw)) {
+        const span = h.raw.prepare(CHUNK_SPAN_OF).get(id) as { lo: number | null; hi: number | null; n: number; total: number } | undefined;
+        const units = h.raw.prepare("SELECT unit_lo AS lo FROM sources WHERE id = ?").get(id) as { lo: number | null } | undefined;
+        if (span !== undefined && span.lo !== null && span.hi !== null && units?.lo === null && (Number(span.hi) - Number(span.lo) + 1) * CHUNK_SPAN_SCAN_SHARE <= Number(span.total)) {
+          const at = { lo: span.lo, hi: span.hi, id };
+          h.raw.prepare(TRI_DELETE_SPAN).run(at);
+          done = Number(h.raw.prepare(CHUNK_DELETE_SPAN).run(at).changes) === Number(span.n);
+        }
+      }
+      if (!done) deleteChunkRows(h.raw, { sourceId: id });
+      h.raw.prepare("DELETE FROM sources WHERE id = ?").run(id);
+    }
+  });
+}
+
 // The chunks a delete reaches: one source by id, every source with one label, every source one session indexed, or all of them.
 export type ChunkScope = { sourceId: number } | { label: string } | { session: string } | "all";
 
