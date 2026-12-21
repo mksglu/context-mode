@@ -264,6 +264,7 @@ describe("ADR-0018 build: manifests", () => {
     ".codex-plugin/hooks.json", // ADR-0023 D-NI-CODEX-1
     ".codex-plugin/mcp.json",
     ".codex-plugin/plugin.json",
+    ".omp-plugin/plugin.json", // #1574 D-1574-OMP-MARKET-1
     ".zcode-plugin/hooks.json", // D-R44-ZCODE-PLUGIN-1
     ".zcode-plugin/plugin.json",
     "copilot/plugin.json",
@@ -438,6 +439,19 @@ describe("ADR-0018 build: manifests", () => {
     }
   });
 
+  // #1574: `omp plugin install context-mode@context-mode` (Marketplace) loads the omp.extensions extension and, from the
+  // plugin's .claude-plugin/plugin.json, the Claude Code MCP server too: every ctx_* tool twice. OMP 19.8.6 reads
+  // .omp-plugin/plugin.json before .claude-plugin/plugin.json for mcpServers (discovery/claude-plugins.ts
+  // resolvePluginMCPConfig); an empty map there registers no server. Claude Code never reads .omp-plugin/.
+  test("[#1574] D-1574-OMP-MARKET-1: .omp-plugin/plugin.json names the plugin and declares no MCP server", (t) => {
+    const dir = scratch(t);
+    generateManifests(dir, "2.0.0");
+    assert.deepEqual(readJson(dir, ".omp-plugin/plugin.json"), {
+      author: { name: DEV.author, url: DEV.homepage }, description: DEV.description, mcpServers: {}, name: "context-mode", version: "2.0.0",
+    });
+    assert.deepEqual(Object.keys(readJson(dir, ".claude-plugin/plugin.json").mcpServers), ["context-mode"], "Claude Code keeps its server");
+  });
+
   test("an unknown installMode is a build-time hard stop (step 4)", (t) => {
     const dir = scratch(t);
     const bad = { ...getAdapter("qwen"), installMode: "floppy" };
@@ -448,7 +462,7 @@ describe("ADR-0018 build: manifests", () => {
   // name, version, bin, type, engines, files and pi (Pi reads "pi".extensions from the package dir); no dependencies,
   // no scripts, no private.
   const D1_FILES = [
-    ".claude-plugin", ".codex-plugin", ".zcode-plugin", "LICENSE", "README.md", "SHA256SUMS", "cli.mjs", "codex", "copilot", "fixtures", "gemini-extension.json", "hook.mjs", "hooks",
+    ".claude-plugin", ".codex-plugin", ".omp-plugin", ".zcode-plugin", "LICENSE", "README.md", "SHA256SUMS", "cli.mjs", "codex", "copilot", "fixtures", "gemini-extension.json", "hook.mjs", "hooks",
     "omp", "opencode", "pi", "qwen-extension.json", "run.mjs", "search.mjs", "server.mjs", "skills",
   ];
   test("package.json is the D1 npm shape: name, version, bin, type, engines, files, pi (extensions, skills)", (t) => {

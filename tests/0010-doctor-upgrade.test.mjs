@@ -3520,6 +3520,57 @@ describe("ADR-0026 OMP doctor: agent omp, OMP plugin store, OMP verbs, host-limi
     assert.ok(b.detail.includes(pkgFile(noDep)), b.detail);
   });
 
+  // #1574: `omp plugin marketplace add mksglu/context-mode` then `omp plugin install context-mode@context-mode` writes no npm
+  // manifest: the lock entry, installed_plugins.json (its installPath) and node_modules/context-mode -> installPath (layout of a
+  // live OMP 19.8.6 install). D3 read only the npm package.json dependency, so a working Marketplace install was a FAIL that
+  // asked for a second, npm, install.
+  function marketInstall(home, { enabled = true, extension = true, record = true } = {}) {
+    const dir = path.join(home, ".omp", "plugins");
+    const installPath = path.join(dir, "cache", "plugins", "context-mode___context-mode___2.2.22");
+    put(path.join(installPath, "package.json"), { name: "context-mode", version: "2.2.22", omp: { extensions: ["./omp/index.js"] } });
+    if (extension) put(path.join(installPath, "omp", "index.js"), "export default () => {};\n");
+    mkdirSync(path.join(dir, "node_modules"), { recursive: true });
+    symlinkSync(installPath, path.join(dir, "node_modules", "context-mode"), "junction");
+    put(lockFile(home), { plugins: { "context-mode": { version: "2.2.22", enabledFeatures: null, enabled } }, settings: {} });
+    const rec = { scope: "user", installPath, version: "2.2.22", installedAt: "2026-12-21T00:00:00.000Z", lastUpdated: "2026-12-21T00:00:00.000Z" };
+    if (record) put(path.join(dir, "installed_plugins.json"), { version: 2, plugins: { "context-mode@context-mode": [rec] } });
+    return { dir, installPath };
+  }
+
+  test("[#1574] D-1574-OMP-MARKET-1: an enabled Marketplace install with its extension entry is D3 PASS, no npm package.json", (t) => {
+    const home = tmp(t);
+    marketInstall(home);
+    assert.equal(existsSync(pkgFile(home)), false);
+    const d3 = checkHostConfig(OMP, envOf(home), home);
+    assert.equal(d3.status, "PASS", JSON.stringify(d3));
+    assert.equal(d3.detail, lockFile(home));
+  });
+
+  test("[#1574] D-1574-OMP-MARKET-1: a disabled or stale Marketplace install stays D3 FAIL with OMP's own fix", (t) => {
+    const off = tmp(t);
+    marketInstall(off, { enabled: false });
+    const a = checkHostConfig(OMP, envOf(off), off);
+    assert.equal(a.status, "FAIL", JSON.stringify(a));
+    assert.equal(a.fixCommand, C.OMP_ENABLE_COMMAND);
+    const stale = tmp(t);
+    const { dir } = marketInstall(stale, { extension: false });
+    const b = checkHostConfig(OMP, envOf(stale), stale);
+    assert.equal(b.status, "FAIL", JSON.stringify(b));
+    assert.equal(b.fixCommand, "omp plugin install context-mode@context-mode");
+    assert.ok(b.detail.includes(path.join(dir, "node_modules", "context-mode", "omp", "index.js")), "names the entry OMP loads: " + b.detail);
+    const gone = tmp(t);
+    const g = marketInstall(gone);
+    rmSync(g.installPath, { recursive: true, force: true });
+    const c = checkHostConfig(OMP, envOf(gone), gone);
+    assert.equal(c.status, "FAIL", JSON.stringify(c));
+    assert.equal(c.fixCommand, "omp plugin install context-mode@context-mode");
+    const noRecord = tmp(t);
+    marketInstall(noRecord, { record: false });
+    const d = checkHostConfig(OMP, envOf(noRecord), noRecord);
+    assert.equal(d.status, "FAIL", JSON.stringify(d));
+    assert.equal(d.fixCommand, "omp plugin install context-mode");
+  });
+
   // #1415 (D-OMP-STORE-PATH-1): OMP keeps its plugin store at (xdgData ?? configRoot)/plugins, configRoot = HOME/(PI_CONFIG_DIR
   // or .omp). xdgData = $XDG_DATA_HOME/omp only on linux and darwin, only when that dir exists and the agent dir is OMP's default
   // (PI_CODING_AGENT_DIR unset or <configRoot>/agent). mcp.json and config.yml stay in <configRoot>/agent. Expected paths come
