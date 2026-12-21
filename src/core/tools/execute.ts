@@ -10,7 +10,7 @@ import { z } from "zod/v4";
 import {
   BACKGROUND_HOLD_NOTE, BACKGROUND_REPLY_PREFIX, CANCELLED_LINE, EXEC_LANGUAGES, EXEC_PREVIEW_BYTES, EXEC_TIMEOUT_MS, OUTPUT_CAP, SHELL_FAMILY, SOURCE_LABEL_MAX_CHARS,
 } from "../contracts/constants.ts";
-import { CtxError } from "../contracts/errors.ts";
+import { CtxError, formatError } from "../contracts/errors.ts";
 import type { ExecuteInput, JournalFacts, ToolContext, ToolReply } from "../contracts/types.ts";
 import { moreLine, selectChunks } from "../index/select.ts";
 import { canonicalKey } from "../journal/append.ts";
@@ -224,6 +224,7 @@ async function handler(raw: ExecuteInput, ctx: ToolContext): Promise<ToolReply> 
     if (r.killed === "cancel") return fail(CANCELLED_LINE, journal);
     // D-M2-T10-4: no exit code = the process did not start (deleted cwd, runtime gone) or died by an
     // outside signal. One line, no fallback directory.
+    if (r.exitSignal !== undefined) return fail(formatError("KILLED_BY_SIGNAL", { sig: r.exitSignal }), journal); // #1605
     if (r.exitCode === null) return fail(spawnFailed(argv[0], cwd), journal);
     return await finish(input, ctx, r, r.exitCode, { ...journal, exit_code: r.exitCode });
   } catch (err) {

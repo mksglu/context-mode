@@ -3,7 +3,7 @@
 export type ErrorCode =
   | "NODE_TOO_OLD" | "NO_SQLITE" | "DB_GONE" | "NO_PROJECT" | "UNKNOWN_FIELD"
   | "TIMEOUT" | "NO_RUNTIME" | "FETCH_FAILED" | "SSRF" | "OUTSIDE_ROOT"
-  | "INVALID_ARGS" | "ONE_OF_INPUT" | "SPAWN_FAILED"
+  | "INVALID_ARGS" | "ONE_OF_INPUT" | "SPAWN_FAILED" | "KILLED_BY_SIGNAL"
   | "DB_CORRUPT" | "SCHEMA_STALE" | "NO_GIT_DIR" | "NO_HOME" // store additions, DEVIATIONS D-M1-2
   | "NO_GIT_BASH" | "PLUGIN_ROOT_MISSING" | "BUNDLE_HASH_MISMATCH" | "CONFIG_PARSE_FAILED"; // tools-ops additions, impl/07 A-T2
 
@@ -22,6 +22,7 @@ export const ERROR_TEXT: Readonly<Record<ErrorCode, string>> = Object.freeze({
   INVALID_ARGS: "Invalid argument <field>. Fix: <action>.",
   ONE_OF_INPUT: "Pass exactly one of <names>. Fix: drop the extra field.",
   SPAWN_FAILED: "Failed to start the process: <detail>. Fix: check the command and PATH.",
+  KILLED_BY_SIGNAL: "Killed by signal <sig>: the process started and the signal ended it. Fix: check what sent <sig> (the command itself, a memory limit or a timeout tool); the command and PATH are fine.", // #1605 D-1605-BATCH-SIGNAL-1
   DB_CORRUPT: "context.db failed integrity_check. Fix: run ctx_doctor.",
   SCHEMA_STALE: "context.db schema is version <found>, expected <want>. Fix: run ctx_doctor.",
   NO_GIT_DIR: "No git repository at <path>. Fix: run context-mode inside a git repository.",

@@ -22,6 +22,8 @@ export interface RunResult {
   killed: "timeout" | "cancel" | null;
   /** D-1337-EXIT-SETTLE-1: the child exited but a background process still held the pipes; the output is what arrived by then. */
   held?: boolean;
+  /** #1605 D-1605-BATCH-SIGNAL-1: the signal that ended a child that started (exitCode null); absent otherwise. */
+  exitSignal?: NodeJS.Signals;
 }
 
 const NOT_STARTED: RunResult = Object.freeze({ stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), exitCode: null, killed: null });
@@ -90,7 +92,7 @@ export function runProcess(argv: string[], o: RunOptions): Promise<RunResult> {
       kill();
     }, o.timeoutMs);
 
-    const settle = (exitCode: number | null): void => {
+    const settle = (exitCode: number | null, exitSignal: NodeJS.Signals | null = null): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -104,6 +106,7 @@ export function runProcess(argv: string[], o: RunOptions): Promise<RunResult> {
         exitCode,
         killed: killedBy,
         ...(held ? { held: true } : {}),
+        ...(exitCode === null && exitSignal !== null && killedBy === null ? { exitSignal } : {}),
       });
     };
     // D-1337-EXIT-SETTLE-1 (#1337): the pipes did not end in time. What arrived is kept whole, the pipes are
@@ -120,7 +123,7 @@ export function runProcess(argv: string[], o: RunOptions): Promise<RunResult> {
         child.stdout.destroy();
         child.stderr.destroy();
         if (child.pid !== undefined) killTree(child.pid);
-        settle(child.exitCode);
+        settle(child.exitCode, child.signalCode);
       });
     };
     // A data chunk restarts the idle grace, so a large output that is still flowing is not cut.
@@ -135,7 +138,7 @@ export function runProcess(argv: string[], o: RunOptions): Promise<RunResult> {
     child.stdout.on("data", (chunk: Buffer) => { stdoutChunks.push(chunk); bump(); });
     child.stderr.on("data", (chunk: Buffer) => { stderrChunks.push(chunk); bump(); });
     // DEVIATIONS D-M2-T4-3: "close" (exit + stdio drained), so no tail bytes are lost.
-    child.on("close", (code: number | null) => settle(code));
+    child.on("close", (code: number | null, sig: NodeJS.Signals | null) => settle(code, sig));
     // D-1337-EXIT-SETTLE-1: "exit" starts a short bounded drain; "close" inside it settles at once.
     child.on("exit", () => {
       if (settled) return;

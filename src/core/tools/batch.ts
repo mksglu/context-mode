@@ -94,6 +94,8 @@ async function runCommand(cmd: string, shell: string | null, ctx: ToolContext, d
   });
   if (r.killed === "timeout") return stoppedAt(cmd, formatError("TIMEOUT", { ms: boundMs }));
   if (r.killed === "cancel") return stoppedAt(cmd, CANCELLED_LINE);
+  // #1605 D-1605-BATCH-SIGNAL-1: a shell that started and a signal ended is not a spawn failure.
+  if (r.exitSignal !== undefined) return stoppedAt(cmd, formatError("KILLED_BY_SIGNAL", { sig: r.exitSignal }));
   if (r.exitCode === null && r.stdout.length === 0 && r.stderr.length === 0) {
     return stoppedAt(cmd, formatError("SPAWN_FAILED", { detail: shell }));
   }
@@ -251,7 +253,13 @@ export async function runBatch(input: unknown, ctx: ToolContext, boundMs: number
     let sections: string[];
     let idx: Indexed;
     // D-BATCH-FRAMING-1: no counts line (the caller holds its commands and queries); the exit code only when it is news.
-    const exitLine = last.exitCode === null || last.exitCode === 0 ? null : "exit " + last.exitCode;
+    // #1604 D-1604-BATCH-EXITS-1: a non-zero exit before the last command is named by position; the last keeps its plain
+    // line; commands a stop left unrun are named too, so a query on their output is not read as "ran, no hits".
+    const earlier = ran.slice(0, -1).flatMap((r, i) => r.exitCode === null || r.exitCode === 0 ? [] : ["exit " + r.exitCode + " (command " + (i + 1) + ")"]);
+    const lastExit = last.exitCode === null || last.exitCode === 0 ? [] : ["exit " + last.exitCode];
+    const unrun = commands.length - ran.length;
+    const notRun = unrun === 0 ? [] : [unrun === 1 ? "Not run: command " + commands.length + "." : "Not run: commands " + (ran.length + 1) + " to " + commands.length + "."];
+    const exitLine = earlier.length + lastExit.length + notRun.length === 0 ? null : [...earlier, ...lastExit, ...notRun].join(LINE_SEP);
     // Step 8 template, `[...]` kept as written (D-M2-T11-1): the caller holds its queries.
     const footer = "more: ctx_search({queries:[...], source:" + JSON.stringify(label) + "})";
     let notice: string | null;
