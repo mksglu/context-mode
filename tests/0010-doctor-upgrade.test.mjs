@@ -3828,3 +3828,75 @@ describe("ADR-0026 OMP upgrade: omp plugin upgrade, no write under ~/.pi, one pl
     assert.equal(reply.text.includes("omp "), false, reply.text);
   });
 });
+
+describe("ADR-0010 doctor and upgrade on a linked Gemini or Qwen extension (D-1624-LINKED-EXT-1)", () => {
+  // #1624 (gemini 0.74.0, darwin-arm64, 2.2.23): setup installs with `gemini extensions link <pkg>` (D-INST-1), which writes
+  // only <ext>/.gemini-extension-install.json { source: <pkg>, type: "link" }; Gemini loads the extension from source.
+  // ctx_doctor D3 read <ext>/hooks/hooks.json, which a link never has: "FAIL wrong: hook entries, Fix: run ctx_upgrade",
+  // while the terminal doctor (setup engine, linkedExtension) passed. qwen links the same way (.qwen-extension-install.json).
+  // Serial: the upgrade test sets process.argv[1].
+  const REPO = realpathSync.native(path.resolve(import.meta.dirname, ".."));
+  function tmp(t) {
+    const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), "cm-1624-")));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    return dir;
+  }
+  const HOST_DIR = { gemini: ".gemini", qwen: ".qwen" };
+  function link(home, id, source) {
+    const ext = path.join(home, HOST_DIR[id], "extensions", "context-mode");
+    mkdirSync(ext, { recursive: true });
+    writeFileSync(path.join(ext, `.${id}-extension-install.json`), JSON.stringify({ source, type: "link" }, null, 2), "utf8");
+    return ext;
+  }
+  async function linkedInstall(t, id) {
+    const { generateManifests } = await import("../build/manifests.ts");
+    const base = tmp(t);
+    const pkg = path.join(base, "pkg");
+    mkdirSync(pkg);
+    generateManifests(pkg);
+    const home = path.join(base, "home");
+    const ext = link(home, id, pkg);
+    return { home, pkg, ext, env: { HOME: home, USERPROFILE: home } };
+  }
+
+  for (const id of ["gemini", "qwen"]) {
+    test(`[#1624] D-1624-LINKED-EXT-1: D3 on a linked ${id} extension reads the hook file in the link source and passes`, async (t) => {
+      const { home, pkg, env } = await linkedInstall(t, id);
+      const d3 = checkHostConfig(getAdapter(id), env, home);
+      assert.equal(d3.status, "PASS", d3.detail);
+      const { configPaths } = await import("../src/core/ops/doctor-config.ts");
+      const paths = configPaths(getAdapter(id), env, home);
+      const hooks = paths.find((p) => p.label === "hook entries");
+      assert.equal(hooks?.path, path.join(pkg, "hooks", id === "gemini" ? "hooks.json" : "qwen.json"), JSON.stringify(paths));
+      assert.equal(paths.find((p) => p.label === "plugin root")?.path ?? pkg, pkg, JSON.stringify(paths));
+    });
+
+    test(`[#1624] D-1624-LINKED-EXT-1: D3 on a linked ${id} extension whose source hook file is not ours still fails`, async (t) => {
+      const { home, pkg, env } = await linkedInstall(t, id);
+      const file = path.join(pkg, "hooks", id === "gemini" ? "hooks.json" : "qwen.json");
+      writeFileSync(file, readFileSync(file, "utf8").replaceAll("hook.mjs", "other.mjs"), "utf8");
+      assert.equal(checkHostConfig(getAdapter(id), env, home).status, "FAIL");
+    });
+  }
+
+  test("[#1624] D-1624-LINKED-EXT-1: ctx_upgrade on a gemini extension linked to the running package names no plugin-root change", async (t) => {
+    const home = tmp(t);
+    link(home, "gemini", REPO);
+    const was = process.argv[1];
+    process.argv[1] = path.join(REPO, "server.mjs");
+    try {
+      const reply = await runUpgrade({ mode: "upgrade" }, { project: { projectKey: "0123456789abcdef", worktree: path.join(home, "repo"), agent: "gemini" }, env: { HOME: home, USERPROFILE: home, PATH: process.env.PATH ?? "" }, signal: new AbortController().signal });
+      assert.equal(reply.text.includes(C.UPGRADE_PLUGIN_ROOT_AREA), false, reply.text);
+    } finally { process.argv[1] = was; }
+  });
+
+  test("[#1624] D-1624-LINKED-EXT-1: uninstall removes the link dir, never the package the link names", async (t) => {
+    const home = tmp(t);
+    const pkg = path.join(home, "pkg");
+    mkdirSync(pkg);
+    writeFileSync(path.join(pkg, "keep.txt"), "x");
+    const ext = link(home, "gemini", pkg);
+    assert.equal(resolvePluginRootOf(getAdapter("gemini"), { HOME: home, USERPROFILE: home }), ext);
+    assert.ok(existsSync(path.join(pkg, "keep.txt")));
+  });
+});
