@@ -12,6 +12,7 @@ import { CONC } from "./_lib/concurrency.mjs";
 import { quietMs, spin } from "./_lib/timing.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, readFileSync, realpathSync, existsSync, unlinkSync, readdirSync } from "node:fs";
+import zlib from "node:zlib";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { readAutoMemory } from "../src/core/index/auto-memory.ts";
@@ -3608,9 +3609,11 @@ async function withDns(map, fn) {
 
 async function recordingProxy(onReq) {
   const seen = [];
+  const asked = new Map(); // url -> accept-encoding (#1603)
   let conns = 0;
   const srv = createServer((req, res) => {
     seen.push({ method: req.method, url: req.url });
+    asked.set(req.url, req.headers["accept-encoding"]);
     if (onReq && onReq(req, res)) return;
     res.writeHead(200, { "content-type": "text/plain" });
     res.end("proxied");
@@ -3622,7 +3625,7 @@ async function recordingProxy(onReq) {
   srv.on("connection", () => { conns += 1; });
   await new Promise((r) => srv.listen(0, "127.0.0.1", r));
   return {
-    port: srv.address().port, seen, conns: () => conns,
+    port: srv.address().port, seen, asked, conns: () => conns,
     close: () => new Promise((r) => { srv.closeAllConnections(); srv.close(r); }),
   };
 }
@@ -3775,6 +3778,64 @@ describe("PRD-v2 section 8 / ctx_index", () => {
       await p.close();
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  // #1602 D-1602-FETCH-CHARSET-1: a page in a legacy charset is decoded by the charset it declares (the content-type
+  // parameter, else an HTML <meta charset> or http-equiv in the first 1024 bytes); UTF-8 or no charset stays as before.
+  test("[#1602] D-1602-FETCH-CHARSET-1: ctx_index url decodes a windows-1253 page by its header or its meta charset; its Greek is searchable", async () => {
+    const greek = Buffer.from("c720ebddeee720e1ebf6e1e2e7f4ef20e5dfede1e920e5e4fe2e", "hex"); // "Η λέξη αλφαβητο είναι εδώ." in windows-1253
+    const page = (meta) => Buffer.concat([Buffer.from(`<html><head>${meta}<title>Greek page</title></head><body><h1>Greek page</h1><p>`), greek, Buffer.from("</p></body></html>")]);
+    const p = await recordingProxy((req, res) => {
+      if (req.url.endsWith("/header")) { res.writeHead(200, { "content-type": "text/html; charset=windows-1253" }); res.end(page("")); return true; }
+      if (req.url.endsWith("/meta")) { res.writeHead(200, { "content-type": "text/html" }); res.end(page('<meta http-equiv="Content-Type" content="text/html; charset=windows-1253">')); return true; }
+      if (req.url.endsWith("/meta5")) { res.writeHead(200, { "content-type": "text/html" }); res.end(page("<meta charset='WINDOWS-1253'>")); return true; }
+      if (req.url.endsWith("/latin1")) { res.writeHead(200, { "content-type": "text/plain; charset=ISO-8859-1" }); res.end(Buffer.from("caf\xe9 cr\xe8me", "latin1")); return true; }
+      return false;
+    });
+    try {
+      for (const [path, word] of [["header", "αλφαβητο"], ["meta", "αλφαβητο"], ["meta5", "αλφαβητο"], ["latin1", "crème"]]) {
+        const root = realpathSync(mkdtempSync(join(tmpdir(), "cm-1602-")));
+        try {
+          const out = await withProxyEnv({ HTTP_PROXY: `http://127.0.0.1:${p.port}` }, () => ctxIndex.handler({ url: `http://docs.parity.test/${path}` }, ctxFor(root)));
+          assert.equal(out.isError, false, out.text);
+          const hit = await ctxSearch.handler({ queries: [word] }, ctxFor(root));
+          assert.ok(hit.text.includes(word), `${path}: ${hit.text}`);
+          assert.ok(!hit.text.includes("\ufffd"), `${path}: no replacement characters: ${hit.text}`);
+        } finally { rmSync(root, { recursive: true, force: true }); }
+      }
+    } finally { await p.close(); }
+  });
+
+  // #1603 D-1603-FETCH-ENCODING-1: the fetcher names the codings it decodes (gzip, deflate, br) and decodes the body by
+  // its content-encoding before it is indexed; a coding it cannot decode fails the fetch instead of indexing bytes.
+  test("[#1603] D-1603-FETCH-ENCODING-1: ctx_index url decodes a gzip, deflate or br body; an unknown coding is a fetch error", async () => {
+    const html = "<html><head><title>Packed</title></head><body><h1>Packed page</h1><p>The zebrafinch quokka sentence lives here.</p></body></html>";
+    const codings = { gzip: zlib.gzipSync(html), deflate: zlib.deflateSync(html), br: zlib.brotliCompressSync(html), "x-unknown": Buffer.from(html) };
+    const p = await recordingProxy((req, res) => {
+      const c = req.url.split("/").pop();
+      if (codings[c] === undefined) return false;
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-encoding": c });
+      res.end(codings[c]);
+      return true;
+    });
+    try {
+      for (const c of ["gzip", "deflate", "br"]) {
+        const root = realpathSync(mkdtempSync(join(tmpdir(), "cm-1603-")));
+        try {
+          const out = await withProxyEnv({ HTTP_PROXY: `http://127.0.0.1:${p.port}` }, () => ctxIndex.handler({ url: `http://docs.parity.test/${c}` }, ctxFor(root)));
+          assert.equal(out.isError, false, out.text);
+          const hit = await ctxSearch.handler({ queries: ["zebrafinch quokka"] }, ctxFor(root));
+          assert.ok(hit.text.includes("zebrafinch quokka sentence"), `${c}: ${hit.text}`);
+        } finally { rmSync(root, { recursive: true, force: true }); }
+      }
+      assert.equal(p.asked.get("http://docs.parity.test/gzip"), "gzip, deflate, br", "the request names the codings it decodes");
+      const root = realpathSync(mkdtempSync(join(tmpdir(), "cm-1603-")));
+      try {
+        const bad = await withProxyEnv({ HTTP_PROXY: `http://127.0.0.1:${p.port}` }, () => ctxIndex.handler({ url: "http://docs.parity.test/x-unknown" }, ctxFor(root)));
+        assert.equal(bad.isError, true, bad.text);
+        assert.equal(bad.text, "Fetch failed: content-encoding x-unknown. Fix: check the URL or proxy.");
+      } finally { rmSync(root, { recursive: true, force: true }); }
+    } finally { await p.close(); }
   });
 
   test("[M2] GP4/fetch-error-one-line-cause: an unreachable url gives one line with the low-level code, no stack (#1135)", async () => {
