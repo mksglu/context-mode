@@ -165,6 +165,10 @@ export const PIPE_EOF_GRACE_MS = 250;
 // D-1337-EXIT-SETTLE-1: the most time the pipe drain may take after exit, so a survivor that keeps writing cannot hold the call.
 export const PIPE_DRAIN_MAX_MS = 2000;
 export const DB_TIMEOUT_MS = 5000; // ADR-0002, PRD §4
+// #1614 D-1614-JOURNAL-WAIT-1: how long a tool reply waits for its own journal row. A healthy writer commits or fails
+// within DB_TIMEOUT_MS (SQLite's busy wait, plus its thread start on the first row); past twice that it is stuck, so the
+// reply goes out and the row lands when the writer comes back.
+export const JOURNAL_REPLY_WAIT_MS = 2 * DB_TIMEOUT_MS;
 // D-1401-SPOOL-1 (#1401): a hook process waits at most this long for the write lock, then puts the write in the
 // project spool. The host kills a hook at HOOK_TIMEOUT_MS, so a hook never waits DB_TIMEOUT_MS.
 export const HOOK_BUSY_MS = 250;
