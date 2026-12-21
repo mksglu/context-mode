@@ -12,7 +12,7 @@ import { TOOL_ORDER, SERVER_KEY } from "../src/core/contracts/constants.ts";
 import * as C from "../src/core/contracts/constants.ts";
 import { getAdapter } from "../src/adapters/table.ts";
 import { pickSubagentCase, toolSetForAgentType, isSubagentCall, geminiToolName } from "../src/core/policy/subagent.ts";
-import { spawnSync, execFileSync } from "node:child_process";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { handleHook } from "../src/core/hooks/dispatch.ts";
 import { buildRegistry } from "../src/setup/index.ts";
@@ -653,6 +653,38 @@ describe("ADR-0016: run wrapper", { concurrency: CONC }, () => {
     assert.equal(s.status, 0, s.stderr);
     assert.ok(s.stdout.split("\n").includes("12345"), "search.mjs returns the matching chunk");
     assert.ok(Buffer.byteLength(s.stdout, "utf8") <= C.OUTPUT_CAP + 1);
+  });
+
+  // #1613 D-1613-RUN-CANCEL-1: the command runs in its own process group (detached, for the tree kill), so a host that
+  // cancels the Bash call (its timeout, the user's interrupt) by SIGTERM or SIGINT to run.mjs ended run.mjs alone: the
+  // command tree kept running with no owner and the reply had 0 B. The signal now cancels the run like ctx_execute's
+  // cancel: the tree is killed, the output so far is indexed and printed, and the exit code is 128 + the signal number.
+  test("[#1613] D-1613-RUN-CANCEL-1: SIGTERM or SIGINT to run.mjs ends the command tree and prints the output so far", { skip: process.platform === "win32" }, async (t) => {
+    const { ws, bundle } = fixture(t);
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    for (const [sig, code] of [["SIGTERM", 143], ["SIGINT", 130]]) {
+      const pidFile = join(ws, "pid-" + sig);
+      const child = spawn(process.execPath, [join(bundle, "run.mjs"), b64(`echo $$ > ${pidFile}; echo EARLY_1613; sleep 30`), b64("[]")], {
+        cwd: ws, env: { PATH: process.env.PATH, HOME: ws, USERPROFILE: ws, TMPDIR: tmpdir() }, stdio: ["ignore", "pipe", "pipe"],
+      });
+      let out = "";
+      let err = "";
+      child.stdout.on("data", (d) => { out += d; });
+      child.stderr.on("data", (d) => { err += d; });
+      const exited = new Promise((r) => child.once("exit", (c, s) => r({ code: c, signal: s })));
+      for (const end = Date.now() + 15000; !existsSync(pidFile) && Date.now() < end;) await sleep(25);
+      const shell = Number(readFileSync(pidFile, "utf8"));
+      t.after(() => { try { process.kill(-shell, "SIGKILL"); } catch {} });
+      await sleep(300); // EARLY_1613 is in the pipe
+      child.kill(sig);
+      const done = await Promise.race([exited, sleep(10000).then(() => null)]);
+      if (done === null) child.kill("SIGKILL");
+      assert.deepEqual(done, { code, signal: null }, `${sig}: run.mjs exits with 128 + signo (stderr ${err})`);
+      assert.ok(out.startsWith(`exit ${code} · `) && out.includes("EARLY_1613"), `${sig}: the output so far: ${JSON.stringify(out)}`);
+      for (const end = Date.now() + 3000; alive(shell) && Date.now() < end;) await sleep(25);
+      assert.equal(alive(shell), false, `${sig}: the command's shell ${shell} is gone, not orphaned`);
+    }
   });
 
   test("[M3] search.mjs: a missing or bad source id is a usage error", (t) => {
