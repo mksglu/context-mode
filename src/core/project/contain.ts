@@ -107,17 +107,26 @@ export function isLexicallyInsideAny(roots: readonly string[], p: string): boole
 export function commonRoot(paths: string[]): string {
   const reals = paths.map(real).filter((r): r is string => r !== undefined);
   if (reals.length === 0) throw new RangeError("commonRoot needs at least one existing path");
+  return sharedRoot(reals);
+}
+
+/** The path calls sharedRoot uses: node:path on this OS, path.win32 or path.posix in a test. */
+export type RootPath = Pick<typeof import("node:path"), "sep" | "dirname">;
+
+/** The deepest dir that holds every one of `reals` (realpaths, at least one), by components of `p`'s separator. */
+export function sharedRoot(reals: readonly string[], p: RootPath = { sep, dirname }): string {
+  const parts = (s: string): string[] => s.split(p.sep).filter((c) => c !== "");
   const first = reals[0];
-  let n = components(first).length;
+  const fc = parts(first);
+  let n = fc.length;
   for (const r of reals) {
-    const rc = components(r);
-    const fc = components(first);
+    const rc = parts(r);
     let i = 0;
     while (i < n && i < rc.length && rc[i] === fc[i]) i += 1;
     n = i;
   }
   let q = first;
-  while (components(q).length > n && dirname(q) !== q) q = dirname(q);
+  while (parts(q).length > n && p.dirname(q) !== q) q = p.dirname(q);
   return q;
 }
 
