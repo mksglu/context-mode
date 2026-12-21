@@ -473,7 +473,8 @@ describe("ADR-0018: contracts (concurrent)", { concurrency: CONC }, () => {
       assert.equal(C.PI_GIT_PACKAGE, "git:github.com/mksglu/context-mode@release");
       assert.equal(C.OPENCODE_GIT_SPEC, "git+https://github.com/mksglu/context-mode.git#release");
       // D-R44-UPGRADE-NATIVE-1 (#1309): every agent has its own update command; none names a branch or a dist-tag.
-      assert.equal(C.UPGRADE_HOST_COMMAND.codex, "codex plugin marketplace upgrade context-mode");
+      assert.equal(C.UPGRADE_HOST_COMMAND.codex, "codex plugin marketplace upgrade context-mode && context-mode setup --agents codex"); // #1599
+      assert.equal(C.UPGRADE_HOST_COMMAND.zcode, "zcode plugins update context-mode@context-mode"); // #1598
       assert.equal(C.UPGRADE_HOST_COMMAND.pi, "pi update --extensions");
       assert.equal(C.UPGRADE_HOST_COMMAND.opencode, "opencode plugin update");
       for (const id of AGENT_IDS) {

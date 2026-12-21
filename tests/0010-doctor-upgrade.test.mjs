@@ -2902,7 +2902,6 @@ describe("ADR-0010 ctx_upgrade tool", { concurrency: CONC }, () => {
   // own update command; an old release-branch entry becomes the npm spec the agent's updater follows.
   for (const [agent, cmd] of [
     ["claude-code", "claude plugin marketplace update context-mode && claude plugin update context-mode@context-mode"],
-    ["codex", "codex plugin marketplace upgrade context-mode"],
     ["gemini", "gemini extensions update context-mode"],
     ["qwen", "qwen extensions update context-mode"],
     ["pi", "pi update --extensions"],
@@ -2910,7 +2909,6 @@ describe("ADR-0010 ctx_upgrade tool", { concurrency: CONC }, () => {
     ["copilot-cli", "npm i -g context-mode && context-mode setup --agents copilot-cli"],
     ["vscode", "npm i -g context-mode && context-mode setup --agents vscode"],
     ["kiro", "npm i -g context-mode && context-mode setup --agents kiro"],
-    ["zcode", "npm i -g context-mode && context-mode setup --agents zcode"],
   ]) {
     test(`[M5] upgrade/native-update-command ${agent} (#1309)`, async (t) => {
       const home = tmp(t);
@@ -2920,6 +2918,37 @@ describe("ADR-0010 ctx_upgrade tool", { concurrency: CONC }, () => {
       assert.ok(!existsSync(path.join(home, ".context-mode", "plugins")), "no clone dir");
     });
   }
+
+  // #1598 D-1598-ZCODE-UPDATE-1, #1599 D-1599-CODEX-UPDATE-TRUST-1: the update command names the copy the host loads.
+  // ZCode and Codex keep a marketplace plugin in <home>/plugins/cache/<marketplace>/<plugin>/<version> (ZCode
+  // ~/.zcode/cli/plugins, apps/zcode-cli/docs/usage/10-plugins.md; Codex D-CODEX-HOME-RUN-1). A bundle there is the plugin:
+  // ZCode updates it with `zcode plugins update`; Codex re-asks hook trust after each plugin update (D-1483-CODEX-UPDATE-1),
+  // so its command ends with the setup run that writes the trust tables. A bundle elsewhere is the npm route.
+  test("[#1598] [#1599] hostUpdateCommand: a ZCode or Codex plugin bundle gets the host's plugin update, codex with its trust step; an npm bundle gets npm and setup", async (t) => {
+    const { hostUpdateCommand } = await import("../src/core/project/config-dir.ts");
+    const home = tmp(t);
+    const zcodePlugin = path.join(home, ".zcode", "cli", "plugins", "cache", "context-mode", "context-mode", "2.2.22");
+    const codexPlugin = path.join(home, ".codex", "plugins", "cache", "context-mode", "context-mode", "2.2.22");
+    const npm = path.join(home, ".npm-global", "lib", "node_modules", "context-mode");
+    assert.equal(hostUpdateCommand("zcode", {}, "linux", undefined, zcodePlugin), "zcode plugins update context-mode@context-mode");
+    assert.equal(hostUpdateCommand("zcode", {}, "linux", undefined, npm), "npm i -g context-mode && context-mode setup --agents zcode");
+    assert.equal(hostUpdateCommand("codex", {}, "linux", undefined, codexPlugin), "codex plugin marketplace upgrade context-mode && context-mode setup --agents codex");
+    assert.equal(hostUpdateCommand("codex", {}, "linux", undefined, npm), "npm i -g context-mode && context-mode setup --agents codex");
+    assert.equal(hostUpdateCommand("zcode", {}), "zcode plugins update context-mode@context-mode", "no bundle dir: the documented plugin route");
+    assert.equal(hostUpdateCommand("gemini", {}, "linux", undefined, npm), "gemini extensions update context-mode", "other agents unchanged");
+  });
+
+  test("[#1598] [#1599] ctx_upgrade and doctor D1 name the update for the bundle that runs (here the repo, the npm route)", async (t) => {
+    const { d1UpdateCommand } = await import("../src/core/tools/doctor.ts");
+    for (const agent of ["zcode", "codex"]) {
+      const home = tmp(t);
+      const cmd = `npm i -g context-mode && context-mode setup --agents ${agent}`;
+      const reply = await runUpgrade({}, deps(home, agent, { env: { HOME: home, USERPROFILE: home, PATH: "" } }));
+      assert.ok(reply.text.includes("| host update |  | " + cmd + " |"), reply.text);
+      const plugin = path.join(home, `.${agent}`, "plugins", "cache", "context-mode", "context-mode", "2.2.22");
+      assert.ok(d1UpdateCommand(agent, {}, undefined, undefined, plugin).startsWith(agent === "zcode" ? "zcode plugins update" : "codex plugin marketplace upgrade"));
+    }
+  });
 
   // #1338: ctx_upgrade names the update command for the profile in use; a CLAUDE_CONFIG_DIR profile goes in front of each claude command.
   test("[M5] upgrade/claude-code names the CLAUDE_CONFIG_DIR profile in its update command (#1338)", async (t) => {
@@ -2938,7 +2967,7 @@ describe("ADR-0010 ctx_upgrade tool", { concurrency: CONC }, () => {
     assert.equal(hostUpdateCommand("claude-code", {}, "darwin"), C.UPGRADE_HOST_COMMAND["claude-code"]);
     assert.equal(hostUpdateCommand("opencode", { CLAUDE_CONFIG_DIR: "/p/cfg" }, "darwin"), C.UPGRADE_HOST_COMMAND.opencode);
     const doctorSrc = readFileSync(new URL("../src/core/tools/doctor.ts", import.meta.url), "utf8");
-    assert.ok(doctorSrc.includes("hostUpdateCommand(agent, env, process.platform, hostMajor)"), "D1 still reaches hostUpdateCommand through d1UpdateCommand");
+    assert.ok(doctorSrc.includes("hostUpdateCommand(agent, env, process.platform, hostMajor, bundleDir)"), "D1 still reaches hostUpdateCommand through d1UpdateCommand");
     // #1482: the OpenCode 1.19 loader (hostMajor 1) gets the 1.19 update line; 2.x and no loader keep `opencode plugin update`.
     assert.equal(hostUpdateCommand("opencode", {}, "darwin", 1), "opencode plugin context-mode --global --force");
     assert.equal(hostUpdateCommand("opencode", {}, "darwin", 2), C.UPGRADE_HOST_COMMAND.opencode);
