@@ -114,6 +114,24 @@ createInterface({ input: process.stdin }).on("line", (l) => {
     assert.equal(a.status, "PASS", JSON.stringify(a));
   });
 
+  test("[#1615] D-1615-GATE-FIX-1: a bad zcode key: doctor and setup print the user's edit as the Fix, not setup again", async (t) => {
+    const s = sandbox(t);
+    const opts = { home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["zcode"] };
+    assert.equal((await runSetup({ ...opts, runId: "z1" })).agents[0].status, "PASS");
+    const doc = cfg(s.home); doc.ui = { locale: "fr-FR" }; put(s.home, doc);
+    const want = `fix or remove ui.locale in ${file(s.home)}`;
+    const d = (await runDoctor(opts)).agents[0];
+    assert.equal(d.status, "FAIL", JSON.stringify(d));
+    assert.equal(d.fix, want, "doctor: the Fix is the key to edit, setup only reads it");
+    const u = (await runSetup({ ...opts, runId: "z2" })).agents[0];
+    assert.equal(u.status, "FAIL", JSON.stringify(u));
+    assert.equal(u.fix, want, "setup: the same Fix, never its own command");
+    // Following the Fix closes the loop: doctor PASSes.
+    const fixed = cfg(s.home); delete fixed.ui; put(s.home, fixed);
+    assert.equal((await runSetup({ ...opts, runId: "z3" })).agents[0].status, "PASS");
+    assert.equal((await runDoctor(opts)).agents[0].status, "PASS");
+  });
+
   test("D-NI-ZCODE-GATE-1: setup leaves the user's other keys byte for byte (it never repairs them)", async (t) => {
     const s = sandbox(t);
     mkdirSync(path.dirname(file(s.home)), { recursive: true });

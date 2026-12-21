@@ -113,6 +113,21 @@ createInterface({ input: process.stdin }).on("line", (l) => {
     assert.ok(String(a.reason).includes("chat.useHooks"), a.reason);
   });
 
+  test("[#1615] D-1615-GATE-FIX-1: chat.useHooks false: doctor and setup print the setting to change as the Fix, not setup", async (t) => {
+    const want = (s) => `set chat.useHooks to true in ${s.user}`;
+    const s = sandbox(t);
+    assert.equal((await setup(s)).status, "PASS");
+    put(s.user, { "chat.useHooks": false });
+    const d = await doctor(s);
+    assert.equal(d.status, "FAIL", JSON.stringify(d, null, 2));
+    assert.equal(d.fix, want(s));
+    const s2 = sandbox(t);
+    put(s2.user, { "chat.useHooks": false });
+    const a = await setup(s2);
+    assert.equal(a.status, "FAIL", JSON.stringify(a, null, 2));
+    assert.equal(a.fix, want(s2));
+  });
+
   test("[D-NI-VSCODE-GATE-1] doctor: chat.useHooks false in the workspace .vscode/settings.json wins over the user value", async (t) => {
     const s = sandbox(t);
     put(s.user, { "chat.useHooks": true });
@@ -121,7 +136,7 @@ createInterface({ input: process.stdin }).on("line", (l) => {
     const before = process.cwd();
     process.chdir(ws);
     try {
-      assert.equal(vscodeSettingsGate(s.env, s.home, ws, path.join(s.root, "none.json"))?.includes(path.join(".vscode", "settings.json")), true);
+      assert.equal(vscodeSettingsGate(s.env, s.home, ws, path.join(s.root, "none.json"))?.detail.includes(path.join(".vscode", "settings.json")), true);
       // the reverse: a workspace true wins over a user false
       put(s.user, { "chat.useHooks": false });
       put(path.join(ws, ".vscode", "settings.json"), { "chat.useHooks": true });
@@ -144,8 +159,10 @@ createInterface({ input: process.stdin }).on("line", (l) => {
     for (const key of ["allowManagedHooksOnly", "strictPluginOnlyCustomization"]) {
       const s = sandbox(t);
       const managed = put(path.join(s.root, "managed-settings.json"), { [key]: true });
-      const line = vscodeSettingsGate(s.env, s.home, s.root, managed);
+      const gate = vscodeSettingsGate(s.env, s.home, s.root, managed);
+      const line = gate?.detail;
       assert.ok(line && line.includes(managed) && line.includes(key), String(line));
+      assert.equal(gate.fix, `an administrator must change ${key} in ${managed}`); // #1615
     }
     const s = sandbox(t);
     const off = put(path.join(s.root, "managed-settings.json"), { allowManagedHooksOnly: false, strictPluginOnlyCustomization: false });
