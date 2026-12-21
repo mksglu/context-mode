@@ -274,6 +274,28 @@ rl.on("line", (l) => {
     assert.ok(regDetail(a).includes("admin"), regDetail(a));
   });
 
+  // #1594 D-1594-GEMINI-ADMIN-WINNER-1: gemini-cli 0.74.1 mergeSettings(system, systemDefaults, user, workspace) is
+  // customDeepMerge(schemaDefaults, systemDefaults, user, workspace, system): the last scope that sets a key wins, and
+  // ExtensionManager.loadExtensions reads the merged admin.extensions.enabled. A false the system file overrides loads the
+  // extension; the gate judges that merged value and names the file that wins.
+  test("[#1594] D-1594-GEMINI-ADMIN-WINNER-1 doctor: admin.extensions.enabled false in system-defaults.json and true in the system settings PASSes; a winning false FAILs and names its file", SKIP_SH, async (t) => {
+    const s = sandbox(t);
+    const defaults = put(path.join(path.dirname(s.system), "system-defaults.json"), { admin: { extensions: { enabled: false } } });
+    put(s.system, { admin: { extensions: { enabled: true } } });
+    const a = await doctor(s);
+    assert.equal(a.status, "PASS", JSON.stringify(a, null, 2));
+    put(s.system, {});
+    put(s.user, { admin: { extensions: { enabled: true } } });
+    assert.equal((await doctor(s)).status, "PASS", "the user scope sits above the defaults");
+    put(s.user, {});
+    const b = await doctor(s);
+    assert.equal(b.status, "FAIL", JSON.stringify(b, null, 2));
+    assert.ok(regDetail(b).includes(`${defaults}: admin.extensions.enabled is false`), regDetail(b));
+    put(s.user, { admin: { extensions: { enabled: false } } });
+    put(s.system, { admin: { extensions: { enabled: false } } });
+    assert.ok(regDetail(await doctor(s)).includes(`${s.system}: admin.extensions.enabled is false`), "the system file wins");
+  });
+
   test("[D-NI-GEMINI-GATE-1] doctor: hooksConfig.enabled=false in the workspace settings of the current folder is a FAIL", SKIP_SH, async (t) => {
     const s = sandbox(t);
     const ws = path.join(s.root, "project");
