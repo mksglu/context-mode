@@ -2189,6 +2189,11 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
       const templates = { many: seed1524(root, "many", ROWS_1524), one: seed1524(root, "one", 1) };
       const kept = { sources: LIVE_1524, expired: 0, chunks: LIVE_1524 * ROWS_1524, units: LIVE_1524 * ROWS_1524, orphanChunks: 0, orphanUnits: 0, triGone: 0, triKept: LIVE_1524 * ROWS_1524, porterKept: LIVE_1524 * ROWS_1524 };
       const ms = { many: Infinity, one: Infinity };
+      const statements = { many: [], one: [] };
+      // D-1524-RETENTION-TIMING-1 (CI 50727460964, windows-latest node 26: 386 ms vs 93 ms): deleting 250 source rows,
+      // their index entries and 250 distinct FTS terms writes 3.8x the WAL bytes of one source (1030032 vs 271952 B),
+      // so on a slow runner disk the COMMIT's flush made the ratio track bytes, not retention's work. The flush is off
+      // for the timed run only (the bytes still go through SQLite); the work is measured, as on a fast disk.
       // Lowest of 3 runs each, in turns, each on a fresh copy of its template (a load burst only adds time to one run).
       for (let run = 0; run < 3; run++) {
         for (const name of ["many", "one"]) {
@@ -2197,9 +2202,16 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
           for (const s of ["", "-wal"]) if (existsSync(templates[name].dbPath + s)) writeFileSync(project.dbPath + s, readFileSync(templates[name].dbPath + s));
           const db = await openDb(project);
           try {
+            db.raw.exec("PRAGMA synchronous = OFF");
+            // The statements retention prepares: one pass per table is the same list for 250 sources and for one.
+            const prepare = db.raw.prepare;
+            const seen = [];
+            db.raw.prepare = function (sql, ...rest) { seen.push(sql); return prepare.call(this, sql, ...rest); };
             const t0 = performance.now();
-            const result = cleanupProject(db, configDir);
+            let result;
+            try { result = cleanupProject(db, configDir); } finally { db.raw.prepare = prepare; }
             ms[name] = Math.min(ms[name], performance.now() - t0);
+            statements[name].push(seen.length);
             assert.equal(result.deletedSources, name === "many" ? ROWS_1524 : 1);
             assert.deepEqual(store1524(db.raw), kept, name + ": the expired sources and all their rows go, every recent row stays");
           } finally {
@@ -2207,6 +2219,7 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
           }
         }
       }
+      assert.deepEqual(statements.many, statements.one, "retention prepares one statement list, whatever the count of expired sources");
       assert.ok(ms.many < 3 * ms.one + 50, "retention cost grows with the count of expired sources: " + ROWS_1524 + " sources " + Math.round(ms.many) + " ms, one source with the same rows " + Math.round(ms.one) + " ms");
     } finally {
       rmSync(root, { recursive: true, force: true });
