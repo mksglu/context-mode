@@ -1036,6 +1036,53 @@ describe("ADR-0008 security rules (ported from v1)", { concurrency: CONC }, () =
       assert.equal(decide(ev("Read", { file_path: files.outside }, root), CC, [], root).reason, READ_DENY_RANGE_MESSAGE(files.outside, 24000));
     } finally { done(); }
   });
+
+  // #1620 (OMP 19.8.6, 2.2.23, win32): the deny for a big file outside the project said "Read <path> in parts with offset
+  // and limit". OMP's read schema has `path` only (additionalProperties: false) and takes the range inline
+  // (D-1392-OMP-RANGE-1), so that call cannot be made. On OMP the deny shows one literal read call with the range in path,
+  // a call the hook allows; the hook-fail redirect and the startup instructions name no offset/limit either. Other hosts
+  // keep their text (golden test above).
+  test("[#1620] D-1620-OMP-RANGE-HINT-1: on OMP the range deny shows read({path:\"<file>:1-200\"}), and that call is allowed", async () => {
+    const { READ_DENY_PATH_RANGE_MESSAGE } = await import("../src/core/policy/read-deny.ts");
+    const { HOOK_FAIL_REDIRECT } = await import("../src/core/contracts/constants.ts");
+    const { INSTRUCTIONS } = await import("../src/prompt/_generated.ts");
+    const { rangedPathSuffix } = await import("../src/core/hooks/dispatch.ts");
+    const omp = getAdapter("omp");
+    const shownRead = (reason) => {
+      const at = reason.indexOf("read({");
+      assert.notEqual(at, -1, "one literal read call: " + reason);
+      return JSON.parse(reason.slice(at + "read(".length, reason.indexOf("})", at) + 1));
+    };
+    const { root, files, done } = ownLayout();
+    try {
+      const pay = (input) => ({ type: "tool_call", sessionId: "s", cwd: root, toolName: "read", input });
+      const d = decide(omp.decode(pay({ path: files.outside })), omp, [], root);
+      assert.equal(d.kind, "deny");
+      assert.equal(d.reason.includes("offset") || d.reason.includes("limit"), false, d.reason);
+      const call = shownRead(d.reason);
+      assert.deepEqual(Object.keys(call), ["path"], "OMP read takes path only: " + d.reason);
+      assert.equal(call.path, files.outside + ":1-200");
+      assert.equal(rangedPathSuffix(call.path), true, call.path);
+      assert.deepEqual(decide(omp.decode(pay(call)), omp, [], root), { kind: "allow" }, "the shown call is allowed");
+      assert.equal(d.reason, READ_DENY_PATH_RANGE_MESSAGE(files.outside, 24000));
+      // the claude-code text stays as it was
+      assert.equal(decide(ev("Read", { file_path: files.outside }, root), CC, [], root).reason, READ_DENY_RANGE_MESSAGE(files.outside, 24000));
+      // a Windows path with a backslash and a quote goes in JSON-escaped, so the shown call parses back to the path
+      const win = 'C:\\Users\\u\\"odd".txt';
+      assert.equal(shownRead(READ_DENY_PATH_RANGE_MESSAGE(win, 300000)).path, win + ":1-200");
+      // same size as the text it replaces, within 4 B (savings do not drop)
+      const fixed = (m) => Buffer.byteLength(m("/p", 1));
+      assert.ok(fixed(READ_DENY_PATH_RANGE_MESSAGE) <= fixed(READ_DENY_RANGE_MESSAGE) + 4, `${fixed(READ_DENY_PATH_RANGE_MESSAGE)} vs ${fixed(READ_DENY_RANGE_MESSAGE)}`);
+      // the hook-fail redirect on OMP names the path range, not offset and limit
+      const fail = failureOutput("omp", pay({ path: files.inside }), new Error("x")).stdout;
+      assert.ok(fail.includes(":1-200"), fail);
+      assert.equal(fail.includes("offset and limit"), false, fail);
+      assert.ok(failureOutput("claude-code", { hook_event_name: "PreToolUse", tool_name: "Read", cwd: root, tool_input: { file_path: files.inside } }, new Error("x")).stdout.includes(HOOK_FAIL_REDIRECT.read.slice(0, 40)));
+      // one startup text for every host (ADR-0007): it names a line range, not one host's parameters
+      assert.equal(INSTRUCTIONS.includes("offset and limit"), false, INSTRUCTIONS);
+      assert.ok(INSTRUCTIONS.includes("line range"), INSTRUCTIONS);
+    } finally { done(); }
+  });
 });
 
 describe("ADR-0008 decide rule table and golden rows", () => {
