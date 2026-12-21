@@ -373,23 +373,33 @@ Not shipped to users (release-only, repo-local skill, excluded from the built tr
 Named in ADR-0013 §Other workflows; it goes on `main` (owner: "main'e ekleyelim"), owned by this module since it is CI/release-adjacent plumbing, not product code. The README badge counts come from `.github/workflows/readme-stats.yml` (`stats.json`, D-README-STATS-1); there is no traffic workflow (D-REPO-NO-METRICS-1).
 
 ### 14.2 `weekly.yml`
+D-WEEKLY-SMOKE-1: node and the dev install come first (smoke.mjs imports `@modelcontextprotocol/sdk` and the contracts), then the runtime-deps audit, the host CLIs release.yml main-smoke installs, and the smoke of the published `main` (MAIN-ONLY layout, D-MO-1) for both agents. No branch-protection step: `GITHUB_TOKEN` cannot read branch protection (Administration permission), and `main` takes the MAIN-ONLY release push; `branch-protection.mjs` and `check-branch-protection.mjs` stay by-hand tools (§12).
 ```yaml
 name: weekly
 on:
   schedule: [{ cron: "0 4 * * 1" }]
   workflow_dispatch: {}
+permissions:
+  contents: read
+env:
+  CLAUDE_CODE_NPM: "@anthropic-ai/claude-code@2.1.283"
 jobs:
   weekly:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - run: node scripts/release/smoke.mjs --ref release --agent claude-code
-      - run: node scripts/release/smoke.mjs --ref release --agent codex
-      - env: { GH_TOKEN: ${{ secrets.GITHUB_TOKEN }} }
-        run: node scripts/release/check-branch-protection.mjs   # diff against branch-protection-settings.json, §12 step 3
       - uses: actions/setup-node@v4
         with: { node-version: "24.15.0" }
-      - run: npm install && npm audit --audit-level=high
+      - run: node scripts/ci-install.mjs
+        name: dev tooling (npm is dev-only, never shipped; retried, every package proven on disk, D-CI-INSTALL-1)
+      # D-M6-arch-1: runtime deps only.
+      - run: npm audit --omit=dev --audit-level=high
+      - run: node scripts/ci-install.mjs --npm i -g "$CLAUDE_CODE_NPM" @openai/codex
+        name: the host CLIs release.yml main-smoke installs (D-CI-HOST-INSTALL-1)
+      # The published route: a clone of main (the release commit's built plugins/claude-code and root manifests).
+      - run: node scripts/release/smoke.mjs --ref main --layout main --agent claude-code
+      - run: node scripts/release/smoke.mjs --ref main --layout main --agent codex
 ```
 
 **E2E proof:** the workflow runs for real on `main` on a schedule; there is no GP/live case (they run outside the `v2` CI surface by design — ADR-0013 keeps them off `v2`). ADR-0017 `covers`: `.github/workflows/weekly.yml`, `scripts/release/check-branch-protection.mjs`.

@@ -1,19 +1,29 @@
-# Scheduled checks (impl/13 §14.2). Written on v2-design; adding it to main is the owner's step (D-M6-arch-7).
+# Scheduled checks (impl/13 §14.2). D-WEEKLY-SMOKE-1: the smoke of the published main for both agents, the way
+# release.yml main-smoke runs it (node and the dev install first: smoke.mjs imports @modelcontextprotocol/sdk and the
+# contracts), then the runtime-deps audit. No branch-protection step: GITHUB_TOKEN cannot read it (Administration
+# permission), and main takes the MAIN-ONLY release push (D-MO-1); branch-protection.mjs stays the by-hand tool.
 name: weekly
 on:
   schedule: [{ cron: "0 4 * * 1" }]
   workflow_dispatch: {}
+permissions:
+  contents: read
+env:
+  CLAUDE_CODE_NPM: "@anthropic-ai/claude-code@2.1.283"
 jobs:
   weekly:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - run: node scripts/release/smoke.mjs --ref release --agent claude-code
-      - run: node scripts/release/smoke.mjs --ref release --agent codex
-      - env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: node scripts/release/check-branch-protection.mjs   # diff against branch-protection-settings.json, §12 step 3
       - uses: actions/setup-node@v4
         with: { node-version: "24.15.0" }
-      # D-M6-arch-1: dev tree, runtime deps only.
-      - run: npm install && npm audit --omit=dev --audit-level=high
+      - run: node scripts/ci-install.mjs
+        name: dev tooling (npm is dev-only, never shipped; retried, every package proven on disk, D-CI-INSTALL-1)
+      # D-M6-arch-1: runtime deps only.
+      - run: npm audit --omit=dev --audit-level=high
+      - run: node scripts/ci-install.mjs --npm i -g "$CLAUDE_CODE_NPM" @openai/codex
+        name: the host CLIs release.yml main-smoke installs (D-CI-HOST-INSTALL-1)
+      # The published route: a clone of main (the release commit's built plugins/claude-code and root manifests).
+      - run: node scripts/release/smoke.mjs --ref main --layout main --agent claude-code
+      - run: node scripts/release/smoke.mjs --ref main --layout main --agent codex
