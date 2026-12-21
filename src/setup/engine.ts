@@ -604,7 +604,8 @@ function opencodeListCheck(bin: string, major: number, env: SetupContext["env"])
  *  D-SETUP-COPILOT-SHIM-1 (#1360): VS Code's `copilot` launcher (copilot_shim) is on PATH with no Copilot CLI behind it;
  *  with no terminal it prints "GitHub Copilot CLI was not found. ..." and exits 127. All its variants share that prefix. */
 export const HOST_BROKEN_PREFIX = "host broken: run ";
-const HOST_BROKEN: Partial<Record<string, readonly { text: string; prefix: string; fix: string; cause?: string; alt?: { word: string; fix: string } }[]>> = {
+type HostBrokenEntry = { text: string; prefix: string; fix: string; cause?: string; alt?: { word: string; fix: string } };
+const HOST_BROKEN: Partial<Record<string, readonly HostBrokenEntry[]>> = {
   copilot: [
     { text: "no platform package found", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @github/copilot" },
     { text: "GitHub Copilot CLI was not found", prefix: "copilot not installed: run ", fix: "npm install -g @github/copilot" },
@@ -659,8 +660,17 @@ function nativeFix(fix: string, file: string | undefined): string {
   const bun = file !== undefined && path.resolve(file).split(path.sep).includes(BUN_HOME_DIR);
   return bun && fix.startsWith(NPM_GLOBAL_ADD) ? BUN_GLOBAL_ADD + fix.slice(NPM_GLOBAL_ADD.length) : fix;
 }
+/** #1609 D-1609-BUN-SHIM-1: Bun's Windows bin shim (~/.bun/bin/<name>.exe, bun_shim_impl) reads <name>.bunx next to it.
+ *  With that file gone or torn it prints "error: could not find|open|read bin metadata ..." or "bin metadata is corrupt"
+ *  and no host command runs. The host's own npm reinstall line, in Bun's form, is the fix. */
+const BUN_SHIM_TEXT = "bin metadata";
+function bunShimEntry(bin: string, out: string): HostBrokenEntry | undefined {
+  if (!out.includes(BUN_SHIM_TEXT)) return undefined;
+  const npm = HOST_BROKEN[bin]?.find((e) => e.fix.startsWith(NPM_GLOBAL_ADD));
+  return npm && { text: BUN_SHIM_TEXT, prefix: HOST_BROKEN_PREFIX, fix: BUN_GLOBAL_ADD + npm.fix.slice(NPM_GLOBAL_ADD.length) };
+}
 function hostBroken(bin: string, out: string, env: SetupContext["env"]): string | undefined {
-  const b = HOST_BROKEN[bin]?.find((e) => out.includes(e.text));
+  const b = HOST_BROKEN[bin]?.find((e) => out.includes(e.text)) ?? bunShimEntry(bin, out);
   if (!b) return undefined;
   const lines = out.trim().split("\n");
   // cause: the host's own reason is the first non-empty line after this marker line, not the line with the text
