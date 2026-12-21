@@ -18,7 +18,7 @@ import { hostConfigPath } from "../src/core/ops/host-write.ts";
 import { resolvePluginRoot } from "../src/core/ops/plugin-root.ts";
 import { runUninstall } from "../src/core/ops/uninstall.ts";
 import { claudeDirOf, copilotDirOf, homeDirOf, resolveConfigDir, kiroDirOf, opencodeDirOf, piAgentDirOf, vscodeUserDirOf } from "../src/core/project/config-dir.ts";
-import { isInside, commonRoot } from "../src/core/project/contain.ts";
+import { isInside, commonRoot, sharedRoot } from "../src/core/project/contain.ts";
 import { resolveProject } from "../src/core/project/resolve.ts";
 import { sha256Hex } from "../src/core/project/sha256.ts";
 import { buildRegistry } from "../src/setup/registry.ts";
@@ -202,6 +202,50 @@ describe("ADR-0007: resolveProject picks the project dir per host", { concurrenc
       // The root is the deepest dir that holds both, not the filesystem root.
       assert.equal(fromWt.containmentRoot, realpathSync.native(base));
     } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  // #1625 (Windows, Codex 0.179.0, 2.2.22): main repo D:/src/demo, registered worktree C:/work/demo-feature, Codex started
+  // in the worktree with Full Access: ctx_index(path) refused C:/work/demo-feature/README.md (OUTSIDE_ROOT). Paths on
+  // two drives share no component, so the deepest shared dir was the first path's drive root (D:\), which never holds
+  // the C: worktree and holds all of D:. Under workspace-write the host granted the worktree as a root (D-1398-HOST-ROOTS-1),
+  // which hid it. The active worktree comes first and a path on another volume is left out: the root holds the session's
+  // own worktree and the registered worktrees on its drive. One drive (and POSIX, one "/") keeps the root as before.
+  test("[#1625] D-1625-CROSS-DRIVE-ROOT-1: a worktree on another drive than its repo is inside its own containment root, no drive root", () => {
+    const w = path.win32;
+    assert.equal(sharedRoot(["C:\\work\\demo-feature", "D:\\src", "D:\\src\\demo", "C:\\work\\demo-feature"], w), "C:\\work\\demo-feature");
+    assert.equal(sharedRoot(["D:\\src\\demo", "D:\\src", "D:\\src\\demo", "C:\\work\\demo-feature"], w), "D:\\src");
+    assert.equal(sharedRoot(["C:\\work\\demo-feature", "d:\\src", "C:\\work\\other"], w), "C:\\work", "a drive letter in either case is one volume");
+    assert.equal(sharedRoot(["\\\\srv\\share\\wt", "D:\\src", "\\\\srv\\share\\wt"], w), "\\\\srv\\share\\wt", "a UNC share is its own volume");
+    // one drive: the deepest shared dir as before (D-M2-R7-1), even when that is the drive root
+    assert.equal(sharedRoot(["D:\\w\\feat", "D:\\src", "D:\\src\\demo", "D:\\w\\feat"], w), "D:\\");
+    assert.equal(sharedRoot(["/home/u/wt", "/home/u", "/home/u/repo", "/tmp/wt2"], path.posix), "/");
+  });
+
+  // Windows runners have the checkout on D: and the temp dir on C:, the reporter's layout (#1625).
+  const CHECKOUT = path.resolve(import.meta.dirname, "..");
+  const TWO_DRIVES = process.platform === "win32" && path.parse(CHECKOUT).root.toLowerCase() !== path.parse(realpathSync.native(tmpdir())).root.toLowerCase();
+  test("[#1625] D-1625-CROSS-DRIVE-ROOT-1: from a worktree on another drive, the project's containment root holds the worktree and its files", { skip: TWO_DRIVES ? false : "needs a repo and a worktree on two Windows drives" }, () => {
+    const base = mkdtempSync(join(path.dirname(CHECKOUT), "cm-1625-"));
+    const wtBase = mkdtempSync(join(tmpdir(), "cm-1625-wt-"));
+    const repo = join(base, "demo");
+    const wt = join(wtBase, "demo-feature");
+    try {
+      mkdirSync(repo, { recursive: true });
+      execFileSync("git", ["init", "-q"], { cwd: repo });
+      execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "--allow-empty", "-m", "i", "-q"], { cwd: repo });
+      execFileSync("git", ["worktree", "add", "-q", wt, "-b", "feature"], { cwd: repo });
+      writeFileSync(join(wt, "README.md"), "x");
+      const ctx = resolveProject("codex", { env: {}, argv: [], cwd: wt });
+      assert.equal(isInside(ctx.containmentRoot, join(wt, "README.md")), true, ctx.containmentRoot);
+      assert.notEqual(path.parse(ctx.containmentRoot).root, ctx.containmentRoot, "never a whole drive: " + ctx.containmentRoot);
+      const main = resolveProject("codex", { env: {}, argv: [], cwd: repo });
+      assert.equal(isInside(main.containmentRoot, repo), true, main.containmentRoot);
+      assert.equal(main.projectKey, ctx.projectKey, "one project for both sessions");
+    } finally {
+      try { execFileSync("git", ["worktree", "remove", "--force", wt], { cwd: repo }); } catch { /* the dirs go below */ }
+      rmSync(wtBase, { recursive: true, force: true });
       rmSync(base, { recursive: true, force: true });
     }
   });
