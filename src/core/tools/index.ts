@@ -11,7 +11,7 @@ import type { CtxIndexInput, DbHandle, ProjectContext, SourceKind, ToolContext, 
 import { walkDir } from "../index/walk.ts";
 import { allowedRootOf } from "../project/contain.ts";
 import { capBytes } from "../sandbox/cap.ts";
-import { safeFetch } from "../sandbox/fetch.ts";
+import { bodyText, safeFetch } from "../sandbox/fetch.ts";
 import { unknownField } from "./search.ts";
 import { closeDb, openDb } from "../store/db.ts";
 import { indexedLabelLine, pathLabel, shownLabel, sourceHandle } from "../store/fts.ts";
@@ -142,9 +142,10 @@ async function itemsOf(input: CtxIndexInput, ctx: ToolContext, skipped: { n: num
   // 00 §5.2 step 3 / Q8: the handler runs under cancel and EXEC_TIMEOUT_MS, so a server that never
   // answers ends as FETCH_FAILED, not a hung call. AbortSignal.timeout does not hold the event loop.
   const res = await safeFetch(input.url ?? "", AbortSignal.any([ctx.signal, AbortSignal.timeout(EXEC_TIMEOUT_MS)]));
-  const text = res.body.toString("utf8");
+  const kind = kindOfType(res.contentType);
+  const text = bodyText(res.body, res.contentType, kind === "html"); // #1602: by its declared charset
   const label = res.finalUrl;
-  return { items: [{ sourceKind: "url", label, kind: kindOfType(res.contentType), read: () => text, base: label }], from: label };
+  return { items: [{ sourceKind: "url", label, kind, read: () => text, base: label }], from: label };
 }
 
 async function handler(input: CtxIndexInput, ctx: ToolContext): Promise<ToolReply> {

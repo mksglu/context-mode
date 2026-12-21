@@ -85,9 +85,74 @@ function baseHeaders(): Readonly<Record<string, string>> {
     } catch {
       // no package.json next to the bundle: the dev tree
     }
-    namedHeaders = Object.freeze({ "user-agent": "context-mode/" + version + " (+" + UA_HOME + ")", accept: "*/*" });
+    namedHeaders = Object.freeze({ "user-agent": "context-mode/" + version + " (+" + UA_HOME + ")", accept: "*/*", "accept-encoding": ACCEPT_ENCODING });
   }
   return namedHeaders;
+}
+
+// #1603 D-1603-FETCH-ENCODING-1: the codings the fetcher decodes (RFC 9110 section 8.4), named in accept-encoding. A body
+// is decoded by its content-encoding before it is returned; a coding outside this list fails the fetch. The decoded size
+// is capped, so a small compressed body cannot grow without bound.
+const ACCEPT_ENCODING = "gzip, deflate, br";
+const FETCH_DECODED_MAX_BYTES = 64 * 1024 * 1024;
+const DEFLATE_ZLIB_CMF = 0x78; // RFC 1950: a zlib stream starts with CMF 0x78 (deflate, 32K window); else raw deflate
+function decodeOne(body: Buffer, coding: string): Buffer {
+  // node:zlib only when a body is encoded: a static import costs every server start about 2 ms.
+  const { brotliDecompressSync, gunzipSync, inflateRawSync, inflateSync } = process.getBuiltinModule("node:zlib") as typeof import("node:zlib");
+  const cap = { maxOutputLength: FETCH_DECODED_MAX_BYTES };
+  if (coding === "gzip" || coding === "x-gzip") return gunzipSync(body, cap);
+  if (coding === "deflate") return body[0] === DEFLATE_ZLIB_CMF ? inflateSync(body, cap) : inflateRawSync(body, cap);
+  if (coding === "br") return brotliDecompressSync(body, cap);
+  throw fail("content-encoding " + coding);
+}
+/** The body as the origin sent it, with each content-encoding undone, last applied first. identity is no coding. */
+function decodeBody(body: Buffer, header: string | undefined): Buffer {
+  if (header === undefined) return body;
+  const codings = header.split(",").map((c) => c.trim().toLowerCase()).filter((c) => c !== "" && c !== "identity");
+  let out = body;
+  try {
+    for (let i = codings.length - 1; i >= 0; i -= 1) out = decodeOne(out, codings[i]);
+  } catch (err) {
+    throw err instanceof CtxError ? err : fail(causeCode(err));
+  }
+  return out;
+}
+
+// #1602 D-1602-FETCH-CHARSET-1: the text of a fetched body by the charset it declares: the content-type parameter, else
+// (html) a <meta charset> or http-equiv content charset in the first 1024 bytes (the HTML prescan window). UTF-8, no
+// charset or a label TextDecoder does not know is read as UTF-8, as before.
+const META_PRESCAN_BYTES = 1024;
+const CHARSET_PARAM = "charset=";
+const UTF8_LABELS: ReadonlySet<string> = new Set(["utf-8", "utf8", "unicode-1-1-utf-8"]);
+const LABEL_END = new Set(['"', "'", ";", ">", "/", " ", "\t", "\n", "\r", "\f"]);
+function charsetAfter(text: string, at: number): string {
+  let i = at;
+  while (i < text.length && (text[i] === '"' || text[i] === "'" || text[i] === " ")) i += 1;
+  let j = i;
+  while (j < text.length && !LABEL_END.has(text[j])) j += 1;
+  return text.slice(i, j);
+}
+function headerCharset(contentType: string): string {
+  const lower = contentType.toLowerCase();
+  const at = lower.indexOf(CHARSET_PARAM);
+  return at < 0 ? "" : charsetAfter(lower, at + CHARSET_PARAM.length);
+}
+function metaCharset(body: Buffer): string {
+  const head = body.subarray(0, META_PRESCAN_BYTES).toString("latin1").toLowerCase();
+  for (let at = head.indexOf("<meta"); at >= 0; at = head.indexOf("<meta", at + 1)) {
+    const end = head.indexOf(">", at);
+    const tag = head.slice(at, end < 0 ? head.length : end);
+    const c = tag.indexOf(CHARSET_PARAM);
+    if (c >= 0) return charsetAfter(tag, c + CHARSET_PARAM.length);
+  }
+  return "";
+}
+export function bodyText(body: Buffer, contentType: string, html: boolean): string {
+  const label = headerCharset(contentType) || (html ? metaCharset(body) : "");
+  if (label === "" || UTF8_LABELS.has(label)) return body.toString("utf8");
+  let decoder: TextDecoder;
+  try { decoder = new TextDecoder(label); } catch { return body.toString("utf8"); } // a label the WHATWG list does not know
+  return decoder.encoding === "utf-8" ? body.toString("utf8") : decoder.decode(body);
 }
 
 type Target = { host: string; port: number; address: string };
@@ -364,7 +429,7 @@ export async function safeFetch(url: string, signal: AbortSignal): Promise<{ bod
       // D-1380-FETCH-UA-1: name the host that refused, so the user knows which hop failed.
       throw fail(status + " from " + bare(current.hostname));
     }
-    const body = await readBody(res);
+    const body = decodeBody(await readBody(res), res.headers["content-encoding"]);
     // finalUrl labels the indexed source and is echoed in replies: never carry userinfo (a secret).
     const shown = new URL(current.href);
     shown.username = "";
