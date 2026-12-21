@@ -2,7 +2,7 @@
 // One shared containment predicate for every tool. Never a string-prefix check.
 // D-CI-PERF-3: node:fs through getBuiltinModule; a static ESM import of node:fs also loads fs/promises, readline and streams.
 const { lstatSync, realpathSync } = process.getBuiltinModule("node:fs") as typeof import("node:fs");
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 
 // D-M1-T3-4: a path that cannot be realpath'd (missing, no access) cannot be proven inside: false.
 function real(p: string): string | undefined {
@@ -111,15 +111,18 @@ export function commonRoot(paths: string[]): string {
 }
 
 /** The path calls sharedRoot uses: node:path on this OS, path.win32 or path.posix in a test. */
-export type RootPath = Pick<typeof import("node:path"), "sep" | "dirname">;
+export type RootPath = Pick<typeof import("node:path"), "sep" | "dirname" | "parse">;
 
-/** The deepest dir that holds every one of `reals` (realpaths, at least one), by components of `p`'s separator. */
-export function sharedRoot(reals: readonly string[], p: RootPath = { sep, dirname }): string {
+/** The deepest dir that holds every one of `reals` (realpaths, at least one), by components of `p`'s separator.
+ *  #1625 D-1625-CROSS-DRIVE-ROOT-1: a path on another volume than the first (a Windows drive or UNC share; POSIX has
+ *  one, "/") shares no dir with it and is left out, so the root never climbs to a whole drive that misses the first. */
+export function sharedRoot(reals: readonly string[], p: RootPath = { sep, dirname, parse }): string {
   const parts = (s: string): string[] => s.split(p.sep).filter((c) => c !== "");
+  const volume = (s: string): string => p.parse(s).root.toLowerCase();
   const first = reals[0];
   const fc = parts(first);
   let n = fc.length;
-  for (const r of reals) {
+  for (const r of reals.filter((x) => volume(x) === volume(first))) {
     const rc = parts(r);
     let i = 0;
     while (i < n && i < rc.length && rc[i] === fc[i]) i += 1;

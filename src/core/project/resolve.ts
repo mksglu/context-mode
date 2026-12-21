@@ -155,7 +155,9 @@ function containmentRootOf(dir: string, commonDir: string): string {
   const worktrees = git(dir, ["worktree", "list", "--porcelain"])
     .filter((l) => l.startsWith(GIT_WORKTREE_LINE_PREFIX))
     .map((l) => l.slice(GIT_WORKTREE_LINE_PREFIX.length));
-  return commonRoot([dirname(repoDir), ...worktrees]);
+  // #1625 D-1625-CROSS-DRIVE-ROOT-1: this session's own worktree first, so a repo or worktree on another drive never
+  // takes the root off the drive that holds it.
+  return commonRoot([dir, dirname(repoDir), ...worktrees]);
 }
 
 /** impl/00 §4: resolve the project of this call from the agent's one named project source. */
