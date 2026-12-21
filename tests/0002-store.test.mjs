@@ -22,7 +22,7 @@ import * as fts from "../src/core/store/fts.ts";
 import * as dispatch from "../src/core/hooks/dispatch.ts";
 import { appendEvent } from "../src/core/journal/append.ts";
 import { ownJournal } from "../src/core/journal/own-call.ts";
-import { drain, spool, writeOrSpool } from "../src/core/hooks/spool.ts";
+import { drain, isBusy, spool, writeOrSpool } from "../src/core/hooks/spool.ts";
 import { readRecallRows } from "../src/core/journal/read.ts";
 import { listLiveOwners, removeOwnerPid, writeOwnerPid } from "../src/core/store/owners.ts";
 import { writeHostSession } from "../src/core/store/host-session.ts";
@@ -938,6 +938,54 @@ describe("ADR-0002: schema", { concurrency: CONC }, () => {
         a.close();
         b.close();
       }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("ADR-0002: an open in a call or a hook never rebuilds the chunk tables (#1597)", { concurrency: CONC }, () => {
+  // #1597 D-1597-REBUILD-DEFER-1: steps 3 (chunks rebuilt with title and porter) and 4 (every chunk copied into the trigram
+  // table) grow with the table; an in-call or hook open of a store below version 3 ran both in place (6.7 s on 20k chunks,
+  // over a hook budget). Such an open now stops before them; no read works on that version, so the hook spools its rows
+  // (the busy path) and a tool call answers one line; a plain open (the MCP server, doctor) or the after-reply build runs them.
+  function seedV2(root, chunks) {
+    const dbPath = join(root, "projects", "k".repeat(16), "context.db");
+    mkdirSync(path.dirname(dbPath), { recursive: true });
+    const db = new DatabaseSync(dbPath);
+    for (const step of stepsAfter(0).filter((x) => x.version <= 2)) db.exec(step.sql);
+    db.exec("PRAGMA journal_mode = WAL; PRAGMA user_version = 2");
+    db.prepare("INSERT INTO sources(id, session_id, worktree, agent, kind, label, bytes_total, chunk_count, created_ts, created_at, accessed_ts) VALUES (1, 's', ?, 'claude-code', 'content', 'doc', 1, ?, 1, '1', 1)").run(root, chunks);
+    const ins = db.prepare("INSERT INTO chunks(source_id, session_id, worktree, agent, ord, body) VALUES (1, 's', ?, 'claude-code', ?, ?)");
+    db.exec("BEGIN");
+    for (let i = 0; i < chunks; i++) ins.run(root, i, "chunk " + i + " zebrafinch body text " + "w".repeat(200));
+    db.exec("COMMIT");
+    db.close();
+    return { dbPath, project: { projectKey: "k".repeat(16), projectDir: path.dirname(dbPath), dbPath, worktree: root, containmentRoot: root, agent: "claude-code", source: "env:CLAUDE_PROJECT_DIR" } };
+  }
+  const versionOf = (dbPath) => { const d = new DatabaseSync(dbPath, { readOnly: true }); try { return d.prepare("PRAGMA user_version").get().user_version; } finally { d.close(); } };
+
+  test("[#1597] D-1597-REBUILD-DEFER-1 an in-call or hook open of a version-2 store stops before steps 3 and 4; a plain open runs them and keeps every chunk", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "cm-1597-")));
+    try {
+      const { dbPath, project } = seedV2(root, 2000);
+      const raw = new DatabaseSync(dbPath, { timeout: DB_TIMEOUT_MS });
+      try { applyMigrations(raw, 2, { inCall: true }); } finally { raw.close(); }
+      assert.equal(versionOf(dbPath), 2, "an in-call migration stops before the chunk rebuild");
+      await assert.rejects(openDb(project, { inHook: true }), (e) => {
+        assert.ok(e instanceof CtxError && e.code === "STORE_MIGRATING", String(e));
+        assert.ok(isBusy(e), "the hook write path spools on it, as on a held lock");
+        return true;
+      });
+      assert.equal(versionOf(dbPath), 2);
+      const h = await openDb(project);
+      try {
+        assert.equal(versionOf(dbPath), SCHEMA_VERSION);
+        assert.equal(h.raw.prepare("SELECT count(*) AS n FROM chunks").get().n, 2000, "every chunk kept");
+        assert.equal(h.raw.prepare("SELECT count(*) AS n FROM chunks WHERE chunks MATCH 'zebrafinch'").get().n, 2000);
+      } finally { closeDb(h); }
+      const again = await openDb(project, { inHook: true });
+      closeDb(again);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

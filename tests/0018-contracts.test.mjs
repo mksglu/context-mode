@@ -103,7 +103,7 @@ describe("ADR-0018: contracts (concurrent)", { concurrency: CONC }, () => {
       NO_GIT_BASH: {}, FETCH_FAILED: { code: "ENOTFOUND" }, SSRF: { host: "127.0.0.1" }, OUTSIDE_ROOT: { p: "/etc/passwd", root: "/repo" },
       INVALID_ARGS: { field: "offset", action: "drop offset with sort:\"timeline\"" }, ONE_OF_INPUT: { names: "code, file" },
       SPAWN_FAILED: { detail: "ENOENT" }, KILLED_BY_SIGNAL: { sig: "SIGKILL" },
-      DB_CORRUPT: {}, SCHEMA_STALE: { found: 2, want: 1 }, NO_GIT_DIR: { path: "/repo" }, NO_HOME: { name: "HOME" },
+      DB_CORRUPT: {}, SCHEMA_STALE: { found: 2, want: 1 }, STORE_MIGRATING: { found: 2, want: 12 }, NO_GIT_DIR: { path: "/repo" }, NO_HOME: { name: "HOME" },
       // tools-ops additions (impl/07 A-T2)
       PLUGIN_ROOT_MISSING: { agent: "pi", path: "/home/u/.context-mode/plugins/pi/current" }, BUNDLE_HASH_MISMATCH: {},
       CONFIG_PARSE_FAILED: { agent: "codex", path: "/home/u/.codex/config.toml", format: "toml" },
@@ -127,6 +127,7 @@ describe("ADR-0018: contracts (concurrent)", { concurrency: CONC }, () => {
       // store additions (DEVIATIONS D-M1-2)
       DB_CORRUPT: "context.db failed integrity_check. Fix: run ctx_doctor.",
       SCHEMA_STALE: "context.db schema is version 2, expected 1. Fix: run ctx_doctor.",
+      STORE_MIGRATING: "context.db moves from schema version 2 to 12 after this reply. Fix: call the tool again in a moment.", // #1597
       NO_GIT_DIR: "No git repository at /repo. Fix: run context-mode inside a git repository.",
       NO_HOME: "Env var HOME is not set. Fix: set HOME to your home directory.",
       // tools-ops additions (impl/07 §1 Errors, §2 Errors, §6 Errors; A-T2)
@@ -135,8 +136,8 @@ describe("ADR-0018: contracts (concurrent)", { concurrency: CONC }, () => {
       CONFIG_PARSE_FAILED: "codex config at /home/u/.codex/config.toml did not parse as toml. Fix: fix the syntax error and re-run ctx_upgrade.",
     };
 
-    test("ERROR_TEXT has exactly the 22 codes (KILLED_BY_SIGNAL, #1605), each one line with '. Fix: ' (A-C6, impl/07 A-T2)", () => {
-      assert.equal(Object.keys(ERROR_TEXT).length, 22);
+    test("ERROR_TEXT has exactly the 23 codes (KILLED_BY_SIGNAL #1605, STORE_MIGRATING #1597), each one line with '. Fix: ' (A-C6, impl/07 A-T2)", () => {
+      assert.equal(Object.keys(ERROR_TEXT).length, 23);
       assert.deepEqual(Object.keys(ERROR_TEXT).sort(), Object.keys(EXPECTED).sort());
       assert.ok(Object.isFrozen(ERROR_TEXT));
       for (const [code, text] of Object.entries(ERROR_TEXT)) {
