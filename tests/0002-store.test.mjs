@@ -4,7 +4,7 @@ import { describe, test } from "node:test";
 import { CONC } from "./_lib/concurrency.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import path, { join } from "node:path";
@@ -2320,6 +2320,95 @@ describe("ADR-0002: close and WAL checkpoint (GP8, GP9)", () => {
       });
       assert.deepEqual(seen, []);
     } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  // #1623 (D-1623-HOOK-NO-CKPT-1): the hook process runs under the host's 5 s limit, which counts until it exits. A
+  // checkpoint copies the whole WAL backlog, so its time grows with the WAL, not with the hook's own write: on a 6 GB store
+  // with a 2.2 GB WAL the prompt row's COMMIT took 3.5-4.1 s (SQLite's autocheckpoint), and a last-connection close
+  // copies it at exit. ADR-0002 Q6: the servers checkpoint. These tests run the real hook entry on a small store.
+  const HOOK_ENTRY = join(import.meta.dirname, "..", "src", "entries", "hook.ts");
+  const PAGE_ROW = 4000; // one meta row near a 4 KB page, so each row is one WAL frame or more
+
+  function hookStore(tag) {
+    const root = mkdtempSync(join(tmpdir(), "cm-ckpt-hook-" + tag + "-"));
+    const repo = join(root, "repo");
+    mkdirSync(repo);
+    execFileSync("git", ["init", "-q", repo]);
+    const env = { PATH: process.env.PATH, HOME: root, USERPROFILE: root, CLAUDE_PROJECT_DIR: repo };
+    const prompt = (sid) => {
+      const r = spawnSync(process.execPath, [HOOK_ENTRY, "--agent", "claude-code"], {
+        input: JSON.stringify({ session_id: sid, cwd: repo, hook_event_name: "UserPromptSubmit", prompt: "go on with the next step" }),
+        env, encoding: "utf8",
+      });
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.stderr, "");
+    };
+    prompt("make"); // creates context.db at the current schema
+    const projects = join(root, ".context-mode", "projects");
+    const dbPath = join(projects, readdirSync(projects)[0], "context.db");
+    return { root, dbPath, prompt };
+  }
+
+  // Frames of `rows` meta rows in the WAL, from a process that exits without closing its handle (as a killed hook, or
+  // the server's exit path, D-WIN-EXIT-1, leave them): no other connection is open afterwards.
+  function leaveWal(dbPath, rows) {
+    const code = "const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(process.argv[1]);" +
+      "db.exec('PRAGMA wal_autocheckpoint = 0; BEGIN'); const s = db.prepare('INSERT INTO meta(key, value) VALUES (?, ?)');" +
+      "for (let i = 0; i < Number(process.argv[2]); i++) s.run('t1623:' + i, 'x'.repeat(" + PAGE_ROW + "));" +
+      "db.exec('COMMIT'); process.exit(0);";
+    execFileSync(process.execPath, ["-e", code, dbPath, String(rows)]);
+    assert.ok(existsSync(dbPath + "-wal"), "the writer left its WAL");
+  }
+
+  const sizeOf = (p) => statSync(p).size;
+  const metaRows = (dbPath) => {
+    const db = new DatabaseSync(dbPath);
+    try { return Number(db.prepare("SELECT count(*) AS n FROM meta WHERE key LIKE 't1623:%'").get().n); } finally { db.close(); }
+  };
+  const prompts = (db, sid) => Number(db.prepare("SELECT count(*) AS n FROM events WHERE session_id = ? AND kind = 'prompt'").get(sid).n);
+
+  test("#1623 a hook process never checkpoints the WAL backlog of a store a server holds open: its commit copies no frame", () => {
+    const s = hookStore("held");
+    const server = new DatabaseSync(s.dbPath); // the MCP server's journal connection stays open for the session
+    try {
+      server.exec("PRAGMA wal_autocheckpoint = 0");
+      server.exec("BEGIN");
+      const ins = server.prepare("INSERT INTO meta(key, value) VALUES (?, ?)");
+      for (let i = 0; i < 2000; i++) ins.run("t1623:" + i, "x".repeat(PAGE_ROW)); // 2000 frames: past SQLite's 1000-page autocheckpoint
+      server.exec("COMMIT");
+      const before = sizeOf(s.dbPath);
+      s.prompt("held");
+      assert.equal(prompts(server, "held"), 1, "the hook's prompt row landed");
+      assert.equal(sizeOf(s.dbPath), before, "the hook copied WAL frames into context.db (a checkpoint inside the hook's limit)");
+      const ck = server.prepare("PRAGMA wal_checkpoint(PASSIVE)").get();
+      assert.ok(ck.checkpointed > 2000, "the server's checkpoint copies the backlog: " + JSON.stringify(ck));
+      assert.ok(sizeOf(s.dbPath) > before);
+    } finally {
+      server.close();
+      rmSync(s.root, { recursive: true, force: true });
+    }
+  });
+
+  test("#1623 a hook that is the store's last connection leaves a WAL over HOOK_EXIT_WAL_MAX_BYTES to the next server; a smaller one it still checkpoints", () => {
+    const s = hookStore("last");
+    try {
+      const big = Math.ceil(C.HOOK_EXIT_WAL_MAX_BYTES / PAGE_ROW) + 64;
+      leaveWal(s.dbPath, big);
+      assert.ok(sizeOf(s.dbPath + "-wal") > C.HOOK_EXIT_WAL_MAX_BYTES);
+      const before = sizeOf(s.dbPath);
+      s.prompt("big");
+      assert.ok(existsSync(s.dbPath + "-wal"), "the hook's exit checkpointed and removed a WAL over the bound");
+      assert.equal(sizeOf(s.dbPath), before, "the hook's exit copied the WAL into context.db");
+      assert.equal(metaRows(s.dbPath), big, "the next open replays the WAL: every row is there");
+
+      const t = hookStore("small"); // the rule for a small WAL is unchanged: the last close checkpoints it and removes it
+      try {
+        leaveWal(t.dbPath, 50);
+        t.prompt("small");
+        assert.equal(existsSync(t.dbPath + "-wal"), false, "a small WAL is checkpointed by the hook's last close");
+        assert.equal(metaRows(t.dbPath), 50);
+      } finally { rmSync(t.root, { recursive: true, force: true }); }
+    } finally { rmSync(s.root, { recursive: true, force: true }); }
   });
 });
 

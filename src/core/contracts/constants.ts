@@ -196,6 +196,10 @@ export const SPOOL_DRAIN_MS = 1000;
 export const SPOOL_PIECE_BYTES = INDEX_WRITE_CHUNK / 8;
 // D-1536-SPOOL-PIECES-1: meta key + spool file name: a large spooled output's source id and how much of it landed.
 export const SPOOL_DONE_META_PREFIX = "spool_done:";
+// D-1623-HOOK-NO-CKPT-1 (#1623): a hook process that is the store's last connection checkpoints the WAL when it closes at
+// exit, inside the host's hook limit. Over this many bytes of -wal file it exits without that close, and the next open (a
+// server, ADR-0002 Q6) replays the WAL; a checkpoint of this much took about 0.1 s on the loaded #1623 repro machine.
+export const HOOK_EXIT_WAL_MAX_BYTES = 64 * 1024 * 1024;
 export const DB_WAL_SUFFIX = "-wal"; // impl/02 §6.1 step 4, DEVIATIONS D-M1-T5-1: WAL sibling of context.db
 export const DB_SHM_SUFFIX = "-shm"; // impl/02 §6.1 step 4, DEVIATIONS D-M1-T5-1: shared-memory sibling of context.db
 export const DB_TMP_SUFFIX = ".tmp"; // DEVIATIONS D-M2-CI-3: private build name of a new context.db before linkSync publishes it
