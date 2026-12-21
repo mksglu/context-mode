@@ -1,7 +1,7 @@
 // DEVIATIONS D-WIN-ATOMIC-1. The one place that replaces a file by rename. On Windows a rename over a file that
 // another process holds open (the host watching settings.json, antivirus, an indexer) fails with EPERM/EBUSY/EACCES;
 // the hold is short, so retry a few times, then fail with the file name and what to close.
-import { mkdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readlinkSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { ATOMIC_RENAME_BUSY_CODES, ATOMIC_RENAME_DELAY_MS, ATOMIC_RENAME_RETRIES, ATOMIC_TMP_MARK, ATOMIC_TMP_PREFIX } from "../contracts/constants.ts";
@@ -64,14 +64,42 @@ export function removeTmpFile(tmp: string, opts: AtomicOptions = {}): void {
   try { unlinkWithRetry(tmp, opts); } catch { /* leftover tmp file; the caller reports the write error */ }
 }
 
+// #1590 D-1590-ATOMIC-LINK-MODE-1: the file a write lands in. A symlink is followed hop by hop to its target (a link to a
+// file not there yet lands at that target), so a host config kept as a link (stow, chezmoi, yadm) stays a link and its
+// target gets the text. LINK_HOPS_MAX is SQLite's and the kernel's own loop bound.
+const LINK_HOPS_MAX = 40;
+function landingFile(file: string): string {
+  let cur = file;
+  for (let hop = 0; hop < LINK_HOPS_MAX; hop += 1) {
+    let link: string;
+    try {
+      if (!lstatSync(cur).isSymbolicLink()) return cur;
+      link = readlinkSync(cur);
+    } catch {
+      return cur; // not there yet: the write creates it
+    }
+    cur = path.resolve(path.dirname(cur), link);
+  }
+  return cur;
+}
+
 /** Write `text` to a tmp file next to `file`, then rename it over `file`. On failure the tmp file is removed,
- *  the old `file` is untouched, and the error names `file`. */
+ *  the old `file` is untouched, and the error names `file`. #1590 D-1590-ATOMIC-LINK-MODE-1: a symlinked `file` is
+ *  written at its target, and an existing file keeps its own mode (the tmp file is created under the umask). */
 export function atomicWriteFile(file: string, text: string, opts: AtomicOptions = {}): void {
-  mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = path.join(path.dirname(file), `${ATOMIC_TMP_PREFIX}${path.basename(file)}${ATOMIC_TMP_MARK}${process.pid}`);
+  const target = landingFile(file);
+  mkdirSync(path.dirname(target), { recursive: true });
+  const tmp = path.join(path.dirname(target), `${ATOMIC_TMP_PREFIX}${path.basename(target)}${ATOMIC_TMP_MARK}${process.pid}`);
+  let mode: number | undefined;
+  try {
+    mode = statSync(target).mode & 0o7777;
+  } catch {
+    // a new file: the default mode
+  }
   try {
     writeFileSync(tmp, text);
-    renameWithRetry(tmp, file, opts);
+    if (mode !== undefined) chmodSync(tmp, mode);
+    renameWithRetry(tmp, target, opts);
   } catch (e) {
     removeTmpFile(tmp, opts);
     throw replaceFailure(file, e);
