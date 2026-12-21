@@ -15,7 +15,7 @@ import { ctxResume } from "../src/core/tools/resume.ts";
 import { chunkText } from "../src/core/index/chunk.ts";
 import { buildUnits } from "../src/core/index/units.ts";
 import { getAdapter, ADAPTERS, hasRecall, hasReplace } from "../src/adapters/table.ts";
-import { SEARCH_TWIN_LINE, PERSISTED_FILE_LINE, SEARCH_WRAPPER_FILE, COMPACT_POINTER_LINE, OUTPUT_CAP, REPLACE_TRIGGER_BYTES, REPLACE_RETURN_BYTES, REPLACE_CHUNK_BYTES, SYNC_INDEX_MAX_BYTES, PENDING_COMPACT_META_PREFIX, COMPACTED_META_PREFIX, DECISION_OPTION_KEY, DECISION_SOURCE, RECALL_BUDGET_BYTES, RECALL_CLOSE_TAG, RECALL_OPEN_TAG, RECALL_RANK_MARGIN_MS, STATE_BUDGET, HOOK_TIMEOUT_MS, DB_TIMEOUT_MS, SPOOL_CLAIM_STALE_MS, SPOOL_DONE_META_PREFIX, SPOOL_DRAIN_MS, SPOOL_PIECE_BYTES, D5_LAST_HOOK_ERROR, MCP_HINT_EVERY, PARSE_ERROR_DENY_LINE, POLICY_UNREADABLE_LINE, REPLACE_HANDLE_LINE, REPLACE_READ_LINE, REQUIRE_SECURITY_ENV, TOOL_ORDER, prefixToolNames } from "../src/core/contracts/constants.ts";
+import { SEARCH_TWIN_LINE, PERSISTED_FILE_LINE, SEARCH_WRAPPER_FILE, COMPACT_POINTER_LINE, OUTPUT_CAP, REPLACE_TRIGGER_BYTES, REPLACE_RETURN_BYTES, REPLACE_CHUNK_BYTES, SYNC_INDEX_MAX_BYTES, PENDING_COMPACT_META_PREFIX, COMPACTED_META_PREFIX, DECISION_OPTION_KEY, DECISION_SOURCE, RECALL_BUDGET_BYTES, RECALL_CLOSE_TAG, RECALL_OPEN_TAG, RECALL_RANK_MARGIN_MS, RECALL_RANK_START_MS, STATE_BUDGET, HOOK_TIMEOUT_MS, DB_TIMEOUT_MS, SPOOL_CLAIM_STALE_MS, SPOOL_DONE_META_PREFIX, SPOOL_DRAIN_MS, SPOOL_PIECE_BYTES, D5_LAST_HOOK_ERROR, MCP_HINT_EVERY, PARSE_ERROR_DENY_LINE, POLICY_UNREADABLE_LINE, REPLACE_HANDLE_LINE, REPLACE_READ_LINE, REQUIRE_SECURITY_ENV, TOOL_ORDER, prefixToolNames } from "../src/core/contracts/constants.ts";
 import { answerDecisions, askOptionLabels, listOptionLabels, optionEchoDecision } from "../src/core/hooks/decision.ts";
 import { decode } from "../src/adapters/claude-code.ts";
 import { openDb, closeDb, withWrite, metaGet } from "../src/core/store/db.ts";
@@ -2942,7 +2942,7 @@ describe("PRD-v2 section 10: hook entry argv and stdin handling (GP7)", () => {
     });
   }
 
-  test("#1536: the unit ranking deadline counts from the hook process start, so a late recall sends its rows without units", async () => {
+  test("#1536: the unit ranking deadline counts from the hook process start, so a late recall sends its rows without units; past RECALL_RANK_START_MS no ranking starts (#1623)", async () => {
     const s = "sp2";
     // A linked worktree of the same repo: the same store, so the line units of the tests above keep their weight in the
     // unit ranking, and recall rows of its own: the 16 MB journal rows of the spool test above stay out of this test's
@@ -2978,6 +2978,14 @@ describe("PRD-v2 section 10: hook entry argv and stdin handling (GP7)", () => {
     const text = JSON.parse(late.stdout).hookSpecificOutput.additionalContext;
     assert.ok(text.includes("#" + err[0].seq + " toolerr Bash: "), text);
     assert.ok(!text.split("\n").some((l) => l.startsWith("@")), "a unit line after the ranking's time was over: " + text);
+    // #1623 (D-1623-RANK-START-1): the ranking's first step, bm25's document counts over the query terms, runs inside
+    // SQLite and the deadline clock cannot stop it (2.8 s past the deadline on a 6 GB store). A recall that reaches the
+    // ranking past RECALL_RANK_START_MS starts none, before its deadline too, so the hook still ends inside the limit.
+    const later = await lateRun(ups(ASK), RECALL_RANK_START_MS + 200, wt);
+    assert.equal(later.status, 0, later.stderr);
+    assert.ok(later.ms < HOOK_TIMEOUT_MS, `the late hook took ${later.ms} ms; the host kills it at ${HOOK_TIMEOUT_MS} ms`);
+    const laterText = later.stdout === "" ? "" : JSON.parse(later.stdout).hookSpecificOutput.additionalContext;
+    assert.ok(!laterText.split("\n").some((l) => l.startsWith("@")), "a unit ranking started past RECALL_RANK_START_MS: " + laterText);
     const now = timedRun(ups(ASK), wt);
     assert.equal(now.status, 0, now.stderr);
     assert.notEqual(now.stdout, "", "the unit lines, not an empty answer: " + now.stderr);
