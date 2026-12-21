@@ -3971,6 +3971,39 @@ describe("PRD-v2 section 8 / ctx_index", () => {
     } finally { await p.close(); }
   });
 
+  // #1611 D-1611-COLLECT-BOUND-1: readBody kept every chunk of a plain body, with no bound, while a compressed body was
+  // already capped at 64 MiB decoded (D-1603). A plain body past the same 64 MiB now ends the fetch with the same line.
+  test("[#1611] D-1611-COLLECT-BOUND-1: a plain body past 64 MiB fails like a gzip body that decodes past it; the socket closes", async () => {
+    const MiB = 1024 * 1024;
+    const chunk = Buffer.alloc(MiB, 0x61);
+    let sent = 0;
+    const p = await recordingProxy((req, res) => {
+      if (req.url.endsWith("/gzip")) {
+        res.writeHead(200, { "content-type": "text/plain", "content-encoding": "gzip" });
+        res.end(zlib.gzipSync(Buffer.alloc(65 * MiB, 0x61)));
+        return true;
+      }
+      if (!req.url.endsWith("/plain")) return false;
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.on("error", () => {});
+      const pump = () => { while (sent < 200 * MiB && !res.destroyed) { sent += MiB; if (!res.write(chunk)) return void res.once("drain", pump); } res.end(); };
+      pump();
+      return true;
+    });
+    try {
+      const want = "Fetch failed: ERR_BUFFER_TOO_LARGE. Fix: check the URL or proxy.";
+      for (const kind of ["gzip", "plain"]) {
+        const root = realpathSync(mkdtempSync(join(tmpdir(), "cm-1611-")));
+        try {
+          const out = await withProxyEnv({ HTTP_PROXY: `http://127.0.0.1:${p.port}` }, () => ctxIndex.handler({ url: `http://docs.parity.test/${kind}` }, ctxFor(root)));
+          assert.equal(out.isError, true, kind + ": " + out.text.slice(0, 200));
+          assert.equal(out.text, want, kind);
+        } finally { rmSync(root, { recursive: true, force: true }); }
+      }
+      assert.ok(sent < 200 * MiB, `the fetch stopped reading: ${sent / MiB} MiB sent`);
+    } finally { await p.close(); }
+  });
+
   test("[M2] GP4/fetch-error-one-line-cause: an unreachable url gives one line with the low-level code, no stack (#1135)", async () => {
     const root = mkdtempSync(join(tmpdir(), "cm-ix8-"));
     try {

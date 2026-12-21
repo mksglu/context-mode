@@ -3,7 +3,8 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, existsSync, readFileSync, realpathSync, writeFileSync, chmodSync, readdirSync, mkdirSync, symlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, totalmem } from "node:os";
+import { constants as bufferConstants } from "node:buffer";
 import { join, dirname, delimiter } from "node:path";
 import { test, describe, mock } from "node:test";
 import dc from "node:diagnostics_channel";
@@ -301,6 +302,34 @@ describe("PRD-v2 section 9: ctx_execute", { concurrency: CONC }, () => {
       assert.equal(live(freePid), true, "a background run without timeoutMs keeps running");
     } finally {
       for (const p of pids) { try { process.kill(-p, "SIGKILL"); } catch {} try { process.kill(p, "SIGKILL"); } catch {} }
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // #1611 D-1611-COLLECT-BOUND-1: runProcess kept every output chunk with no bound. Past V8's longest string no output
+  // can be decoded, indexed or searched (the call failed at toString after holding it all), so collection stops there:
+  // the tree is killed, nothing is kept, and the reply is one line.
+  test("[#1611] D-1611-COLLECT-BOUND-1: runProcess stops a child at maxBytes, keeps nothing and kills its tree", async () => {
+    const MiB = 1024 * 1024;
+    const t0 = Date.now();
+    const r = await runProcess([process.execPath, "-e", `const c = Buffer.alloc(${MiB}, 97); let n = 0; const w = () => { while (n < 64) { n++; if (!process.stdout.write(c)) return process.stdout.once("drain", w); } setTimeout(() => {}, 30000); }; w();`],
+      { cwd: tmpdir(), env: { PATH: process.env.PATH ?? "" }, signal: new AbortController().signal, timeoutMs: 60000, maxBytes: 4 * MiB });
+    assert.equal(r.killed, "output");
+    assert.equal(r.stdout.length + r.stderr.length, 0, "nothing past the bound is kept");
+    assert.ok(Date.now() - t0 < 10000, `stopped at the bound, not the child's end: ${Date.now() - t0} ms`);
+    assert.equal(C.COLLECT_MAX_BYTES, bufferConstants.MAX_STRING_LENGTH);
+  });
+
+  test("[#1611] D-1611-COLLECT-BOUND-1: ctx_execute output past COLLECT_MAX_BYTES is one line, not a failed toString", { skip: totalmem() < 3 * 1024 ** 3 }, async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-1611-"));
+    try {
+      const LIMIT = bufferConstants.MAX_STRING_LENGTH; // the longest string V8 makes; C.COLLECT_MAX_BYTES is this
+      const n = Math.ceil((LIMIT + 1) / (1024 * 1024)) + 1;
+      const code = `const c = Buffer.alloc(1048576, 97); let n = 0; const w = () => { while (n < ${n}) { n++; if (!process.stdout.write(c)) return process.stdout.once("drain", w); } }; w();`;
+      const out = await ctxExecute.handler({ language: "javascript", code }, ctxFor(root));
+      assert.equal(out.isError, true, out.text.slice(0, 200));
+      assert.equal(out.text, formatError("OUTPUT_TOO_LARGE", { bytes: LIMIT }));
+    } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
