@@ -274,6 +274,44 @@ describe("ADR-0019 host config (concurrent blocks)", { concurrency: CONC }, () =
       assert.deepEqual(readdirSync(dir), []);
     });
 
+    // #1627 (opencode, darwin-arm64, 2.2.23): setup said "opencode FAIL (rolled back) | Could not replace
+    // ~/.config/opencode/opencode.jsonc: EACCES: permission denied, open '~/.config/opencode/.opencode.jsonc.cm-tmp-64302'.
+    // Fix: close the program using ~/.config/opencode/opencode.jsonc, then re-run". EACCES is a Windows "file in use" code
+    // (D-WIN-ATOMIC-1), but on macOS and Linux it means the dir is not writable: closing a program cannot fix it. The fix
+    // line names the dir and the command that makes it writable: its owner (chown) when another user owns it, else chmod.
+    const AS_USER = (process.platform === "win32" || process.getuid?.() === 0) && "POSIX modes as a non-root user";
+    test("[#1627] D-1627-ATOMIC-EACCES-1: a config dir the user cannot write fails with chmod u+w <dir>, never close the program", { skip: AS_USER }, (t) => {
+      const dir = tmp(t);
+      const cfg = path.join(dir, ".config", "opencode");
+      mkdirSync(cfg, { recursive: true });
+      const file = path.join(cfg, "opencode.jsonc");
+      writeFileSync(file, "{}");
+      chmodSync(cfg, 0o555);
+      t.after(() => chmodSync(cfg, 0o755));
+      assert.throws(() => atomicWriteFile(file, "{\"x\":1}"), (e) => {
+        assert.ok(e.message.startsWith(`Could not write ${file}: EACCES`), e.message);
+        assert.equal(e.message.includes("close the program"), false, e.message);
+        assert.ok(e.message.endsWith(`Fix: ${cfg} is not writable; run: chmod u+w ${cfg}, then re-run`), e.message);
+        return true;
+      });
+      assert.equal(readFileSync(file, "utf8"), "{}", "the old file is kept");
+    });
+
+    test("[#1627] D-1627-ATOMIC-EACCES-1: a config dir another user owns fails with sudo chown, never close the program", (t) => {
+      const cfg = path.join(tmp(t), ".config", "opencode");
+      const file = path.join(cfg, "opencode.jsonc");
+      const err = Object.assign(new Error(`EACCES: permission denied, open '${path.join(cfg, ".opencode.jsonc.cm-tmp-64302")}'`), { code: "EACCES" });
+      const write = () => { throw err; };
+      for (const platform of ["darwin", "linux"]) {
+        assert.throws(() => atomicWriteFile(file, "{}", { platform, write, dirAccess: () => ({ owned: false, writable: false }) }), (e) => {
+          assert.equal(e.message, `Could not write ${file}: ${err.message}. Fix: ${cfg} is owned by another user; run: sudo chown -R "$(id -un)" ${cfg}, then re-run`);
+          return true;
+        });
+      }
+      // Windows keeps its "file in use" line for EACCES (D-WIN-ATOMIC-1)
+      assert.throws(() => atomicWriteFile(file, "{}", { platform: "win32", write, sleep: noSleep }), /Fix: close the program using/);
+    });
+
     // #1590: the rename put the new file where the path's symlink was (a dotfiles manager's link became a plain file and
     // its tracked target kept the old text), and the tmp file's umask mode replaced the file's own (0600 came back 0660).
     const POSIX = process.platform === "win32" && "symlinks and POSIX modes";
