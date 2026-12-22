@@ -2653,6 +2653,19 @@ describe("ADR-0015 repo: README stats job and brand (D-README-STATS-1)", () => {
     datedRow("D-README-HERO-2", "kocaman 10 yaziyor kime ne");
   });
 
+  // #1637 D-1637-HERO-ALT-COUNT-1: c9400cb8 ("11 agents everywhere") rendered the hero for OMP but left the alt text at
+  // 10. The alt counts the agents the product ships, as hero.html names them.
+  test("[#1637] D-1637-HERO-ALT-COUNT-1: the README hero alt counts every shipped agent", () => {
+    const readme = readRepo("README.md");
+    for (const png of ["hero-light.png", "hero-dark.png"]) {
+      const at = readme.indexOf(`src="docs/assets/readme/${png}" alt="`);
+      if (at < 0) continue;
+      const alt = readme.slice(at + `src="docs/assets/readme/${png}" alt="`.length).split('"')[0];
+      assert.ok(alt.includes(`Runs in ${AGENT_IDS.length} coding agents`), `${png} alt: ${alt.slice(-60)}`);
+    }
+    assert.ok(readme.includes(`src="docs/assets/readme/hero-light.png" alt="`));
+  });
+
   test("render guard: the page must say it drew 2+ points and a non-empty path, else render.mjs exits 1 (D-README-STAR-1)", async () => {
     const { drawProblems } = await import("../" + SRC + "render-guard.mjs");
     assert.deepEqual(drawProblems({ points: 252, pathLength: 4100 }), []);
