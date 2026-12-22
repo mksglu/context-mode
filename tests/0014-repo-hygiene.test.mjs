@@ -1688,6 +1688,20 @@ describe("ADR-0015 / ADR-0024 repo: no dev folders, no v2 dir names (D-REPO-CLEA
     assert.equal(pinned(short, short.indexOf("tickets/")), false);
     assert.deepEqual(unpinned("a tickets/x and my-tickets/y", "tickets/"), [2]);
   });
+
+  // #1643 D-1643-GITIGNORE-DEAD-1: v1 cleanup (6eb1617e) deleted configs/, the hook bundles and the pricing tools, but
+  // .gitignore kept their rules, which read as live parts of the layout. An un-ignore names a tracked file; no rule
+  // names a path of the deleted v1 tree.
+  test("[#1643] D-1643-GITIGNORE-DEAD-1: every .gitignore un-ignore names a tracked file, and no rule names a deleted v1 path", () => {
+    const rules = readFileSync(path.join(ROOT, ".gitignore"), "utf8").split("\n").map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("#"));
+    for (const r of rules.filter((l) => l.startsWith("!"))) {
+      const f = r.startsWith("!/") ? r.slice(2) : r.slice(1); // a leading "/" anchors the rule at the repo root
+      assert.ok(tracked.includes(f) || tracked.some((t) => t.startsWith(f.endsWith("/") ? f : `${f}/`)), `${r} un-ignores a path the tree does not have`);
+    }
+    for (const dead of [".bundle.mjs", "configs/", "tools/pricing/"]) assert.ok(!rules.some((l) => l.includes(dead)), `a rule names ${dead}`);
+    const text = readFileSync(path.join(ROOT, ".gitignore"), "utf8");
+    for (const gone of [".mcp.json.example", "src/session/", "/ctx-upgrade"]) assert.ok(!text.includes(gone), `a comment names ${gone}`);
+  });
 });
 
 describe("ADR-0015 repo: README thesis, links and figures (D-README-THESIS-1)", () => {
