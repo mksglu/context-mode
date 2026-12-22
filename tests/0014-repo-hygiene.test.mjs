@@ -753,6 +753,17 @@ describe("ADR-0013 repo: scheduled workflows", () => {
     assert.ok(!l.includes("- run: npm install && npm audit --audit-level=high"));
   });
 
+  // #1630 D-1630-WEEKLY-AUDIT-1: every package sits in devDependencies (esbuild bundles the shipped ones), so
+  // `npm audit --omit=dev` audited zero packages every week. The audit covers the tree the bundle is built from.
+  test("[#1630] D-1630-WEEKLY-AUDIT-1: weekly npm audit covers the installed tree the bundle is built from, at level high", () => {
+    const pkg = JSON.parse(read("package.json"));
+    const l = lines(read(".github/workflows/weekly.yml"));
+    const audits = l.filter((x) => x.includes("npm audit"));
+    assert.deepEqual(audits, ["- run: npm audit --audit-level=high"], "one audit of the full tree");
+    if (Object.keys(pkg.dependencies ?? {}).length === 0) assert.ok(!audits.some((x) => x.includes("--omit=dev")), "--omit=dev leaves nothing to audit");
+    for (const shipped of ["@modelcontextprotocol/server", "zod", "htmlparser2"]) assert.ok(shipped in pkg.devDependencies, shipped);
+  });
+
   test("weekly.yml: no secrets, no npx, no publish", () => {
     const y = read(".github/workflows/weekly.yml");
     assert.equal(y.split("secrets.").length - 1, 0);
