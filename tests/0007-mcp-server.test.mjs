@@ -463,6 +463,40 @@ describe("ADR-0007 call shape on every host", () => {
     await client.close();
   });
 
+  // #1642: serverInfo said version "dev" in every install. The bundle's own package.json holds the installed version
+  // (ctx_doctor D1 reads it), so initialize names it.
+  test("[#1642] D-1642-SERVER-VERSION-1: initialize names the bundle's package.json version in serverInfo", async (t) => {
+    const client = codexClient(repo);
+    t.after(() => client.kill());
+    const init = await hello(client);
+    const { readFileSync: readText } = await import("node:fs");
+    const want = JSON.parse(readText(join(bundleDir, "package.json"), "utf8")).version;
+    assert.equal(init.serverInfo?.version, want, JSON.stringify(init.serverInfo));
+    assert.notEqual(want, "dev");
+    await client.close();
+  });
+
+  // #1641: resolveAgent re-runs per tool call (A3), and printed "context-mode: unknown --agent <x>" on each one, so a
+  // long session with a mistyped value filled stderr with one line per call. The line goes out once per value.
+  test("[#1641] D-1641-AGENT-ONCE-1: an unknown --agent is reported once, however many tool calls follow", { timeout: 60000 }, async () => {
+    const { spawn } = await import("node:child_process");
+    const child = spawn(process.execPath, [join(bundleDir, "server.mjs"), "--agent", "bogus"], { cwd: repo, env: { ...process.env, HOME: root, USERPROFILE: root, CLAUDE_PROJECT_DIR: repo }, stdio: ["pipe", "pipe", "pipe"] });
+    let err = "";
+    let out = "";
+    child.stderr.on("data", (d) => { err += d; });
+    child.stdout.on("data", (d) => { out += d; });
+    const frames = [{ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } } },
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      ...[2, 3, 4].map((id) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "ctx_stats", arguments: {} } }))];
+    for (const f of frames) child.stdin.write(JSON.stringify(f) + "\n");
+    for (const end = Date.now() + 30000; out.split("\n").filter((l) => l.includes('"id":4')).length === 0 && Date.now() < end; ) await new Promise((r) => setTimeout(r, 50));
+    child.stdin.end();
+    await new Promise((r) => child.once("exit", r));
+    assert.ok(out.includes('"id":4'), "the calls were answered: " + out.slice(0, 400));
+    const lines = err.split("\n").filter((l) => l.includes("unknown --agent bogus"));
+    assert.equal(lines.length, 1, err);
+  });
+
   test("codex native plugin: started in the plugin dir, a relative path resolves in the _meta workspace (ctx_index application.log)", async (t) => {
     writeFileSync(join(repo, "application.log"), "2026-10-31 ERROR payment gateway timeout\n");
     const client = codexClient(bundleDir);
