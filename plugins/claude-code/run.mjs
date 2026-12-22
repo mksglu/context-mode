@@ -4,6 +4,7 @@ import{createRequire as __cmRequire}from"node:module";if(typeof process.getBuilt
 import { basename as basename3 } from "node:path";
 
 // src/core/contracts/constants.ts
+import { constants as BUFFER_LIMITS } from "node:buffer";
 var SERVER_KEY = "context-mode";
 var TOOL_ORDER = Object.freeze(["ctx_execute", "ctx_batch", "ctx_index", "ctx_search", "ctx_resume", "ctx_stats", "ctx_doctor", "ctx_upgrade", "ctx_purge"]);
 function prefixToolNames(text, prefix) {
@@ -157,12 +158,15 @@ var DECAY_X1000 = Object.freeze([
 ]);
 var SOURCE_HANDLE_MAX_DIGITS = 10;
 var EXEC_TIMEOUT_MS = 6e5;
+var COLLECT_MAX_BYTES = BUFFER_LIMITS.MAX_STRING_LENGTH;
 var KILL_GRACE_MS = 1e3;
 var PIPE_EOF_GRACE_MS = 250;
 var PIPE_DRAIN_MAX_MS = 2e3;
 var DB_TIMEOUT_MS = 5e3;
+var JOURNAL_REPLY_WAIT_MS = 2 * DB_TIMEOUT_MS;
 var SPOOL_CLAIM_ABANDONED_MS = 10 * 60 * 1e3;
 var SPOOL_PIECE_BYTES = INDEX_WRITE_CHUNK / 8;
+var HOOK_EXIT_WAL_MAX_BYTES = 64 * 1024 * 1024;
 var DB_WAL_SUFFIX = "-wal";
 var DB_SHM_SUFFIX = "-shm";
 var DB_TMP_SUFFIX = ".tmp";
@@ -256,8 +260,11 @@ var HOOK_FAIL_TOOLS = Object.freeze({
   grep: Object.freeze(["Grep", "grep_search"]),
   fetch: Object.freeze(["WebFetch", "web_fetch", "fetch"])
 });
+var PATH_RANGE_AGENT = "omp";
 var HOOK_FAIL_REDIRECT = Object.freeze({
   read: 'Read it in parts with offset and limit, or call ctx_execute({language:"shell",code:"head -50 FILE"}); print only the answer.',
+  // #1620 D-1620-OMP-RANGE-HINT-1: the read redirect for a host whose read takes the line range in the path (OMP).
+  readPath: 'Call read({"path":"FILE:1-200"}) or ctx_execute({language:"shell",code:"head -50 FILE"}); print only the answer.',
   shell: 'Call ctx_execute({language:"shell",code:"ls"}) or ctx_batch instead; only the part that matches your intent comes back.',
   grep: 'Call ctx_execute({language:"shell",code:"grep -rn x ."}), or ctx_index the files and query ctx_search.',
   fetch: "Index the URL with ctx_index and query it with ctx_search."
@@ -319,6 +326,8 @@ var EDIT_TOOLS = Object.freeze(["Write", "Edit"]);
 var EDIT_PATH_KEYS = Object.freeze(["file_path", "path"]);
 var BET_META_PREFIX = "bet:";
 var LOSTBET_META_PREFIX = "lostbet:";
+var RECALL_RANK_MARGIN_MS = 1500;
+var RECALL_RANK_START_MS = HOOK_TIMEOUT_MS - 2 * RECALL_RANK_MARGIN_MS;
 var SUBAGENT_SOURCE_PREFIX = "subagent:";
 var STATS_COLUMNS = Object.freeze(["Scope", "Produced", "Returned", "Saved", "Reduction %"]);
 var STATS_EMPTY_LINES = Object.freeze([
@@ -688,6 +697,7 @@ var ISSUE_FORM_URL = `https://github.com/${ISSUE_REPO_SLUG}/issues/new?template=
 
 // src/core/tools/run-wrapper.ts
 import { randomUUID } from "node:crypto";
+import { constants as osConstants } from "node:os";
 import { dirname as dirname4, join as join7 } from "node:path";
 
 // src/adapters/claude-code.ts
@@ -1815,6 +1825,8 @@ var ERROR_TEXT = Object.freeze({
   NO_PROJECT: "Project source <kind> is missing. Fix: run ctx_doctor.",
   UNKNOWN_FIELD: 'Unknown field "<f>". Fix: use "queries".',
   TIMEOUT: "Timed out after <ms> ms. Fix: pass background: true.",
+  OUTPUT_TOO_LARGE: "Output passed <bytes> bytes, more than one call can index; the command was stopped. Fix: write the output to a file and read it in parts.",
+  // #1611 D-1611-COLLECT-BOUND-1
   NO_GIT_BASH: "Git Bash not found. Fix: install Git for Windows.",
   // D-VT-WINBASH-1
   NO_RUNTIME: "No <lang> runtime on PATH. Fix: install it or pick another language.",
@@ -5977,6 +5989,7 @@ var TOOL_DESCRIPTIONS = Object.freeze({
 });
 var READ_DENY_TEMPLATE = 'context-mode: {size} B file, over the one-read limit. Call ctx_execute({language:"shell",code:"cat \\"$CTX_FILE\\"",file:"{path}"})';
 var READ_DENY_RANGE_TEMPLATE = `context-mode: {size}-byte file, over the one-read limit. Read "{path}" in parts with offset and limit, or sed -n '1,200p'.`;
+var READ_DENY_PATH_RANGE_TEMPLATE = `context-mode: {size}-byte file, over the one-read limit. Read it in parts: read({"path":"{path}:1-200"}), or sed -n '1,200p'.`;
 
 // src/core/policy/read-deny.ts
 var SIZE = "{size}";
@@ -5987,12 +6000,15 @@ function READ_DENY_MESSAGE(path4, size, prefix = "") {
 function READ_DENY_RANGE_MESSAGE(path4, size) {
   return READ_DENY_RANGE_TEMPLATE.split(SIZE).join(String(size)).split(PATH).join(path4);
 }
+function READ_DENY_PATH_RANGE_MESSAGE(path4, size) {
+  return READ_DENY_PATH_RANGE_TEMPLATE.split(SIZE).join(String(size)).split(PATH).join(JSON.stringify(path4).slice(1, -1));
+}
 
 // src/core/policy/own-file.ts
 import { extname, join as join5, resolve as resolve4, sep as sep3 } from "node:path";
 
 // src/core/project/contain.ts
-import { dirname as dirname2, isAbsolute as isAbsolute3, join as join4, relative as relative2, resolve as resolve3, sep as sep2 } from "node:path";
+import { dirname as dirname2, isAbsolute as isAbsolute3, join as join4, parse, relative as relative2, resolve as resolve3, sep as sep2 } from "node:path";
 var { lstatSync, realpathSync: realpathSync2 } = process.getBuiltinModule("node:fs");
 function real(p) {
   try {
@@ -6050,17 +6066,22 @@ function isLexicallyInsideAny(roots, p) {
 function commonRoot(paths) {
   const reals = paths.map(real).filter((r) => r !== void 0);
   if (reals.length === 0) throw new RangeError("commonRoot needs at least one existing path");
+  return sharedRoot(reals);
+}
+function sharedRoot(reals, p = { sep: sep2, dirname: dirname2, parse }) {
+  const parts2 = (s) => s.split(p.sep).filter((c) => c !== "");
+  const volume = (s) => p.parse(s).root.toLowerCase();
   const first = reals[0];
-  let n = components(first).length;
-  for (const r of reals) {
-    const rc = components(r);
-    const fc = components(first);
+  const fc = parts2(first);
+  let n = fc.length;
+  for (const r of reals.filter((x) => volume(x) === volume(first))) {
+    const rc = parts2(r);
     let i = 0;
     while (i < n && i < rc.length && rc[i] === fc[i]) i += 1;
     n = i;
   }
   let q = first;
-  while (components(q).length > n && dirname2(q) !== q) q = dirname2(q);
+  while (parts2(q).length > n && p.dirname(q) !== q) q = p.dirname(q);
   return q;
 }
 
@@ -6384,7 +6405,8 @@ function fileSize(abs) {
 function bigDeny(ev, row, cwd, p, size, root) {
   const abs = resolve5(cwd, p);
   if (size <= OUTPUT_CAP || isOwnFile(ev.agent, cwd, p)) return null;
-  return deny(executeCanOpen(root, abs) ? READ_DENY_MESSAGE(abs, size, row.toolNamePrefix) : READ_DENY_RANGE_MESSAGE(abs, size));
+  if (executeCanOpen(root, abs)) return deny(READ_DENY_MESSAGE(abs, size, row.toolNamePrefix));
+  return deny(ev.agent === PATH_RANGE_AGENT ? READ_DENY_PATH_RANGE_MESSAGE(abs, size) : READ_DENY_RANGE_MESSAGE(abs, size));
 }
 function executeCanOpen(root, abs) {
   if (typeof root === "string") return isInsideAny([root], abs);
@@ -6711,7 +6733,7 @@ function git(dir, args) {
 function containmentRootOf(dir, commonDir) {
   const repoDir = basename2(commonDir) === GIT_DIR_NAME ? dirname3(commonDir) : commonDir;
   const worktrees = git(dir, ["worktree", "list", "--porcelain"]).filter((l) => l.startsWith(GIT_WORKTREE_LINE_PREFIX)).map((l) => l.slice(GIT_WORKTREE_LINE_PREFIX.length));
-  return commonRoot([dirname3(repoDir), ...worktrees]);
+  return commonRoot([dir, dirname3(repoDir), ...worktrees]);
 }
 function resolveProject(agent, src) {
   return resolveProjectFrom(sourceOf(agent), agent, src);
@@ -6979,6 +7001,8 @@ function runProcess(argv, o) {
     const stdoutChunks = [];
     const stderrChunks = [];
     let killedBy = null;
+    const maxBytes = o.maxBytes ?? COLLECT_MAX_BYTES;
+    let collected = 0;
     let settled2 = false;
     let held = false;
     let exited = false;
@@ -7008,9 +7032,10 @@ function runProcess(argv, o) {
       clearTimeout(drainTimer);
       clearTimeout(stopTimer);
       o.signal.removeEventListener("abort", onAbort);
+      const over = killedBy === "output";
       resolve7({
-        stdout: Buffer.concat(stdoutChunks),
-        stderr: Buffer.concat(stderrChunks),
+        stdout: over ? Buffer.alloc(0) : Buffer.concat(stdoutChunks),
+        stderr: over ? Buffer.alloc(0) : Buffer.concat(stderrChunks),
         exitCode,
         killed: killedBy,
         ...held ? { held: true } : {},
@@ -7036,14 +7061,24 @@ function runProcess(argv, o) {
       clearTimeout(graceTimer);
       graceTimer = setTimeout(finishHeld, PIPE_EOF_GRACE_MS);
     };
-    child.stdout.on("data", (chunk) => {
-      stdoutChunks.push(chunk);
+    const keep = (into, chunk) => {
+      if (killedBy === "output") return;
+      collected += chunk.length;
+      if (collected > maxBytes) {
+        stdoutChunks.length = 0;
+        stderrChunks.length = 0;
+        if (killedBy === null && !settled2) {
+          killedBy = "output";
+          clearTimeout(timer);
+          kill();
+        }
+        return;
+      }
+      into.push(chunk);
       bump();
-    });
-    child.stderr.on("data", (chunk) => {
-      stderrChunks.push(chunk);
-      bump();
-    });
+    };
+    child.stdout.on("data", (chunk) => keep(stdoutChunks, chunk));
+    child.stderr.on("data", (chunk) => keep(stderrChunks, chunk));
     child.on("close", (code, sig) => settle(code, sig));
     child.on("exit", () => {
       if (settled2) return;
@@ -7467,6 +7502,20 @@ function moreLine2(bundleDir, sourceId, terms) {
 function bytes2(s) {
   return Buffer.byteLength(s, "utf8");
 }
+var CANCEL_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
+var SIGNAL_EXIT_BASE = 128;
+function cancelOnSignal() {
+  const ac = new AbortController();
+  let code;
+  for (const sig of CANCEL_SIGNALS) {
+    process.on(sig, () => {
+      if (code !== void 0) process.exit(code);
+      code = SIGNAL_EXIT_BASE + osConstants.signals[sig];
+      ac.abort();
+    });
+  }
+  return { signal: ac.signal, code: () => code };
+}
 async function runWrapperMain(argv, env) {
   const cmdArg = argv[2];
   const rulesArg = argv[3];
@@ -7475,6 +7524,7 @@ async function runWrapperMain(argv, env) {
   const rules = denyRules(rulesArg);
   if (rules === null) return exit(RUN_FAIL_EXIT, "", RUN_USAGE_LINE + "\n");
   const description = argv[4] === void 0 ? "" : decode11(argv[4]);
+  const cancel = cancelOnSignal();
   const cwd = process.cwd();
   const sessionId = RUN_SESSION_PREFIX + randomUUID();
   const ev = {
@@ -7493,12 +7543,13 @@ async function runWrapperMain(argv, env) {
     const r = await runProcess([runtime, "-c", command], {
       cwd,
       env: buildChildEnv(env, { ...PLAIN_OUTPUT_ENV }),
-      signal: new AbortController().signal,
+      signal: cancel.signal,
       timeoutMs: EXEC_TIMEOUT_MS
     });
     if (r.killed === "timeout") return exit(RUN_TIMEOUT_EXIT, new CtxError("TIMEOUT", { ms: EXEC_TIMEOUT_MS }).toLine() + "\n", "");
-    if (r.exitCode === null) throw new CtxError("SPAWN_FAILED", { detail: runtime + " gave no exit code in " + cwd });
-    const exitCode = r.exitCode;
+    if (r.killed === "output") return exit(RUN_FAIL_EXIT, new CtxError("OUTPUT_TOO_LARGE", { bytes: COLLECT_MAX_BYTES }).toLine() + "\n", "");
+    const exitCode = r.killed === "cancel" ? cancel.code() ?? null : r.exitCode;
+    if (exitCode === null) throw new CtxError("SPAWN_FAILED", { detail: runtime + " gave no exit code in " + cwd });
     const combined = r.stdout.toString("utf8") + (exitCode !== 0 ? r.stderr.toString("utf8") : "");
     const head2 = "exit " + exitCode + " \xB7 " + bytes2(combined) + " B";
     const db = await openDb(project, { inCall: true });

@@ -13,6 +13,7 @@ import path17 from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 
 // src/core/contracts/constants.ts
+import { constants as BUFFER_LIMITS } from "node:buffer";
 var SERVER_KEY = "context-mode";
 var TOOL_ORDER = Object.freeze(["ctx_execute", "ctx_batch", "ctx_index", "ctx_search", "ctx_resume", "ctx_stats", "ctx_doctor", "ctx_upgrade", "ctx_purge"]);
 var OUTPUT_CAP = 16384;
@@ -152,9 +153,12 @@ var DECAY_X1000 = Object.freeze([
   250
 ]);
 var EXEC_TIMEOUT_MS = 6e5;
+var COLLECT_MAX_BYTES = BUFFER_LIMITS.MAX_STRING_LENGTH;
 var DB_TIMEOUT_MS = 5e3;
+var JOURNAL_REPLY_WAIT_MS = 2 * DB_TIMEOUT_MS;
 var SPOOL_CLAIM_ABANDONED_MS = 10 * 60 * 1e3;
 var SPOOL_PIECE_BYTES = INDEX_WRITE_CHUNK / 8;
+var HOOK_EXIT_WAL_MAX_BYTES = 64 * 1024 * 1024;
 var DB_WAL_SUFFIX = "-wal";
 var DB_SHM_SUFFIX = "-shm";
 var HOOK_TIMEOUT_MS = 5e3;
@@ -164,6 +168,8 @@ var DB_FILE_NAME = "context.db";
 var GIT_DIR_NAME = ".git";
 var EXEC_LANGUAGES = Object.freeze(["shell", "powershell", "javascript", "typescript", "python"]);
 var SHELL_FAMILY = Object.freeze(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
+var NPM_INSTALL_TIMEOUT_MS = 6e5;
+var NPM_ROOT_TIMEOUT_MS = 6e4;
 var PLAIN_OUTPUT_ENV = Object.freeze({ NO_COLOR: "1", FORCE_COLOR: "0" });
 var HOST_SESSION_ENV = Object.freeze({ "claude-code": "CLAUDE_CODE_SESSION_ID" });
 var HOST_SESSION_META = Object.freeze({ zcode: "session_id" });
@@ -217,6 +223,8 @@ var HOOK_FAIL_TOOLS = Object.freeze({
 });
 var HOOK_FAIL_REDIRECT = Object.freeze({
   read: 'Read it in parts with offset and limit, or call ctx_execute({language:"shell",code:"head -50 FILE"}); print only the answer.',
+  // #1620 D-1620-OMP-RANGE-HINT-1: the read redirect for a host whose read takes the line range in the path (OMP).
+  readPath: 'Call read({"path":"FILE:1-200"}) or ctx_execute({language:"shell",code:"head -50 FILE"}); print only the answer.',
   shell: 'Call ctx_execute({language:"shell",code:"ls"}) or ctx_batch instead; only the part that matches your intent comes back.',
   grep: 'Call ctx_execute({language:"shell",code:"grep -rn x ."}), or ctx_index the files and query ctx_search.',
   fetch: "Index the URL with ctx_index and query it with ctx_search."
@@ -267,6 +275,8 @@ var READ_MEDIA_BY_AGENT = Object.freeze({
 var OWN_TOOL_PREFIX = "ctx_";
 var EDIT_TOOLS = Object.freeze(["Write", "Edit"]);
 var EDIT_PATH_KEYS = Object.freeze(["file_path", "path"]);
+var RECALL_RANK_MARGIN_MS = 1500;
+var RECALL_RANK_START_MS = HOOK_TIMEOUT_MS - 2 * RECALL_RANK_MARGIN_MS;
 var AGENT_ARG = "--agent";
 var STATS_COLUMNS = Object.freeze(["Scope", "Produced", "Returned", "Saved", "Reduction %"]);
 var STATS_EMPTY_LINES = Object.freeze([
@@ -1979,6 +1989,7 @@ function parseFlags(cmd, argv) {
         break;
       case "--agents": {
         const ids = value.split(",").map((s) => s.trim()).filter(Boolean);
+        if (ids.length === 0) throw new UsageError(`--agents names no agent. ${SUPPORTED_AGENTS_LINE}`);
         for (const id of ids) {
           if (!AGENT_IDS2.includes(id)) throw badAgent(id);
         }
@@ -5029,6 +5040,8 @@ var ERROR_TEXT = Object.freeze({
   NO_PROJECT: "Project source <kind> is missing. Fix: run ctx_doctor.",
   UNKNOWN_FIELD: 'Unknown field "<f>". Fix: use "queries".',
   TIMEOUT: "Timed out after <ms> ms. Fix: pass background: true.",
+  OUTPUT_TOO_LARGE: "Output passed <bytes> bytes, more than one call can index; the command was stopped. Fix: write the output to a file and read it in parts.",
+  // #1611 D-1611-COLLECT-BOUND-1
   NO_GIT_BASH: "Git Bash not found. Fix: install Git for Windows.",
   // D-VT-WINBASH-1
   NO_RUNTIME: "No <lang> runtime on PATH. Fix: install it or pick another language.",
@@ -5226,7 +5239,7 @@ var { closeSync, openSync, readSync } = process.getBuiltinModule("node:fs");
 import { extname as extname2, join as join4, resolve as resolve3, sep as sep2 } from "node:path";
 
 // src/core/project/contain.ts
-import { dirname as dirname3, isAbsolute as isAbsolute2, join as join3, relative, resolve as resolve2, sep } from "node:path";
+import { dirname as dirname3, isAbsolute as isAbsolute2, join as join3, parse, relative, resolve as resolve2, sep } from "node:path";
 var { lstatSync: lstatSync2, realpathSync: realpathSync2 } = process.getBuiltinModule("node:fs");
 function components(p3) {
   return p3.split(sep).filter((c3) => c3 !== "");
@@ -7467,7 +7480,7 @@ function parseTOML(code, options) {
 }
 
 // src/core/ops/atomic-file.ts
-import { chmodSync, lstatSync as lstatSync4, mkdirSync as mkdirSync3, readlinkSync, renameSync as renameSync2, statSync as statSync3, unlinkSync, writeFileSync } from "node:fs";
+import { accessSync as accessSync2, chmodSync, constants as fsConstants2, lstatSync as lstatSync4, mkdirSync as mkdirSync3, readlinkSync, renameSync as renameSync2, statSync as statSync3, unlinkSync, writeFileSync } from "node:fs";
 import path5 from "node:path";
 function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -7501,15 +7514,36 @@ function unlinkWithRetry(file, opts = {}) {
     } catch (e) {
       if (errCode(e) === "ENOENT") return;
       const busy = win && ATOMIC_RENAME_BUSY_CODES.includes(errCode(e) ?? "");
-      if (!busy || attempt >= ATOMIC_RENAME_RETRIES) throw replaceFailure(file, e);
+      if (!busy || attempt >= ATOMIC_RENAME_RETRIES) throw replaceFailure(file, e, opts);
       sleep(ATOMIC_RENAME_DELAY_MS);
     }
   }
 }
-function replaceFailure(file, e) {
-  const busy = ATOMIC_RENAME_BUSY_CODES.includes(errCode(e) ?? "");
+function replaceFailure(file, e, opts = {}) {
+  const code = errCode(e) ?? "";
   const cause = e.message;
-  return new Error(busy ? `Could not replace ${file}: ${cause}. Fix: close the program using ${file}, then re-run` : `Could not write ${file}: ${cause}. Fix: check the path and its permissions, then re-run`, { cause: e });
+  const win = (opts.platform ?? process.platform) === "win32";
+  const access = !win && code === EACCES ? (opts.dirAccess ?? dirAccessOf)(path5.dirname(landingFile(file))) : void 0;
+  if (access === void 0 && ATOMIC_RENAME_BUSY_CODES.includes(code)) {
+    return new Error(`Could not replace ${file}: ${cause}. Fix: close the program using ${file}, then re-run`, { cause: e });
+  }
+  const dir = path5.dirname(landingFile(file));
+  const fix = access === void 0 || access.writable ? "check the path and its permissions" : access.owned ? `${dir} is not writable; run: chmod u+w ${dir}` : `${dir} is owned by another user; run: sudo chown -R "$(id -un)" ${dir}`;
+  return new Error(`Could not write ${file}: ${cause}. Fix: ${fix}, then re-run`, { cause: e });
+}
+var EACCES = "EACCES";
+function dirAccessOf(dir) {
+  try {
+    const owned = process.getuid === void 0 || statSync3(dir).uid === process.getuid();
+    try {
+      accessSync2(dir, fsConstants2.W_OK);
+      return { owned, writable: true };
+    } catch {
+      return { owned, writable: false };
+    }
+  } catch {
+    return { owned: true, writable: true };
+  }
 }
 function removeTmpFile(tmp, opts = {}) {
   try {
@@ -7542,12 +7576,12 @@ function atomicWriteFile(file, text2, opts = {}) {
   } catch {
   }
   try {
-    writeFileSync(tmp, text2);
+    (opts.write ?? writeFileSync)(tmp, text2);
     if (mode !== void 0) chmodSync(tmp, mode);
     renameWithRetry(tmp, target, opts);
   } catch (e) {
     removeTmpFile(tmp, opts);
-    throw replaceFailure(file, e);
+    throw replaceFailure(file, e, opts);
   }
 }
 
@@ -8458,7 +8492,10 @@ function piSettingsGate(env, home, pkgDir, cwd) {
   if (effective.some((e2) => e2.patterns === void 0 || loads(e2.patterns, pkgDir))) return void 0;
   const e = effective[0];
   if (!e) return void 0;
-  return `${e.source.file}: the packages[] entry for context-mode has extensions ${JSON.stringify(e.patterns)}, which leaves out ${OWN_FILE}, so pi loads no hook; remove the "extensions" filter from that entry`;
+  return {
+    detail: `${e.source.file}: the packages[] entry for context-mode has extensions ${JSON.stringify(e.patterns)}, which leaves out ${OWN_FILE}, so pi loads no hook; remove the "extensions" filter from that entry`,
+    fix: `remove the "extensions" filter from the context-mode entry in ${e.source.file}`
+  };
 }
 
 // src/core/ops/doctor-env.ts
@@ -9227,28 +9264,38 @@ function geminiSettingsGate(env, home, cwd, version) {
   const srcs = sources(env, home, cwd);
   const admin = winner(srcs, ["admin", "extensions", "enabled"]);
   if (admin?.value === false) {
-    return `${admin.file}: admin.extensions.enabled is false, so gemini loads no extension and runs no context-mode hook; an administrator must change it`;
+    return {
+      detail: `${admin.file}: admin.extensions.enabled is false, so gemini loads no extension and runs no context-mode hook; an administrator must change it`,
+      fix: `an administrator must change admin.extensions.enabled in ${admin.file}`
+    };
   }
   const keys = hookKeys(version);
   const tools = winner(srcs, ["tools", "enableHooks"]);
   if (keys === "tools" && tools?.value !== true) {
-    return `${tools?.file ?? userSettingsPath(env, home)}: gemini ${version} runs hooks when tools.enableHooks is true; set it to true`;
+    const file = tools?.file ?? userSettingsPath(env, home);
+    return { detail: `${file}: gemini ${version} runs hooks when tools.enableHooks is true; set it to true`, fix: `set tools.enableHooks to true in ${file}` };
   }
   if ((keys === "hooks" || keys === "both") && tools?.value === false) {
-    return `${tools.file}: gemini ${version} runs hooks when tools.enableHooks is true; set it to true`;
+    return { detail: `${tools.file}: gemini ${version} runs hooks when tools.enableHooks is true; set it to true`, fix: `set tools.enableHooks to true in ${tools.file}` };
   }
   const hooks = keys === "hooks" ? winner(srcs, ["hooks", "enabled"]) : void 0;
   if (keys === "hooks" && hooks?.value !== true) {
-    return `${hooks?.file ?? userSettingsPath(env, home)}: gemini ${version} runs hooks when hooks.enabled is true; set it to true`;
+    const file = hooks?.file ?? userSettingsPath(env, home);
+    return { detail: `${file}: gemini ${version} runs hooks when hooks.enabled is true; set it to true`, fix: `set hooks.enabled to true in ${file}` };
   }
   const hooksConfig = keys === "both" || keys === "hooksConfig" ? winner(srcs, ["hooksConfig", "enabled"]) : void 0;
   if (hooksConfig?.value === false) {
-    return `${hooksConfig.file}: hooksConfig.enabled is false, so gemini runs no hook; set it to true`;
+    return { detail: `${hooksConfig.file}: hooksConfig.enabled is false, so gemini runs no hook; set it to true`, fix: `set hooksConfig.enabled to true in ${hooksConfig.file}` };
   }
   for (const s of srcs) {
     const off = hostConfigValueAt(s.doc, ["hooksConfig", "disabled"]);
     const own2 = Array.isArray(off) ? off.find(ownHookEntry) : void 0;
-    if (own2 !== void 0) return `${s.file}: hooksConfig.disabled lists the context-mode hook (${own2}), so gemini skips it; remove that entry`;
+    if (own2 !== void 0) {
+      return {
+        detail: `${s.file}: hooksConfig.disabled lists the context-mode hook (${own2}), so gemini skips it; remove that entry`,
+        fix: `remove the context-mode hook from hooksConfig.disabled in ${s.file}`
+      };
+    }
   }
   return void 0;
 }
@@ -9355,7 +9402,10 @@ function zcodeConfigGate(home) {
   }
   const bad = zcodeSchemaBad(doc);
   if (!bad) return void 0;
-  return `${file}: ${bad.key} ${bad.why}, so zcode drops the whole config.json and runs no context-mode hook; fix or remove that key`;
+  return {
+    detail: `${file}: ${bad.key} ${bad.why}, so zcode drops the whole config.json and runs no context-mode hook; fix or remove that key`,
+    fix: `fix or remove ${bad.key} in ${file}`
+  };
 }
 
 // src/setup/vscode-gate.ts
@@ -9385,7 +9435,10 @@ function vscodeSettingsGate(env, home, cwd, managedFile = managedSettingsPath(en
   if (managed) {
     for (const key of MANAGED_KEYS) {
       if (hostConfigValueAt(managed.doc, [key]) === true) {
-        return `${managed.file}: ${key} is true, so VS Code runs no user hook file; an administrator must change it`;
+        return {
+          detail: `${managed.file}: ${key} is true, so VS Code runs no user hook file; an administrator must change it`,
+          fix: `an administrator must change ${key} in ${managed.file}`
+        };
       }
     }
   }
@@ -9398,12 +9451,15 @@ function vscodeSettingsGate(env, home, cwd, managedFile = managedSettingsPath(en
     if (typeof v === "object" && v !== null && !Array.isArray(v)) locations = s;
   }
   if (hooks && hostConfigValueAt(hooks.doc, [USE_HOOKS_KEY]) === false) {
-    return `${hooks.file}: ${USE_HOOKS_KEY} is false, so VS Code runs no hook; set it to true`;
+    return { detail: `${hooks.file}: ${USE_HOOKS_KEY} is false, so VS Code runs no hook; set it to true`, fix: `set ${USE_HOOKS_KEY} to true in ${hooks.file}` };
   }
   if (locations) {
     const v = hostConfigValueAt(locations.doc, [LOCATIONS_KEY]);
     if (v[OWN_LOCATION] !== true) {
-      return `${locations.file}: ${LOCATIONS_KEY} leaves out "${OWN_LOCATION}", so VS Code does not read the context-mode hook file; add "${OWN_LOCATION}": true`;
+      return {
+        detail: `${locations.file}: ${LOCATIONS_KEY} leaves out "${OWN_LOCATION}", so VS Code does not read the context-mode hook file; add "${OWN_LOCATION}": true`,
+        fix: `add "${OWN_LOCATION}": true to ${LOCATIONS_KEY} in ${locations.file}`
+      };
     }
   }
   return void 0;
@@ -9424,7 +9480,7 @@ import { spawn as spawn3, spawnSync as spawnSync4 } from "node:child_process";
 
 // src/setup/spawn-bin.ts
 import { spawnSync as spawnSync3 } from "node:child_process";
-import { accessSync as accessSync2, constants as fsc, statSync as statSync4 } from "node:fs";
+import { accessSync as accessSync3, constants as fsc, statSync as statSync4 } from "node:fs";
 import path11 from "node:path";
 var WIN_EXT = ".COM;.EXE;.BAT;.CMD";
 var WIN_SHIM_EXTS = Object.freeze([".cmd", ".bat"]);
@@ -9441,7 +9497,7 @@ function whichBin(bin, env, platform = process.platform) {
     for (const n3 of names) {
       const f2 = path11.join(dir, n3);
       try {
-        accessSync2(f2, fsc.X_OK);
+        accessSync3(f2, fsc.X_OK);
         if (statSync4(f2).isFile()) return f2;
       } catch {
       }
@@ -10536,6 +10592,19 @@ var HOST_BROKEN = {
     { text: "Cannot find module", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @google/gemini-cli@latest" },
     { text: "Cannot find package", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @google/gemini-cli@latest" }
   ],
+  // #1622 D-1622-HOST-BROKEN-CLAUDE-PI-1: @anthropic-ai/claude-code 2.x ships bin/claude.exe as a placeholder that its
+  // postinstall replaces with the native binary; with the script skipped the placeholder prints "Error: claude native
+  // binary not installed." and its own reinstall line, exit 126. The fix is that line as Claude Code prints it (npm 12
+  // skips install scripts without --allow-scripts), so it stays npm's form.
+  claude: [
+    { text: "claude native binary not installed", prefix: HOST_BROKEN_PREFIX, fix: "npm i -g @anthropic-ai/claude-code --allow-scripts=@anthropic-ai/claude-code" }
+  ],
+  // #1622: pi 1.x runs node on dist/bundle/cli.js, so a gone entry file (CJS) or a bundle import that is gone (ESM) stops
+  // Node before pi runs, as for codex, qwen and gemini.
+  pi: [
+    { text: "Cannot find module", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @earendil-works/pi-coding-agent@latest" },
+    { text: "Cannot find package", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @earendil-works/pi-coding-agent@latest" }
+  ],
   // #1557 D-1557-WIN-EXE-1: Windows' own text for an exe it cannot run (ERROR_EXE_MACHINE_TYPE_MISMATCH) names the exe path;
   // the package dir in it picks the reinstall: opencode-ai is OpenCode 1.19, @opencode/cli is OpenCode 2.
   opencode: [
@@ -11083,7 +11152,8 @@ function jsonState(n3, text2) {
   if (mine.enabled !== true) return { state: "disabled", workspaceOff: false };
   const hooks = Array.isArray(mine.hookDetails) ? mine.hookDetails : [];
   const own2 = `${AGENT_FLAG} ${n3.bin}`;
-  const hookGate = hooks.some((h2) => isObj5(h2) && typeof h2.command === "string" && h2.command.includes(own2)) ? void 0 : `the installed ${n3.plugin} runs no ${own2} hook; run: ${n3.bin} plugins update ${n3.plugin}`;
+  const update = `${n3.bin} plugins update ${n3.plugin}`;
+  const hookGate = hooks.some((h2) => isObj5(h2) && typeof h2.command === "string" && h2.command.includes(own2)) ? void 0 : { detail: `the installed ${n3.plugin} runs no ${own2} hook; run: ${update}`, fix: update };
   return { state: "enabled", workspaceOff: false, hookGate };
 }
 function unlistedExtension(n3, env, home, out2, status) {
@@ -11247,13 +11317,14 @@ async function nativeResult(row, ctx, apply2) {
   } else res.checks = await verifyRow(nativeRow(row, n3), ctx, listed && (() => ({ check: listed, status: void 0 })));
   if (n3.hookTrust) res.checks = withHookTrust(res.checks, hooks, !!apply2?.dryRun);
   const gate = n3.format === "extension" ? extensionGate(n3, ctx, workspaceOff) : void 0;
-  res.checks = withHookGate(res.checks, gate?.detail);
+  res.checks = withHookGate(res.checks, gate);
   if (n3.format === "json") res.checks = withHookGate(res.checks, hookGate);
   const bad = res.checks.filter((c3) => !c3.ok);
   if (bad.length) {
     res.status = "FAIL";
     res.reason = bad.map((c3) => `${c3.name}: ${c3.detail}`).join("; ");
-    if (bad.length === 1 && gate?.fix) res.fix = gate.fix;
+    const fix = gateFixOf(bad);
+    if (fix) res.fix = fix;
     if (apply2 && !apply2.dryRun && res.changes.length) {
       apply2.run.rollback(row.id, ctx.env);
       res.rolledBack = true;
@@ -11355,11 +11426,11 @@ function trustPluginHooks(row, ctx, apply2, hooks) {
 }
 function extensionGate(n3, ctx, workspaceOff) {
   if (n3.bin === "qwen") {
-    if (workspaceOff && n3.enable) return { detail: `qwen runs no hook: context-mode is disabled for this workspace; run ${n3.bin} ${n3.enable.join(" ")}` };
+    const enable = n3.enable && `${n3.bin} ${n3.enable.join(" ")}`;
+    if (workspaceOff && enable) return { detail: `qwen runs no hook: context-mode is disabled for this workspace; run ${enable}`, fix: enable };
     return qwenHooksGate(ctx.env, ctx.home, ctx.cwd ?? process.cwd(), hostPkgVersion(hostBin(n3.bin, ctx.env).file, QWEN_PKG));
   }
-  const detail = geminiGate(n3, ctx, workspaceOff);
-  return detail === void 0 ? void 0 : { detail };
+  return geminiGate(n3, ctx, workspaceOff);
 }
 function geminiGate(n3, ctx, workspaceOff) {
   if (n3.bin !== "gemini") return void 0;
@@ -11367,14 +11438,22 @@ function geminiGate(n3, ctx, workspaceOff) {
   const version = hostPkgVersion(file, GEMINI_PKG);
   const update = HOST_UPDATE[n3.bin];
   if (version !== void 0 && update && !geminiLoadsExtensionHooks(version)) {
-    return `gemini ${version} runs extension hooks from ${GEMINI_HOOKS_FROM} on: run ${hostUpdateFix(update, file)} (gemini ${version} at ${file})`;
+    const fix = hostUpdateFix(update, file);
+    return { detail: `gemini ${version} runs extension hooks from ${GEMINI_HOOKS_FROM} on: run ${fix} (gemini ${version} at ${file})`, fix };
   }
-  if (workspaceOff && n3.enable) return `gemini lists context-mode disabled for this workspace, so it runs no hook; run ${n3.bin} ${n3.enable.join(" ")} --scope workspace`;
+  if (workspaceOff && n3.enable) {
+    const fix = `${n3.bin} ${n3.enable.join(" ")} --scope workspace`;
+    return { detail: `gemini lists context-mode disabled for this workspace, so it runs no hook; run ${fix}`, fix };
+  }
   return geminiSettingsGate(ctx.env, ctx.home, process.cwd(), version);
 }
-function withHookGate(checks, detail) {
-  if (detail === void 0) return checks;
-  return checks.map((c3) => c3.name === "hook-registered" ? { name: c3.name, ok: false, detail } : c3);
+function withHookGate(checks, gate) {
+  if (gate === void 0) return checks;
+  const { detail, fix } = gate;
+  return checks.map((c3) => c3.name === "hook-registered" ? { name: c3.name, ok: false, detail, ...fix ? { fix } : {} } : c3);
+}
+function gateFixOf(bad) {
+  return bad.length === 1 ? bad[0].fix : void 0;
 }
 var UNTRUSTED_FIX = CODEX_UNTRUSTED_FIX;
 function withHookTrust(checks, hooks, dryRun) {
@@ -11834,7 +11913,7 @@ async function setupRow(row, ctx, run, dryRun, list3 = () => listState(row, ctx)
     res.changes.push(...await enableCopilotHooks(row, ctx, run));
     res.checks = await verifyRow(row, ctx, verifyList);
     const gate = row.nativePlugin?.format === "extension" ? extensionGate(row.nativePlugin, ctx, false) : void 0;
-    res.checks = withHookGate(res.checks, gate?.detail);
+    res.checks = withHookGate(res.checks, gate);
     if (plan.refresh.length) {
       const w = copyWarn(row, ctx.pkgDir, refreshNotes);
       if (w) res.checks = res.checks.map((c3) => c3.name === "copy" ? w : c3);
@@ -11842,7 +11921,7 @@ async function setupRow(row, ctx, run, dryRun, list3 = () => listState(row, ctx)
     const bad = res.checks.filter((c3) => !c3.ok);
     const keep = bad.length === 1 && bad[0].name === "hook-registered" ? fixLineOf(row) : void 0;
     if (keep) return { ...res, status: "FAIL", reason: `${bad[0].name}: ${bad[0].detail}`, fix: keep };
-    if (bad.length === 1) gateFix = gate?.fix;
+    gateFix = gateFixOf(bad);
     if (bad.length) throw new Error(bad.map((c3) => `${c3.name}: ${c3.detail}`).join("; "));
   } catch (e) {
     const fix = fixLineOf(row) ?? gateFix;
@@ -11909,7 +11988,7 @@ async function runDoctor(opts) {
         if (bad.length) {
           res.status = "FAIL";
           res.reason = bad.map((c3) => `${c3.name}: ${c3.detail}`).join("; ");
-          const fix = fixLineOf(row);
+          const fix = fixLineOf(row) ?? gateFixOf(bad);
           if (fix) res.fix = fix;
         }
       }
@@ -12378,6 +12457,12 @@ function channelOf2(version) {
   const pre = version.slice(dash + 1).split(".")[0];
   return pre === "" ? "latest" : pre;
 }
+function npmStep(npm, args, env, timeoutMs) {
+  const r2 = spawnSync6(npm, [...args], { env, encoding: "utf8", shell: process.platform === "win32", windowsHide: true, timeout: timeoutMs });
+  const timedOut = r2.error?.code === "ETIMEDOUT";
+  const why = timedOut ? `did not finish in ${timeoutMs / 1e3} s` : (`${r2.stderr ?? ""}`.trim().split("\n").pop() ?? "") || (r2.error?.message ?? "");
+  return { status: r2.status, stdout: `${r2.stdout ?? ""}`, timedOut, why };
+}
 async function upgrade(ui) {
   const { f: f2 } = ui;
   const npm = process.platform === "win32" ? "npm.cmd" : "npm";
@@ -12404,15 +12489,22 @@ async function upgrade(ui) {
     if (p3.isCancel(ok)) return EXIT_SIGINT;
     if (!ok) return EXIT_OK;
   }
-  const shell = process.platform === "win32";
   progress2(ui, `running ${install}`);
-  const r2 = spawnSync6(npm, ["i", "-g", spec], { env: ui.ctx.env, encoding: "utf8", shell, windowsHide: true });
-  if (r2.status !== 0) {
-    const why = (`${r2.stderr ?? ""}`.trim().split("\n").pop() ?? "") || (r2.error?.message ?? "");
-    err(`FAIL upgrade: ${install} exited ${r2.status ?? "?"}${why ? `: ${why}` : ""}. Fix: ${install}`);
+  const r2 = npmStep(npm, ["i", "-g", spec], ui.ctx.env, NPM_INSTALL_TIMEOUT_MS);
+  if (r2.timedOut) {
+    err(`FAIL upgrade: ${install} ${r2.why}. Fix: ${install}`);
     return EXIT_FAIL;
   }
-  const root = `${spawnSync6(npm, ["root", "-g"], { env: ui.ctx.env, encoding: "utf8", shell, windowsHide: true }).stdout ?? ""}`.trim();
+  if (r2.status !== 0) {
+    err(`FAIL upgrade: ${install} exited ${r2.status ?? "?"}${r2.why ? `: ${r2.why}` : ""}. Fix: ${install}`);
+    return EXIT_FAIL;
+  }
+  const rootStep = npmStep(npm, ["root", "-g"], ui.ctx.env, NPM_ROOT_TIMEOUT_MS);
+  if (rootStep.timedOut) {
+    err(`FAIL upgrade: npm root -g ${rootStep.why} after ${install}. Fix: ${install}`);
+    return EXIT_FAIL;
+  }
+  const root = rootStep.stdout.trim();
   const cli = path16.join(root, "context-mode", "cli.mjs");
   if (!root || !existsSync20(cli)) {
     err(`FAIL upgrade: ${cli} not found after ${install}. Fix: ${install}`);
