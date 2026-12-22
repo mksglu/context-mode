@@ -1,7 +1,8 @@
 # Scheduled checks (impl/13 §14.2). D-WEEKLY-SMOKE-1: the smoke of the published main for both agents, the way
 # release.yml main-smoke runs it (node and the dev install first: smoke.mjs imports @modelcontextprotocol/sdk and the
-# contracts), then the runtime-deps audit. No branch-protection step: GITHUB_TOKEN cannot read it (Administration
-# permission), and main takes the MAIN-ONLY release push (D-MO-1); branch-protection.mjs stays the by-hand tool.
+# contracts), then the audit of the tree the bundle is built from. No branch-protection step: GITHUB_TOKEN cannot
+# read it (Administration permission), and main takes the MAIN-ONLY release push (D-MO-1); branch-protection.mjs
+# stays the by-hand tool.
 name: weekly
 on:
   schedule: [{ cron: "0 4 * * 1" }]
@@ -20,8 +21,9 @@ jobs:
         with: { node-version: "24.15.0" }
       - run: node scripts/ci-install.mjs
         name: dev tooling (npm is dev-only, never shipped; retried, every package proven on disk, D-CI-INSTALL-1)
-      # D-M6-arch-1: runtime deps only.
-      - run: npm audit --omit=dev --audit-level=high
+      # #1630 D-1630-WEEKLY-AUDIT-1: the full tree. Every package is a devDependency that esbuild bundles into the shipped
+      # files, so --omit=dev audited nothing.
+      - run: npm audit --audit-level=high
       - run: node scripts/ci-install.mjs --npm i -g "$CLAUDE_CODE_NPM" @openai/codex
         name: the host CLIs release.yml main-smoke installs (D-CI-HOST-INSTALL-1)
       # The published route: a clone of main (the release commit's built plugins/claude-code and root manifests).

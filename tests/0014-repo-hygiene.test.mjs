@@ -743,12 +743,12 @@ describe("ADR-0013 repo: scheduled workflows", () => {
     assert.ok(!y.includes("check-branch-protection"), "GET branches/main/protection needs the Administration permission");
   });
 
-  test("weekly.yml: npm audit omits dev deps at level high, after the dev install (D-M6-arch-1)", () => {
+  test("weekly.yml: npm audit at level high, after the dev install (D-M6-arch-1, D-1630-WEEKLY-AUDIT-1)", () => {
     const l = lines(read(".github/workflows/weekly.yml"));
     const setup = l.indexOf("- uses: actions/setup-node@v4");
     assert.ok(setup > 0);
     assert.equal(l[setup + 1], 'with: { node-version: "24.15.0" }');
-    const audit = l.indexOf("- run: npm audit --omit=dev --audit-level=high");
+    const audit = l.indexOf("- run: npm audit --audit-level=high");
     assert.ok(audit > l.indexOf("- run: node scripts/ci-install.mjs"), "audit after the install");
     assert.ok(!l.includes("- run: npm install && npm audit --audit-level=high"));
   });
