@@ -1001,6 +1001,27 @@ describe("ADR-0007 call shape on every host", () => {
     await client.close();
   });
 
+  // #1633: the session id guard took "\\" (on POSIX a plain file name character, so a folder named "a\\b" with the
+  // scratchpad layout under it was granted), and a claude-<uid> folder this uid owns but cannot list threw out of the
+  // call (readdirSync), so a path= call outside the project failed with an internal error, not the boundary line.
+  const AS_USER = posixOnly.skip || (process.getuid() === 0 && "a root user lists every folder");
+  test("[#1633] D-1633-SCRATCHPAD-GUARD-1: a session id with a backslash gets no scratchpad, and an unlistable user folder is no scratchpad", { skip: AS_USER }, async (t) => {
+    const s = ccScratch(t, "a\\b", "log.md", "# Log\n");
+    let client = await ccClient(t, s.env);
+    let res = await ccCall(client, "ctx_index", { path: join(s.pad, "log.md") }, [repo]);
+    assert.equal(res.r.isError, true, "a backslash id is never a Claude Code session id: " + res.r.content[0].text);
+    await client.close();
+    const u = ccScratch(t, "sess-1633", "log.md", "# Log\n");
+    const userDir = join(u.tmpRoot, `claude-${process.getuid()}`);
+    chmodSync(userDir, 0o300);
+    t.after(() => chmodSync(userDir, 0o700));
+    client = await ccClient(t, u.env);
+    res = await ccCall(client, "ctx_index", { path: join(u.tmpRoot, "loose.md") }, [repo]);
+    assert.equal(res.r.isError, true, res.r.content[0].text);
+    assert.ok(res.r.content[0].text.includes("OUTSIDE_ROOT") || res.r.content[0].text.includes("outside"), "the boundary line, not an internal error: " + res.r.content[0].text);
+    await client.close();
+  });
+
   // #1491: Claude Code 2.1.337 and later (2.1.346 in the report) can put the scratchpad at
   // <CLAUDE_CODE_TMPDIR or /tmp>/claude-<uid>/s/<12 digits>/scratchpad instead. The 12 digits come from the session id;
   // Claude Code 2.1.337 cli: b8t(sid) = String(sha256(sid.toLowerCase()).readBigUInt64BE() % 10n**12n).padStart(12, "0").
