@@ -164,6 +164,42 @@ describe("ADR-0004 server entry and exit guard", () => {
     assert.ok(C.EXIT_DRAIN_MS < C.EXIT_SIGTERM_MS);
   });
 
+  // #1639: two requests in flight under one id (a multiplexing client) were one entry, so the first reply made the drain
+  // idle and the exit could cut the second reply. #1640: a notification carrying an id (notifications/progress) entered
+  // the set and held the exit the whole EXIT_DRAIN_MS, waiting for a reply notifications never get.
+  test("[#1639 #1640] D-1639-DRAIN-COUNT-1: the drain counts each request with an id, and a notification is never a request", (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { requestDrain } = lifecycle;
+    const calls = [];
+    const d = requestDrain();
+    d.read({ jsonrpc: "2.0", id: 7, method: "tools/call" });
+    d.read({ jsonrpc: "2.0", id: 7, method: "tools/call" });
+    d.whenIdle(() => calls.push("idle-dup"));
+    d.sent({ jsonrpc: "2.0", id: 7, result: {} });
+    assert.deepEqual(calls, [], "one of the two id-7 requests still waits for its reply");
+    d.sent({ jsonrpc: "2.0", id: 7, result: {} });
+    assert.deepEqual(calls, ["idle-dup"]);
+    // a cancel settles one request of the id, not both
+    d.read({ jsonrpc: "2.0", id: 8, method: "tools/call" });
+    d.read({ jsonrpc: "2.0", id: 8, method: "tools/call" });
+    d.read({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 8 } });
+    d.whenIdle(() => calls.push("idle-cancel"));
+    assert.deepEqual(calls, ["idle-dup"]);
+    d.sent({ jsonrpc: "2.0", id: 8, result: {} });
+    assert.deepEqual(calls, ["idle-dup", "idle-cancel"]);
+    // a reply with no request read (or a second reply) never goes below zero
+    d.sent({ jsonrpc: "2.0", id: 8, result: {} });
+    d.read({ jsonrpc: "2.0", id: 9, method: "tools/call" });
+    d.whenIdle(() => calls.push("idle-9"));
+    assert.deepEqual(calls, ["idle-dup", "idle-cancel"], "id 9 still waits");
+    d.sent({ jsonrpc: "2.0", id: 9, result: {} });
+    assert.deepEqual(calls, ["idle-dup", "idle-cancel", "idle-9"]);
+    // #1640: a progress notification with an id is idle at once, no EXIT_DRAIN_MS wait
+    d.read({ jsonrpc: "2.0", id: 5, method: "notifications/progress", params: { progressToken: 1, progress: 1 } });
+    d.whenIdle(() => calls.push("idle-progress"));
+    assert.deepEqual(calls, ["idle-dup", "idle-cancel", "idle-9", "idle-progress"]);
+  });
+
   // D-CR2-SID-1: the MCP server uses the session id the hooks journal under, when the host exposes it.
   test("sessionIdOf: _meta first, then the host session env, then mcp:<serverId>", async () => {
     const { sessionIdOf } = await import("../src/entries/server.ts");
