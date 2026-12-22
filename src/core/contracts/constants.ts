@@ -260,6 +260,10 @@ export const PATHEXT_DEFAULT = ".COM;.EXE;.BAT;.CMD"; // impl/03 §2 step 3: Win
 // and the time one `<alias> --version` run gets (the Store installer stub answers in about 200 ms, a working alias in about 100 ms).
 export const WIN_APP_ALIAS_DIR = "windowsapps";
 export const APP_ALIAS_PROBE_TIMEOUT_MS = 5000;
+// #1634 D-1634-NPM-TIMEOUT-1: the time upgrade gives each npm step, as the gh steps carry 10 s and 60 s. A global install
+// that has not finished in ten minutes is stuck; `npm root -g` reads one config value.
+export const NPM_INSTALL_TIMEOUT_MS = 600_000;
+export const NPM_ROOT_TIMEOUT_MS = 60_000;
 export const FETCH_MAX_HOPS = 5; // impl/03 §6 step 5: redirect hops; one more is FETCH_FAILED
 export const SOURCE_LABEL_MAX_CHARS = 80; // impl/04 §2.3 step 15, §4 step 7: label = "<tool>:" + first line of the code, at most 80 chars
 // D-1337-EXIT-SETTLE-1: appended to a ctx_execute reply when the command exited but a background process still held its output pipes.

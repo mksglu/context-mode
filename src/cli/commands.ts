@@ -15,6 +15,7 @@ import type { AgentId } from "../core/contracts/agents.ts";
 import { dataRootOf, homeDirOf } from "../core/project/config-dir.ts";
 import { formUrl } from "../core/ops/doctor-issue.ts";
 import { formatError } from "../core/contracts/errors.ts";
+import { NPM_INSTALL_TIMEOUT_MS, NPM_ROOT_TIMEOUT_MS } from "../core/contracts/constants.ts";
 import { nodeTooOld } from "../core/hooks/fallback.ts";
 import { bundleVersion, compareVersions } from "../core/ops/doctor-env.ts";
 import { verifySums } from "../core/ops/verify-sums.ts";
@@ -369,6 +370,14 @@ function channelOf(version: string): string {
   return pre === "" ? "latest" : pre;
 }
 
+/** #1634 D-1634-NPM-TIMEOUT-1: one npm step of upgrade, ended at its timeout; `why` is the reason a FAIL line names. */
+export function npmStep(npm: string, args: readonly string[], env: NodeJS.ProcessEnv, timeoutMs: number): { status: number | null; stdout: string; timedOut: boolean; why: string } {
+  const r = spawnSync(npm, [...args], { env, encoding: "utf8", shell: process.platform === "win32", windowsHide: true, timeout: timeoutMs });
+  const timedOut = (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
+  const why = timedOut ? `did not finish in ${timeoutMs / 1000} s` : (`${r.stderr ?? ""}`.trim().split("\n").pop() ?? "") || (r.error?.message ?? "");
+  return { status: r.status, stdout: `${r.stdout ?? ""}`, timedOut, why };
+}
+
 async function upgrade(ui: Ui): Promise<number> {
   const { f } = ui;
   const npm = process.platform === "win32" ? "npm.cmd" : "npm";
@@ -387,15 +396,16 @@ async function upgrade(ui: Ui): Promise<number> {
     if (p.isCancel(ok)) return EXIT_SIGINT;
     if (!ok) return EXIT_OK;
   }
-  const shell = process.platform === "win32";
   progress(ui, `running ${install}`);
-  const r = spawnSync(npm, ["i", "-g", spec], { env: ui.ctx.env, encoding: "utf8", shell, windowsHide: true });
+  const r = npmStep(npm, ["i", "-g", spec], ui.ctx.env, NPM_INSTALL_TIMEOUT_MS);
+  if (r.timedOut) { err(`FAIL upgrade: ${install} ${r.why}. Fix: ${install}`); return EXIT_FAIL; }
   if (r.status !== 0) {
-    const why = (`${r.stderr ?? ""}`.trim().split("\n").pop() ?? "") || (r.error?.message ?? "");
-    err(`FAIL upgrade: ${install} exited ${r.status ?? "?"}${why ? `: ${why}` : ""}. Fix: ${install}`);
+    err(`FAIL upgrade: ${install} exited ${r.status ?? "?"}${r.why ? `: ${r.why}` : ""}. Fix: ${install}`);
     return EXIT_FAIL;
   }
-  const root = `${spawnSync(npm, ["root", "-g"], { env: ui.ctx.env, encoding: "utf8", shell, windowsHide: true }).stdout ?? ""}`.trim();
+  const rootStep = npmStep(npm, ["root", "-g"], ui.ctx.env, NPM_ROOT_TIMEOUT_MS);
+  if (rootStep.timedOut) { err(`FAIL upgrade: npm root -g ${rootStep.why} after ${install}. Fix: ${install}`); return EXIT_FAIL; }
+  const root = rootStep.stdout.trim();
   const cli = path.join(root, "context-mode", "cli.mjs");
   if (!root || !existsSync(cli)) {
     err(`FAIL upgrade: ${cli} not found after ${install}. Fix: ${install}`);
