@@ -1,7 +1,7 @@
 // DEVIATIONS D-WIN-ATOMIC-1. The one place that replaces a file by rename. On Windows a rename over a file that
 // another process holds open (the host watching settings.json, antivirus, an indexer) fails with EPERM/EBUSY/EACCES;
 // the hold is short, so retry a few times, then fail with the file name and what to close.
-import { chmodSync, lstatSync, mkdirSync, readlinkSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants as fsConstants, lstatSync, mkdirSync, readlinkSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { ATOMIC_RENAME_BUSY_CODES, ATOMIC_RENAME_DELAY_MS, ATOMIC_RENAME_RETRIES, ATOMIC_TMP_MARK, ATOMIC_TMP_PREFIX } from "../contracts/constants.ts";
@@ -11,7 +11,12 @@ export interface AtomicOptions {
   rename?: (from: string, to: string) => void;
   unlink?: (file: string) => void;
   sleep?: (ms: number) => void;
+  write?: (file: string, text: string) => void;
+  /** #1627: whether the user owns and can write `dir` (a test seam; the default asks the file system). */
+  dirAccess?: (dir: string) => DirAccess;
 }
+
+export interface DirAccess { owned: boolean; writable: boolean }
 
 function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -43,19 +48,44 @@ export function unlinkWithRetry(file: string, opts: AtomicOptions = {}): void {
     try { unlink(file); return; } catch (e) {
       if (errCode(e) === "ENOENT") return;
       const busy = win && ATOMIC_RENAME_BUSY_CODES.includes(errCode(e) ?? "");
-      if (!busy || attempt >= ATOMIC_RENAME_RETRIES) throw replaceFailure(file, e);
+      if (!busy || attempt >= ATOMIC_RENAME_RETRIES) throw replaceFailure(file, e, opts);
       sleep(ATOMIC_RENAME_DELAY_MS);
     }
   }
 }
 
-/** The error for a failed replace of `file`: names the file and, for a "file in use" code, what to close. */
-export function replaceFailure(file: string, e: unknown): Error {
-  const busy = ATOMIC_RENAME_BUSY_CODES.includes(errCode(e) ?? "");
+/** The error for a failed replace of `file`: names the file and, for a Windows "file in use" code, what to close.
+ *  #1627 D-1627-ATOMIC-EACCES-1: on macOS and Linux an EACCES is a dir the user cannot write (the tmp file and the rename
+ *  both write the dir), never a program holding the file, so the fix names the dir and the command for it. */
+export function replaceFailure(file: string, e: unknown, opts: AtomicOptions = {}): Error {
+  const code = errCode(e) ?? "";
   const cause = (e as Error).message;
-  return new Error(busy
-    ? `Could not replace ${file}: ${cause}. Fix: close the program using ${file}, then re-run`
-    : `Could not write ${file}: ${cause}. Fix: check the path and its permissions, then re-run`, { cause: e });
+  const win = (opts.platform ?? process.platform) === "win32";
+  const access = !win && code === EACCES ? (opts.dirAccess ?? dirAccessOf)(path.dirname(landingFile(file))) : undefined;
+  if (access === undefined && ATOMIC_RENAME_BUSY_CODES.includes(code)) {
+    return new Error(`Could not replace ${file}: ${cause}. Fix: close the program using ${file}, then re-run`, { cause: e });
+  }
+  const dir = path.dirname(landingFile(file));
+  const fix = access === undefined || access.writable ? "check the path and its permissions"
+    : access.owned ? `${dir} is not writable; run: chmod u+w ${dir}`
+    : `${dir} is owned by another user; run: sudo chown -R "$(id -un)" ${dir}`;
+  return new Error(`Could not write ${file}: ${cause}. Fix: ${fix}, then re-run`, { cause: e });
+}
+
+const EACCES = "EACCES";
+/** The user's own access to `dir`. A dir that cannot be read counts as writable: the fix line stays the general one. */
+function dirAccessOf(dir: string): DirAccess {
+  try {
+    const owned = process.getuid === undefined || statSync(dir).uid === process.getuid();
+    try {
+      accessSync(dir, fsConstants.W_OK);
+      return { owned, writable: true };
+    } catch {
+      return { owned, writable: false };
+    }
+  } catch {
+    return { owned: true, writable: true };
+  }
 }
 
 /** Remove a leftover file (the tmp file, or a file a failed first write created) after a failed write. A tmp file the host or a scanner still holds must not hide the
@@ -97,11 +127,11 @@ export function atomicWriteFile(file: string, text: string, opts: AtomicOptions 
     // a new file: the default mode
   }
   try {
-    writeFileSync(tmp, text);
+    (opts.write ?? writeFileSync)(tmp, text);
     if (mode !== undefined) chmodSync(tmp, mode);
     renameWithRetry(tmp, target, opts);
   } catch (e) {
     removeTmpFile(tmp, opts);
-    throw replaceFailure(file, e);
+    throw replaceFailure(file, e, opts);
   }
 }

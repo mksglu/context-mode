@@ -59,12 +59,12 @@ function writeWithRollback(file: string, text: string, write: HostFileWriter, at
     renameWithRetry(tmp, file, atomic);
   } catch (err) {
     removeTmpFile(tmp, atomic);
-    if (!had) { removeTmpFile(file, atomic); throw replaceFailure(file, err); }
+    if (!had) { removeTmpFile(file, atomic); throw replaceFailure(file, err, atomic); }
     try { renameWithRetry(trash, file, atomic); } catch (restoreErr) {
       // D-WIN-ATOMIC-5: the host holds the file; the original stays in the trash copy, so say where it is.
-      throw new Error(`${replaceFailure(file, err).message}. The original is kept at ${trash}`, { cause: restoreErr });
+      throw new Error(`${replaceFailure(file, err, atomic).message}. The original is kept at ${trash}`, { cause: restoreErr });
     }
-    throw replaceFailure(file, err);
+    throw replaceFailure(file, err, atomic);
   }
   // The new file is in place. A held trash copy is a leftover, not a failed write.
   try { unlinkWithRetry(trash, atomic); } catch { /* leftover backup copy; the next run overwrites it */ }

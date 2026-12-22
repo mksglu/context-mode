@@ -287,13 +287,14 @@ describe("ADR-0019 host config (concurrent blocks)", { concurrency: CONC }, () =
       const file = path.join(cfg, "opencode.jsonc");
       writeFileSync(file, "{}");
       chmodSync(cfg, 0o555);
-      t.after(() => chmodSync(cfg, 0o755));
-      assert.throws(() => atomicWriteFile(file, "{\"x\":1}"), (e) => {
-        assert.ok(e.message.startsWith(`Could not write ${file}: EACCES`), e.message);
-        assert.equal(e.message.includes("close the program"), false, e.message);
-        assert.ok(e.message.endsWith(`Fix: ${cfg} is not writable; run: chmod u+w ${cfg}, then re-run`), e.message);
-        return true;
-      });
+      try {
+        assert.throws(() => atomicWriteFile(file, "{\"x\":1}"), (e) => {
+          assert.ok(e.message.startsWith(`Could not write ${file}: EACCES`), e.message);
+          assert.equal(e.message.includes("close the program"), false, e.message);
+          assert.ok(e.message.endsWith(`Fix: ${cfg} is not writable; run: chmod u+w ${cfg}, then re-run`), e.message);
+          return true;
+        });
+      } finally { chmodSync(cfg, 0o755); }
       assert.equal(readFileSync(file, "utf8"), "{}", "the old file is kept");
     });
 
