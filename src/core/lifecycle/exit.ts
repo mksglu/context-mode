@@ -18,24 +18,38 @@ export interface RequestDrain {
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 
+/** #1639 #1640 D-1639-DRAIN-COUNT-1: requests are counted per id (a client may have two in flight under one id), and a
+ *  notification (method notifications/...) is never one, id or no id: no reply ever comes for it. */
+const NOTIFICATION_PREFIX = "notifications/";
+
 export function requestDrain(): RequestDrain {
-  const open = new Set<unknown>();
+  const open = new Map<unknown, number>();
+  let pending = 0;
   let waiting: (() => void) | undefined;
   const settle = (id: unknown): void => {
-    open.delete(id);
-    if (waiting !== undefined && open.size === 0) waiting();
+    const n = open.get(id);
+    if (n === undefined) return;
+    if (n > 1) open.set(id, n - 1);
+    else open.delete(id);
+    pending -= 1;
+    if (waiting !== undefined && pending === 0) waiting();
   };
   return {
     read(m) {
       if (!isObj(m) || typeof m.method !== "string") return;
-      if ("id" in m) open.add(m.id);
-      else if (m.method === CANCELLED && isObj(m.params)) settle(m.params.requestId);
+      if (m.method.startsWith(NOTIFICATION_PREFIX)) {
+        if (m.method === CANCELLED && isObj(m.params)) settle(m.params.requestId);
+        return;
+      }
+      if (!("id" in m)) return;
+      open.set(m.id, (open.get(m.id) ?? 0) + 1);
+      pending += 1;
     },
     sent(m) {
       if (isObj(m) && !("method" in m) && "id" in m) settle(m.id);
     },
     whenIdle(done) {
-      if (open.size === 0) return done();
+      if (pending === 0) return done();
       let fired = false;
       const once = (): void => {
         if (fired) return;
