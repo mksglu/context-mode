@@ -20,6 +20,8 @@ import { journalWriter } from "../core/journal/writer.ts";
 import { installExitGuard, requestDrain, type RequestDrain } from "../core/lifecycle/exit.ts";
 import { resolveConfigDir } from "../core/project/config-dir.ts";
 import { resolveProject, resolveProjectFrom } from "../core/project/resolve.ts";
+import { ownBundleDir } from "../core/ops/bundle-dir.ts";
+import { bundleVersion } from "../core/ops/doctor-env.ts";
 import { unsupportedHostOf } from "../core/ops/unsupported-host.ts";
 import { retentionPlan, sweepDeadProjects } from "../core/store/cleanup.ts";
 import { closeDb, openDb } from "../core/store/db.ts";
@@ -34,12 +36,17 @@ import { isEntry } from "./is-entry.ts";
 export { INSTRUCTIONS };
 
 // §5 step 1a-1d. Re-run per call (Assumption A3); no clientInfo read.
+// #1641 D-1641-AGENT-ONCE-1: an unknown value is reported once per process, not on every call.
+const reportedAgents = new Set<string>();
 function resolveAgent(argv: readonly string[], env: NodeJS.ProcessEnv): AgentId | undefined {
   let afterFlag = false;
   for (const arg of argv) {
     if (afterFlag) {
       const known = AGENT_IDS.find((a) => a === arg);
-      if (known === undefined) console.error("context-mode: unknown --agent " + arg);
+      if (known === undefined && !reportedAgents.has(arg)) {
+        reportedAgents.add(arg);
+        console.error("context-mode: unknown --agent " + arg);
+      }
       return known;
     }
     afterFlag = arg === "--agent";
@@ -47,6 +54,15 @@ function resolveAgent(argv: readonly string[], env: NodeJS.ProcessEnv): AgentId 
   if (env.CLAUDE_PROJECT_DIR !== undefined) return "claude-code";
   return undefined; // §5 step 1c-1d: a spawn-cwd agent also passes --agent at install; else unresolved
 }
+
+// #1642 D-1642-SERVER-VERSION-1: serverInfo names the installed version, the one in the bundle's own package.json (as
+// ctx_doctor D1 reads it); "dev" only where there is none. Read once, at the first initialize.
+let ownVersion: string | undefined;
+function serverVersion(): string {
+  ownVersion ??= bundleVersion(ownBundleDir()) ?? SERVER_DEV_VERSION;
+  return ownVersion;
+}
+const SERVER_DEV_VERSION = "dev";
 
 // §5 step 2a: compare dotted versions as numbers, not strings (numeric collation, no parsing).
 const NUMERIC = new Intl.Collator("en", { numeric: true });
@@ -498,7 +514,7 @@ export async function startServer(argv: string[], env: NodeJS.ProcessEnv): Promi
   // and server/discover (2026-07-28) answer from the same INSTRUCTIONS bytes (ADR-0007 d3, GS9).
   function createServer(): McpServer {
     const server = new McpServer(
-      { name: SERVER_KEY, version: "dev" }, // DEVIATIONS: no version constant in contracts yet
+      { name: SERVER_KEY, version: serverVersion() }, // #1642 D-1642-SERVER-VERSION-1
       {
         instructions: INSTRUCTIONS,
         capabilities: { experimental: { [CODEX_SANDBOX_STATE_META]: {} } },
