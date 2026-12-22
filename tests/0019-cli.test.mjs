@@ -235,6 +235,20 @@ describe("ADR-0019 cli", () => {
       assert.match(b.stderr, /--agents needs a value/);
     });
 
+    // #1634 D-1634-AGENTS-EMPTY-1: an --agents value that names no agent (",", " , ") is a usage error, as an unknown
+    // name is; never "No agents found" with exit 0, which a script reads as success. Nothing is written.
+    test("[#1634] D-1634-AGENTS-EMPTY-1: --agents with no agent name in it is a usage error (2) that names the flag", (t) => {
+      const s = sandbox(t);
+      const before = snapshot(s.home);
+      for (const [cmd, v] of [["doctor", ","], ["setup", " , "], ["upgrade", ",,"]]) {
+        const r = run(s, [cmd, "--yes", "--agents", v]);
+        assert.equal(r.status, 2, `${cmd} --agents "${v}": ${r.stdout}${r.stderr}`);
+        assert.ok(r.stderr.includes("--agents names no agent."), r.stderr);
+        assert.equal(r.stdout.includes("No agents found"), false, r.stdout);
+      }
+      assert.deepEqual(snapshot(s.home), before);
+    });
+
     test("[D-UNSUPPORTED-HOSTS-1] cli/setup: every unsupported host name gets the clear line, exit 2, nothing written; unknown names list the supported agents", (t) => {
       const s = sandbox(t);
       const before = snapshot(s.home);
