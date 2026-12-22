@@ -97,6 +97,8 @@ export function parseFlags(cmd: Command, argv: readonly string[]): Flags {
         break;
       case "--agents": {
         const ids = value!.split(",").map((s) => s.trim()).filter(Boolean);
+        // #1634 D-1634-AGENTS-EMPTY-1: a list with no name in it is a usage error, as an unknown name is.
+        if (ids.length === 0) throw new UsageError(`--agents names no agent. ${SUPPORTED_AGENTS_LINE}`);
         for (const id of ids) {
           if (!(AGENT_IDS as readonly string[]).includes(id)) throw badAgent(id);
         }
