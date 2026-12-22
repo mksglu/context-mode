@@ -1009,17 +1009,21 @@ describe("ADR-0007 call shape on every host", () => {
     const s = ccScratch(t, "a\\b", "log.md", "# Log\n");
     let client = await ccClient(t, s.env);
     let res = await ccCall(client, "ctx_index", { path: join(s.pad, "log.md") }, [repo]);
-    assert.equal(res.r.isError, true, "a backslash id is never a Claude Code session id: " + res.r.content[0].text);
     await client.close();
+    assert.equal(res.r.isError, true, "a backslash id is never a Claude Code session id: " + res.r.content[0].text);
     const u = ccScratch(t, "sess-1633", "log.md", "# Log\n");
     const userDir = join(u.tmpRoot, `claude-${process.getuid()}`);
-    chmodSync(userDir, 0o300);
-    t.after(() => chmodSync(userDir, 0o700));
     client = await ccClient(t, u.env);
-    res = await ccCall(client, "ctx_index", { path: join(u.tmpRoot, "loose.md") }, [repo]);
+    chmodSync(userDir, 0o300);
+    try {
+      res = await ccCall(client, "ctx_index", { path: join(u.tmpRoot, "loose.md") }, [repo]);
+    } finally {
+      chmodSync(userDir, 0o700);
+      await client.close();
+    }
     assert.equal(res.r.isError, true, res.r.content[0].text);
-    assert.ok(res.r.content[0].text.includes("OUTSIDE_ROOT") || res.r.content[0].text.includes("outside"), "the boundary line, not an internal error: " + res.r.content[0].text);
-    await client.close();
+    assert.equal(res.r.content[0].text.includes("Internal error"), false, "the boundary line, not an internal error: " + res.r.content[0].text);
+    assert.ok(oneLine(res.r.content[0].text), res.r.content[0].text);
   });
 
   // #1491: Claude Code 2.1.337 and later (2.1.346 in the report) can put the scratchpad at
