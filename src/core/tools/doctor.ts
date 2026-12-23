@@ -8,7 +8,7 @@ import { z } from "zod/v4";
 import { getAdapter } from "../../adapters/table.ts";
 import {
   D5_LAST_HOOK_ERROR, D5_PAST_HOOK_ERROR, DOCTOR_CHECK_ORDER, DOCTOR_DOCS_LABEL, DOCTOR_DOCS_LINK, DOCTOR_LABEL, OWNER_PID_EXT, OWNERS_DIR_NAME,
-  NATIVE_INSTALL, OMP_LIST_COMMAND, PI_LIST_COMMAND, PROJECTS_DIR_NAME, REPORT_ENV_ENUMS, BUNDLE_SHA, D1_REGISTRY_URL, DOCTOR_GIT_TIMEOUT_MS, REPORT_CAP, REPORT_SOURCE_LABEL,
+  NATIVE_INSTALL, OMP_LIST_COMMAND, PI_LIST_COMMAND, PROJECTS_DIR_NAME, REPORT_ENV_ENUMS, BUNDLE_SHA, DOCTOR_GIT_TIMEOUT_MS, REPORT_CAP, REPORT_SOURCE_LABEL,
 } from "../contracts/constants.ts";
 import { CtxError } from "../contracts/errors.ts";
 import type {
@@ -18,7 +18,7 @@ import { ownBundleDir } from "../ops/bundle-dir.ts";
 import { checkDoubleFire, checkHostConfig, checkV1Leftovers, ompInfoLines, replaceTriggerInfoLines } from "../ops/doctor-config.ts";
 import { checkDb, checkIndex } from "../ops/doctor-db.ts";
 import type { DbCheck } from "../ops/doctor-db.ts";
-import { bundleVersion, checkMcp, checkMode, checkNode, checkProject, checkRuntimes, checkShell, checkVersion, needsProjectRow, noProjectRow, projectOrMissing } from "../ops/doctor-env.ts";
+import { bundleVersion, npmRegistryUrl, checkMcp, checkMode, checkNode, checkProject, checkRuntimes, checkShell, checkVersion, needsProjectRow, noProjectRow, projectOrMissing } from "../ops/doctor-env.ts";
 import { checkHookRoundTrip } from "../ops/doctor-hook.ts";
 import { lastHookError } from "../hooks/fallback.ts";
 import { healD8, healOrphan } from "../ops/db-heal.ts";
@@ -128,7 +128,7 @@ export async function runDoctorChecks(ctx: ToolContext, adapter: AdapterRow, hos
   let integrityFailed = false;
   let orphan: DbCheck["orphan"] = [];
   const checks: Record<DoctorCheckId, () => DoctorRow | Promise<DoctorRow>> = {
-    D1: () => checkVersion({ bundleSha: BUNDLE_SHA, version: bundleVersion(host.bundleDir), registryUrl: D1_REGISTRY_URL, timeoutMs: DOCTOR_GIT_TIMEOUT_MS, env: buildChildEnv(env), cwd: project.worktree, signal: ctx.signal, updateCommand: d1UpdateCommand(adapter.id, env, other, ctx.hostMajor, host.bundleDir) }),
+    D1: () => checkVersion({ bundleSha: BUNDLE_SHA, version: bundleVersion(host.bundleDir), ...d1Registry(env), timeoutMs: DOCTOR_GIT_TIMEOUT_MS, env: buildChildEnv(env), cwd: project.worktree, signal: ctx.signal, updateCommand: d1UpdateCommand(adapter.id, env, other, ctx.hostMajor, host.bundleDir) }),
     D2: () => checkNode({ nodeVersion: process.version, bunVersion: process.versions.bun, pathNode: { cwd: process.cwd(), env: buildChildEnv(env), signal: ctx.signal, timeoutMs: DOCTOR_GIT_TIMEOUT_MS } }),
     D3: () => other !== undefined ? unsupportedRow("D3", other) : checkHostConfig(adapter, env, project.worktree), // D-UNSUPPORTED-HOSTS-1
     D4: () => checkV1Leftovers(adapter.id, requireHomeDir(env), { project: project.worktree, piAgentDir: piAgentDirOf(env, requireHomeDir(env)), claudeDir: claudeDirOf(env, requireHomeDir(env)), codexDir: codexDirOf(env, requireHomeDir(env)), geminiDir: geminiDirOf(env, requireHomeDir(env)), copilotDir: copilotDirOf(env, requireHomeDir(env)), kiroDir: kiroDirOf(env, requireHomeDir(env)), opencodeDir: opencodeDirOf(env, requireHomeDir(env)), opencodeCacheDir: opencodeCacheDirOf(env, requireHomeDir(env)) }),
@@ -165,6 +165,12 @@ export async function runDoctorChecks(ctx: ToolContext, adapter: AdapterRow, hos
 }
 
 /** #1556 D-1556-SPAWN-DIR-1: the dir that names the host: the project, or the spawn cwd when no project resolved. */
+/** #1645 D-1645-NPM-REGISTRY-1: D1 reads the dist-tags of the registry npm installs from (env, user and global npmrc). */
+function d1Registry(env: NodeJS.ProcessEnv): { registryUrl: string; registryHost?: string } {
+  const r = npmRegistryUrl(env, homeDirOf(env) ?? "");
+  return r.host === undefined ? { registryUrl: r.url } : { registryUrl: r.url, registryHost: r.host };
+}
+
 function spawnDirOf(ctx: ToolContext): string {
   const p = projectOrMissing(ctx);
   return "project" in p ? p.project.worktree : process.cwd();
@@ -177,7 +183,7 @@ async function noProjectRows(ctx: ToolContext, adapter: AdapterRow, host: Doctor
   const other = adapter.installMode === "in-process" ? undefined : unsupportedHostOf({ clientName: ctx.clientInfo?.name, bundleDir: host.bundleDir, worktree: spawnDirOf(ctx), env });
   const wait = (id: DoctorCheckId) => () => needsProjectRow(id);
   const checks: Record<DoctorCheckId, () => DoctorRow | Promise<DoctorRow>> = {
-    D1: () => checkVersion({ bundleSha: BUNDLE_SHA, version: bundleVersion(host.bundleDir), registryUrl: D1_REGISTRY_URL, timeoutMs: DOCTOR_GIT_TIMEOUT_MS, env: buildChildEnv(env), cwd: process.cwd(), signal: ctx.signal, updateCommand: d1UpdateCommand(adapter.id, env, other, ctx.hostMajor, host.bundleDir) }),
+    D1: () => checkVersion({ bundleSha: BUNDLE_SHA, version: bundleVersion(host.bundleDir), ...d1Registry(env), timeoutMs: DOCTOR_GIT_TIMEOUT_MS, env: buildChildEnv(env), cwd: process.cwd(), signal: ctx.signal, updateCommand: d1UpdateCommand(adapter.id, env, other, ctx.hostMajor, host.bundleDir) }),
     D2: () => checkNode({ nodeVersion: process.version, bunVersion: process.versions.bun, pathNode: { cwd: process.cwd(), env: buildChildEnv(env), signal: ctx.signal, timeoutMs: DOCTOR_GIT_TIMEOUT_MS } }),
     D3: other !== undefined ? () => unsupportedRow("D3", other) : wait("D3"),
     D4: () => checkV1Leftovers(adapter.id, requireHomeDir(env), { piAgentDir: piAgentDirOf(env, requireHomeDir(env)), claudeDir: claudeDirOf(env, requireHomeDir(env)), codexDir: codexDirOf(env, requireHomeDir(env)), geminiDir: geminiDirOf(env, requireHomeDir(env)), copilotDir: copilotDirOf(env, requireHomeDir(env)), kiroDir: kiroDirOf(env, requireHomeDir(env)), opencodeDir: opencodeDirOf(env, requireHomeDir(env)), opencodeCacheDir: opencodeCacheDirOf(env, requireHomeDir(env)) }),

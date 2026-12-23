@@ -718,7 +718,15 @@ export const RELEASE_TAG_PATTERN = "v*"; // release tags: v1.0.169, v2.0.0-next.
 export const RELEASE_TAG_REF_PREFIX = "refs/tags/v"; // ls-remote ref of a release tag; the rest is the version
 export const D1_GIT_CHECK_FIX = `git ls-remote --tags --refs ${RELEASE_REPO_URL} "${RELEASE_TAG_PATTERN}"`; // UNKNOWN: check by hand
 export const D1_NPM_CHECK_FIX = "npm view context-mode dist-tags"; // UNKNOWN with git missing: check by hand
-export const D1_REGISTRY_URL = "https://registry.npmjs.org/-/package/context-mode/dist-tags"; // {"latest":..,"next":..}
+// #1645 D-1645-NPM-REGISTRY-1: D1 asks the registry npm installs from: npm_config_registry, then `registry=` in the user
+// .npmrc, then in the global npmrc (<prefix>/etc/npmrc); registry.npmjs.org when none sets one.
+export const NPM_DEFAULT_REGISTRY = "https://registry.npmjs.org/";
+export const D1_DIST_TAGS_PATH = "-/package/context-mode/dist-tags"; // {"latest":..,"next":..}, under the registry URL
+export const D1_REGISTRY_URL = NPM_DEFAULT_REGISTRY + D1_DIST_TAGS_PATH;
+export const NPMRC_FILE = ".npmrc";
+export const NPM_GLOBAL_RC: readonly string[] = Object.freeze(["etc", "npmrc"]); // under the npm prefix
+export const D1_NPM_CAUSE_HEAD = "npm registry"; // every npm cause starts with it; a configured registry adds its host after it
+export function D1_SOURCE_NPM_AT(host: string): string { return `npm (${host})`; }
 export const D1_PRERELEASE_SEP = "-"; // 2.0.0-next.26: the text after "-" up to "." is the dist-tag
 export const D1_DEFAULT_TAG = "latest"; // a version with no prerelease part
 export const GIT_LS_REMOTE = "ls-remote"; // git ls-remote --tags --refs <RELEASE_REPO_URL> v*

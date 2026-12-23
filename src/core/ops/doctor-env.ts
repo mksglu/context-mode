@@ -3,10 +3,11 @@
 // Spec: impl/07 §5 D1 D2 D6 D7 D10, ADR-0010; DEVIATIONS D-M5-arch-3, D-M5-arch-5, D-M5-C2-1, D-M5-U1-6, D-M5-D1-1,
 // D-DOCTOR-D1-TAGS-1.
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { isAbsolute, join, relative } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import {
   D1_CAUSE_JOIN, D1_DEFAULT_TAG, D1_DEV_BUILD_DETAIL, D1_GIT_CANCEL, D1_GIT_CHECK_FIX, D1_GIT_EXIT, D1_GIT_MISSING, D1_GIT_NO_START,
   D1_GIT_NO_TAG, D1_GIT_TIMEOUT, D1_LATEST_AHEAD, D1_LATEST_PASS, D1_LATEST_UNKNOWN, D1_LATEST_UPDATE, D1_NO_VERSION, D1_NPM_CHECK_FIX,
+  D1_DIST_TAGS_PATH, D1_NPM_CAUSE_HEAD, D1_SOURCE_NPM_AT, NPM_DEFAULT_REGISTRY, NPM_GLOBAL_RC, NPMRC_FILE, D1_REGISTRY_URL,
   D1_NPM_ERROR, D1_NPM_HTTP, D1_NPM_NO_TAG, D1_NPM_TIMEOUT, D1_PACKAGE_FILE, D1_PREFIX, D1_PRERELEASE_SEP, D1_SOURCE_NPM, D1_SOURCE_TAGS,
   D10_DETAIL, D10_PERMISSION_DETAIL, D10_RULES_SKIPPED_DETAIL, D10_RULES_SKIPPED_FIX, D10_PERMISSION_FIX, D10_PERMISSION_MISSING_DETAIL, D11_PASS_DETAIL, D11_POSIX_DETAIL, D11_POSIX_FIX, D11_RUNTIME_DETAIL, D11_RUNTIME_FIX, D11_WIN_DETAIL, D11_WIN_FIX, D2_BUN_DETAIL, D2_NODE_DETAIL, D2_NODE_FIX, D2_PATH_NODE_DETAIL,
   D2_SQLITE_DETAIL, D2_SQLITE_FIX, D4_REASON_JOIN, D6_IN_PROCESS_DETAIL, D6_UNKNOWN_DETAIL, D7_DETAIL, D7_FIX, D7_NO_PROJECT_DETAIL, DOCTOR_FIX_UPGRADE, DOCTOR_NEEDS_PROJECT_DETAIL,
@@ -36,7 +37,8 @@ function warn(id: DoctorCheckId, detail: string, fixCommand: string): DoctorRow 
 export interface VersionInput {
   bundleSha: string | undefined; // BUNDLE_SHA; undefined in dev/test builds (D-M5-arch-5)
   version: string | undefined;   // the installed version from <bundleDir>/package.json (bundleVersion)
-  registryUrl: string;           // D1_REGISTRY_URL; read first (D-DOCTOR-D1-TAGS-1)
+  registryUrl: string;           // npmRegistryUrl().url (D1_REGISTRY_URL by default); read first (D-DOCTOR-D1-TAGS-1)
+  registryHost?: string;         // #1645: the host of a configured registry, named in the row; undefined for registry.npmjs.org
   timeoutMs: number;             // DOCTOR_GIT_TIMEOUT_MS; one limit for the registry read and for git (each)
   env: Record<string, string>;   // live env: PATH finds git, HOME for its config
   cwd: string;
@@ -93,16 +95,80 @@ export function fetchCause(err: unknown, timeoutMs: number): string {
 }
 
 // The latest version of the channel from the npm registry dist-tags (D-PRIVACY-NET-1 lists it).
-async function npmLatest(url: string, tag: string, signal: AbortSignal, timeoutMs: number): Promise<Latest> {
+async function npmLatest(url: string, tag: string, signal: AbortSignal, timeoutMs: number, host: string | undefined): Promise<Latest> {
+  // #1645: a configured registry is named in its cause ("npm registry <host> answered HTTP 401").
+  const named = (cause: string): string => host === undefined || !cause.startsWith(D1_NPM_CAUSE_HEAD) ? cause : `${D1_NPM_CAUSE_HEAD} ${host}${cause.slice(D1_NPM_CAUSE_HEAD.length)}`;
   try {
     const res = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) });
-    if (!res.ok) return { ok: false, cause: D1_NPM_HTTP(res.status) };
+    if (!res.ok) return { ok: false, cause: named(D1_NPM_HTTP(res.status)) };
     const body: unknown = await res.json();
     const v = typeof body === "object" && body !== null ? (body as Record<string, unknown>)[tag] : undefined;
-    return typeof v === "string" && v !== "" ? { ok: true, version: v } : { ok: false, cause: D1_NPM_NO_TAG(tag) };
+    return typeof v === "string" && v !== "" ? { ok: true, version: v } : { ok: false, cause: named(D1_NPM_NO_TAG(tag)) };
   } catch (err) {
-    return { ok: false, cause: fetchCause(err, timeoutMs) };
+    return { ok: false, cause: named(fetchCause(err, timeoutMs)) };
   }
+}
+
+/** #1645: an npm config value from the env; npm reads npm_config_<name> in any case. */
+function npmEnvConfig(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const want = `npm_config_${name}`;
+  for (const [k, v] of Object.entries(env)) if (k.toLowerCase() === want && typeof v === "string" && v !== "") return v;
+  return undefined;
+}
+
+/** #1645: ${NAME} (and ${NAME?}) in an .npmrc value reads the env, as npm does. */
+function expandNpmrc(value: string, env: NodeJS.ProcessEnv): string {
+  let out = "";
+  let i = 0;
+  for (;;) {
+    const at = value.indexOf("${", i);
+    const end = at < 0 ? -1 : value.indexOf("}", at + 2);
+    if (end < 0) return out + value.slice(i);
+    const name = value.slice(at + 2, end);
+    out += value.slice(i, at) + (env[name.endsWith("?") ? name.slice(0, -1) : name] ?? "");
+    i = end + 1;
+  }
+}
+
+/** #1645: the last top-level `key=value` of an ini file (npmrc): comments and [section] keys skipped; undefined when
+ *  the file or the key is missing. */
+function npmrcValue(file: string, key: string, env: NodeJS.ProcessEnv): string | undefined {
+  let text: string;
+  try { text = readFileSync(file, "utf8"); } catch { return undefined; }
+  let found: string | undefined;
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (line === "" || line.startsWith(";") || line.startsWith("#")) continue;
+    if (line.startsWith("[")) break; // the keys after a section header belong to it
+    const eq = line.indexOf("=");
+    if (eq < 0 || line.slice(0, eq).trim() !== key) continue;
+    let v = line.slice(eq + 1).trim();
+    if (v.length >= 2 && (v[0] === '"' || v[0] === "'") && v.endsWith(v[0])) v = v.slice(1, -1);
+    found = expandNpmrc(v, env);
+  }
+  return found === "" ? undefined : found;
+}
+
+/** #1645 D-1645-NPM-REGISTRY-1: the dist-tags URL of the registry npm installs from, and its host when it is not
+ *  registry.npmjs.org. npm's order: the env, the user .npmrc (npm_config_userconfig), the global npmrc
+ *  (npm_config_globalconfig, else <prefix>/etc/npmrc; prefix from the env, the user .npmrc, else the node install).
+ *  Credentials in the URL are cut off: they are never sent by this read and never printed. Reads two small files. */
+export function npmRegistryUrl(env: NodeJS.ProcessEnv, home: string, execPath: string = process.execPath, platform: NodeJS.Platform = process.platform): { url: string; host?: string } {
+  const userRc = npmEnvConfig(env, "userconfig") ?? join(home, NPMRC_FILE);
+  const prefix = npmEnvConfig(env, "prefix") ?? npmrcValue(userRc, "prefix", env) ?? (platform === "win32" ? dirname(execPath) : dirname(dirname(execPath)));
+  const globalRc = npmEnvConfig(env, "globalconfig") ?? join(prefix, ...NPM_GLOBAL_RC);
+  const configured = npmEnvConfig(env, "registry") ?? npmrcValue(userRc, "registry", env) ?? npmrcValue(globalRc, "registry", env);
+  if (configured === undefined) return { url: D1_REGISTRY_URL };
+  let u: URL;
+  try { u = new URL(configured); } catch { return { url: D1_REGISTRY_URL }; }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return { url: D1_REGISTRY_URL };
+  u.username = "";
+  u.password = "";
+  u.search = "";
+  u.hash = "";
+  if (!u.pathname.endsWith("/")) u.pathname += "/";
+  if (u.href === NPM_DEFAULT_REGISTRY) return { url: D1_REGISTRY_URL };
+  return { url: u.href + D1_DIST_TAGS_PATH, host: u.host };
 }
 
 export interface ParsedVersion {
@@ -184,8 +250,8 @@ export async function checkVersion(i: VersionInput): Promise<DoctorRow> {
   const tag = channelOf(i.version);
   const update = i.updateCommand ?? DOCTOR_FIX_UPGRADE;
   const git = findRuntime(GIT_BIN, i.env); // found before the first await: a sync PATH lookup, read only if npm fails
-  const npm = await npmLatest(i.registryUrl, tag, i.signal, i.timeoutMs);
-  if (npm.ok) return versionRow(head, i.version, tag, D1_SOURCE_NPM, npm.version, "", update);
+  const npm = await npmLatest(i.registryUrl, tag, i.signal, i.timeoutMs, i.registryHost);
+  if (npm.ok) return versionRow(head, i.version, tag, i.registryHost === undefined ? D1_SOURCE_NPM : D1_SOURCE_NPM_AT(i.registryHost), npm.version, "", update);
   let cause = D1_GIT_MISSING;
   if (git !== null) {
     const r = await runProcess([git, GIT_LS_REMOTE, ...GIT_LS_REMOTE_TAG_ARGS, RELEASE_REPO_URL, RELEASE_TAG_PATTERN], {

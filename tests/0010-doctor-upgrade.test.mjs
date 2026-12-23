@@ -1079,7 +1079,7 @@ describe("ADR-0010 doctor D1, D2, D6, D7: version, node, mcp, mode, project", { 
 
   const posix = process.platform !== "win32";
   const run = (env, bundleSha, o = {}) => checkVersion({
-    bundleSha, version: "version" in o ? o.version : VER, registryUrl: o.registryUrl ?? DEAD_REGISTRY, timeoutMs: o.timeoutMs ?? 10000,
+    bundleSha, version: "version" in o ? o.version : VER, registryUrl: o.registryUrl ?? DEAD_REGISTRY, registryHost: o.registryHost, timeoutMs: o.timeoutMs ?? 10000,
     env, cwd: env.HOME ?? tmpdir(), signal: new AbortController().signal,
   });
 
@@ -1121,27 +1121,27 @@ describe("ADR-0010 doctor D1, D2, D6, D7: version, node, mcp, mode, project", { 
     const host = `127.0.0.1:${server.address().port}`;
     const exec = path.join(tmp(t), "bin", "node"); // global npmrc at <prefix>/etc/npmrc: none here
     const home = tmp(t);
-    assert.equal(npmRegistryUrl({}, home, exec), C.D1_REGISTRY_URL, "no config: registry.npmjs.org");
+    assert.deepEqual(npmRegistryUrl({}, home, exec), { url: C.D1_REGISTRY_URL }, "no config: registry.npmjs.org, no host named");
     writeFileSync(path.join(home, ".npmrc"), [
       "; company mirror", "# comment", `registry = "http://secret-user:secret-pass@${host}/npm"`, "[section]", "registry=http://127.0.0.1:9/no/", "",
     ].join("\n"));
-    const url = npmRegistryUrl({}, home, exec);
-    assert.equal(url, `http://${host}/npm/-/package/context-mode/dist-tags`, "user .npmrc, a slash added, credentials cut off");
+    const reg = npmRegistryUrl({}, home, exec);
+    const url = `http://${host}/npm/-/package/context-mode/dist-tags`;
+    assert.deepEqual(reg, { url, host }, "user .npmrc, a slash added, credentials cut off");
     const env = fakeGit(t, tagsGit(["v2.0.0-next.99"]));
-    const row = await run(env, SHA_A, { registryUrl: url });
+    const row = await run(env, SHA_A, { registryUrl: reg.url, registryHost: reg.host });
     assert.deepEqual(row, { id: "D1", label: "version", status: "PASS", detail: `${HEAD}latest next on npm (${host})` });
     assert.equal(existsSync(path.join(env.HOME, "git-argv")), false, "the mirror answered: no git");
     assert.ok(!JSON.stringify(row).includes("secret"), "no credentials in the row");
-    process.env.CM_T1645_MIRROR = `http://${host}/npm/`;
-    t.after(() => { delete process.env.CM_T1645_MIRROR; });
     writeFileSync(path.join(home, ".npmrc"), "registry=${CM_T1645_MIRROR}\n");
-    assert.equal(npmRegistryUrl(process.env, home, exec), url, "${VAR} in .npmrc reads the env");
-    assert.equal(npmRegistryUrl({ NPM_CONFIG_REGISTRY: `http://${host}/other/` }, home, exec), `http://${host}/other/-/package/context-mode/dist-tags`, "the env wins over .npmrc");
+    assert.deepEqual(npmRegistryUrl({ CM_T1645_MIRROR: `http://${host}/npm/` }, home, exec), reg, "${VAR} in .npmrc reads the env");
+    assert.equal(npmRegistryUrl({ NPM_CONFIG_REGISTRY: `http://${host}/other/` }, home, exec).url, `http://${host}/other/-/package/context-mode/dist-tags`, "the env wins over .npmrc");
+    assert.deepEqual(npmRegistryUrl({ npm_config_registry: "https://registry.npmjs.org" }, home, exec), { url: C.D1_REGISTRY_URL }, "the default registry set by hand names no host");
     const etc = path.join(tmp(t), "etc");
     mkdirSync(etc);
     writeFileSync(path.join(etc, "npmrc"), `registry=http://${host}/npm/\n`);
-    assert.equal(npmRegistryUrl({}, tmp(t), path.join(path.dirname(etc), "bin", "node")), url, "the global npmrc at <prefix>/etc/npmrc");
-    const failed = await run(noGit(t), SHA_A, { registryUrl: `http://${host}/gone/-/package/context-mode/dist-tags` });
+    assert.deepEqual(npmRegistryUrl({}, tmp(t), path.join(path.dirname(etc), "bin", "node")), reg, "the global npmrc at <prefix>/etc/npmrc");
+    const failed = await run(noGit(t), SHA_A, { registryUrl: `http://${host}/gone/-/package/context-mode/dist-tags`, registryHost: host });
     assert.ok(failed.detail.includes(`npm registry ${host} answered HTTP 404`), failed.detail);
   });
 
