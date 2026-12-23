@@ -12,6 +12,7 @@ import { AGENT_IDS, type AgentId } from "../core/contracts/agents.ts";
 import {
   HOST_PID_ENV, HOST_SESSION_ENV, HOST_SESSION_META, INTERNAL_ERROR_LINE, NODE_MIN, OWNER_STOP_EXT, OWNERS_DIR_NAME, PROJECTS_DIR_NAME, RUN_SESSION_PREFIX, SERVER_KEY, TOOLS_TTL_MS,
   UPGRADE_STOP_DELAY_MS, DOCTOR_TOOL_NAME, JOURNAL_SKIPPED_LINE, JOURNAL_REPLY_WAIT_MS, ROOTS_TIMEOUT_MS, VSCODE_WORKSPACE_VAR, WORKSPACE_FOLDER_FLAG,
+  COPILOT_SESSION_CWD_ENV,
 } from "../core/contracts/constants.ts";
 import { CtxError } from "../core/contracts/errors.ts";
 import type { DbHandle, ProjectContext, ToolContext, ToolReply } from "../core/contracts/types.ts";
@@ -312,6 +313,12 @@ export function workspaceCwdOf(meta: Record<string, unknown> | undefined, spawnC
   return realOrSame(spawnCwd) === realOrSame(dirname(script)) ? "" : spawnCwd;
 }
 
+/** D-1646-COPILOT-SESSION-CWD-1 (#1646): Copilot CLI starts a plugin's server in the plugin dir with no roots and no
+ *  workspace in _meta; the session folder is COPILOT_SESSION_CWD. Only that host, only when the spawn cwd was the bundle. */
+export function sessionCwdOf(agent: AgentId | undefined, env: NodeJS.ProcessEnv, cwd: string): string {
+  return cwd === "" && agent === "copilot-cli" ? (env[COPILOT_SESSION_CWD_ENV] ?? "") : cwd;
+}
+
 // §5 step 7d: one line to the client, the stack to stderr only.
 function errorReply(err: unknown): ToolReply {
   if (err instanceof CtxError) return { text: err.toLine(), isError: true, sandboxBytes: 0 };
@@ -430,7 +437,7 @@ export async function startServer(argv: string[], env: NodeJS.ProcessEnv): Promi
       };
       // §5 step 6a, 7a: resolved lazily, at most once per call, never cached across calls.
       let cwd: string | undefined;
-      const cwdOf = (): string => (cwd ??= workspaceCwdOf(meta, process.cwd(), process.argv[1]));
+      const cwdOf = (): string => (cwd ??= sessionCwdOf(agent, env, workspaceCwdOf(meta, process.cwd(), process.argv[1])));
       // D-1529-PI-SERVER-CWD-1 (#1529): pi and omp declare pi:ctx.cwd; on the MCP route the dir the server works in is
       // that ctx.cwd (the one source the hook path passes too). "" (the bundle dir) stays missing: NO_PROJECT.
       const piSource = agent !== undefined && getAdapter(agent).projectSource === "pi:ctx.cwd";
