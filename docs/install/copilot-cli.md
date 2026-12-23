@@ -54,7 +54,7 @@ It puts each touched file back. To remove the package too, see [Uninstall](./REA
 
 - `disableAllHooks: true` in `~/.copilot/settings.json` turns off every hook. Setup does not change it; setup and doctor FAIL and name it. Set it to false.
 - Doctor check `hook-enabled` needs `copilot` on PATH. Without it, or with a copilot that gives no hook list, the check is a WARN.
-- The plugin install does not work yet: the release branch has no `marketplace.json` for Copilot.
+- The plugin route (`copilot plugin marketplace add mksglu/context-mode`, then `copilot plugin install context-mode@context-mode`) runs the server and the hooks as copilot-cli from the release after 2.2.24 (D-1646-COPILOT-MARKET-1); 2.2.24 and older run it as claude-code. It does not write the skills or clear `disabledHooks`; setup does.
 - The shipped `hooks/copilot-cli.json` is a template: the writer fills the path; do not copy hooks/copilot-cli.json by hand.
 
 ## Report a problem
