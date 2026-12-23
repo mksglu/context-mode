@@ -236,6 +236,30 @@ function zcodePlugin(row: AdapterRow, version: string): [string, JsonObject][] {
   ];
 }
 
+// #1646 D-1646-COPILOT-MARKET-1: Copilot CLI reads the first of .plugin/plugin.json, plugin.json,
+// .github/plugin/plugin.json, .claude-plugin/plugin.json (docs.github.com cli-plugin-reference). Without its own,
+// `copilot plugin install context-mode@context-mode` loaded the Claude Code manifest: the server and every hook ran as
+// claude-code, and each PostToolUse failed to decode (Copilot sends tool_result, Claude Code tool_response). This one sits
+// at .github/plugin/, the one path of the four that Copilot CLI reads and VS Code (plugin.json, .plugin/, .claude-plugin/)
+// and Claude Code (.claude-plugin/) do not. Its hooks file is named here, so Copilot never falls back to hooks/hooks.json
+// (Gemini's). ${CLAUDE_PLUGIN_ROOT}: the root token Copilot CLI expands in plugin hook commands and MCP args on macOS,
+// Linux and Windows (#1646 report; 1.0.129 also sets it in the server env).
+const COPILOT_PLUGIN_DIR = ".github/plugin";
+const COPILOT_PLUGIN_ROOT = "${CLAUDE_PLUGIN_ROOT}";
+function copilotPlugin(row: AdapterRow, version: string): [string, JsonObject][] {
+  const hookCmd: JsonObject = { type: "command", command: [NODE_COMMAND, '"' + COPILOT_PLUGIN_ROOT + "/" + HOOK_BUNDLE + '"', AGENT_FLAG, row.id].join(" ") };
+  const hooks: JsonObject = {};
+  for (const [, native] of events(row)) hooks[native] = [{ ...hookCmd, timeoutSec: seconds(row) }];
+  return [
+    [COPILOT_PLUGIN_DIR + "/plugin.json", {
+      name: SERVER_KEY, version, description: devMeta().description, author: author(),
+      mcpServers: { [SERVER_KEY]: { command: NODE_COMMAND, args: [COPILOT_PLUGIN_ROOT + "/" + SERVER_BUNDLE, AGENT_FLAG, row.id] } },
+      hooks: "./" + COPILOT_PLUGIN_DIR + "/hooks.json",
+    }],
+    [COPILOT_PLUGIN_DIR + "/hooks.json", { version: 1, hooks }],
+  ];
+}
+
 // #1574 D-1574-OMP-MARKET-1: OMP reads .omp-plugin/plugin.json before .claude-plugin/plugin.json for a Marketplace plugin's
 // MCP servers (OMP 19.8.6 discovery/claude-plugins.ts resolvePluginMCPConfig). Our OMP tools come from the omp.extensions
 // extension, so this manifest declares no server: `omp plugin install context-mode@context-mode` loads one ctx_* set,
@@ -258,7 +282,7 @@ const NODE_ENGINE = ">=" + NODE_MIN; // D1, the runtime check constant (D-PKG-ME
 // D1 "files = the release tree": every top-level name build.mjs writes, except package.json (npm always packs it).
 // build.mjs assertOutTree fails the build when the real tree and this list differ.
 export const OUT_FILES: readonly string[] = [
-  ".claude-plugin", CODEX_PLUGIN_DIR, OMP_PLUGIN_DIR, ZCODE_PLUGIN_DIR, CLI_BUNDLE, "codex", "copilot", "fixtures", "gemini-extension.json", HOOK_BUNDLE, HOOKS_DIR, "omp", "opencode", "pi",
+  ".claude-plugin", CODEX_PLUGIN_DIR, ".github", OMP_PLUGIN_DIR, ZCODE_PLUGIN_DIR, CLI_BUNDLE, "codex", "copilot", "fixtures", "gemini-extension.json", HOOK_BUNDLE, HOOKS_DIR, "omp", "opencode", "pi",
   "qwen-extension.json", "run.mjs", "search.mjs", SERVER_BUNDLE, "skills", RELEASE_SUMS_FILE, "README.md", "LICENSE", // D-NPM-README-1
 ].slice().sort();
 // D-RN-REPO-1: npm provenance rejects a publish (E422) unless repository.url names the source repo. This is the
@@ -344,6 +368,7 @@ export function generateManifests(outDir: string, version: string = DEV_VERSION,
     if (row.id === "codex") files.push(...codexPlugin(row, version));
     if (row.id === "zcode") files.push(...zcodePlugin(row, version));
     if (row.id === "omp") files.push(ompPlugin(version));
+    if (row.id === "copilot-cli") files.push(...copilotPlugin(row, version));
     const shape = HOOK_SHAPES[row.id];
     if (shape !== null) files.push([hookFile(row), shape(row)]);
   }

@@ -264,6 +264,8 @@ describe("ADR-0018 build: manifests", () => {
     ".codex-plugin/hooks.json", // ADR-0023 D-NI-CODEX-1
     ".codex-plugin/mcp.json",
     ".codex-plugin/plugin.json",
+    ".github/plugin/hooks.json", // #1646 D-1646-COPILOT-MARKET-1
+    ".github/plugin/plugin.json",
     ".omp-plugin/plugin.json", // #1574 D-1574-OMP-MARKET-1
     ".zcode-plugin/hooks.json", // D-R44-ZCODE-PLUGIN-1
     ".zcode-plugin/plugin.json",
@@ -487,7 +489,7 @@ describe("ADR-0018 build: manifests", () => {
   // name, version, bin, type, engines, files and pi (Pi reads "pi".extensions from the package dir); no dependencies,
   // no scripts, no private.
   const D1_FILES = [
-    ".claude-plugin", ".codex-plugin", ".omp-plugin", ".zcode-plugin", "LICENSE", "README.md", "SHA256SUMS", "cli.mjs", "codex", "copilot", "fixtures", "gemini-extension.json", "hook.mjs", "hooks",
+    ".claude-plugin", ".codex-plugin", ".github", ".omp-plugin", ".zcode-plugin", "LICENSE", "README.md", "SHA256SUMS", "cli.mjs", "codex", "copilot", "fixtures", "gemini-extension.json", "hook.mjs", "hooks",
     "omp", "opencode", "pi", "qwen-extension.json", "run.mjs", "search.mjs", "server.mjs", "skills",
   ];
   test("package.json is the D1 npm shape: name, version, bin, type, engines, files, pi (extensions, skills)", (t) => {
