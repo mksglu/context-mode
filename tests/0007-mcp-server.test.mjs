@@ -1208,6 +1208,32 @@ describe("ADR-0007 call shape on every host", () => {
     await client.close();
   });
 
+  // #1646 D-1646-COPILOT-SESSION-CWD-1: Copilot CLI (1.0.129, probed live) starts a plugin's MCP server in the plugin dir
+  // (cwd ${PLUGIN_ROOT}), lists no roots and sends no workspace in _meta; the session's folder is the env var
+  // COPILOT_SESSION_CWD. A copilot-cli server spawned in its own bundle dir takes that folder as the project; without it
+  // the bundle dir is still never a project (NO_PROJECT).
+  test("[#1646] D-1646-COPILOT-SESSION-CWD-1: copilot-cli started in its bundle dir takes COPILOT_SESSION_CWD as the project", { timeout: 60000 }, async (t) => {
+    const work = join(root, "ws-1646");
+    mkdirSync(work);
+    execFileSync("git", ["init", "-q", work]);
+    writeFileSync(join(work, "notes-1646.md"), "# Notes\nthe workspace file of #1646\n");
+    const base = { HOME: root, USERPROFILE: root, PATH: process.env.PATH ?? "" };
+    const client = spawnBundle(join(bundleDir, "server.mjs"), { ...base, COPILOT_SESSION_CWD: work }, ["--agent", "copilot-cli"], { cwd: bundleDir });
+    t.after(() => client.kill());
+    await hello1529(client, "copilot-cli");
+    const idx = await client.request("tools/call", { name: "ctx_index", arguments: { path: "notes-1646.md" } });
+    assert.notEqual(idx.isError, true, idx.content[0].text);
+    const doc = await client.request("tools/call", { name: "ctx_doctor", arguments: {} });
+    assert.ok(doc.content[0].text.includes("| D7 project and worktree | PASS |"), doc.content[0].text);
+    await client.close();
+    const bare = spawnBundle(join(bundleDir, "server.mjs"), base, ["--agent", "copilot-cli"], { cwd: bundleDir });
+    t.after(() => bare.kill());
+    await hello1529(bare, "copilot-cli");
+    const none = await bare.request("tools/call", { name: "ctx_index", arguments: { content: "one line", source: "t-1646" } });
+    assert.equal(none.content[0].text, ERROR_TEXT.NO_PROJECT.replace("<kind>", "arg:--agent+cwd"), "no session folder: still no project");
+    await bare.close();
+  });
+
   // D-WIN-EXIT-1 (CI runs 48820781929, 48527793063: "bundle did not exit in 2000ms" on windows-latest). The trace of all 31
   // red probe runs: stdin EOF, then shutdown's closeDb ran PRAGMA wal_checkpoint(PASSIVE) and the last-connection close,
   // each a sync fsync on the main thread; a throttled runner disk took 0.38-4.9 s, past GP9 "exit < 2 s"
