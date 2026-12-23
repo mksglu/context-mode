@@ -1104,6 +1104,47 @@ describe("ADR-0010 doctor D1, D2, D6, D7: version, node, mcp, mode, project", { 
     assert.equal(readFileSync(path.join(env.HOME, "git-argv"), "utf8"), "ls-remote --tags --refs https://github.com/mksglu/context-mode.git v*\n");
   });
 
+  // #1645 D-1645-NPM-REGISTRY-1: npm installs through the registry it is configured with (npm_config_registry, then the
+  // user .npmrc, then the global npmrc); behind a mirror registry.npmjs.org may be blocked (ENOTCONN). D1 asks that
+  // registry's dist-tags, names its host, and never prints credentials from the URL.
+  test("[#1645] D-1645-NPM-REGISTRY-1: D1 asks the registry npm is configured with, from the env or .npmrc, and names its host", { skip: !posix }, async (t) => {
+    const { npmRegistryUrl } = await import("../src/core/ops/doctor-env.ts");
+    const asked = [];
+    const server = createServer((req, res) => {
+      asked.push(`${req.url} ${req.headers.authorization ?? ""}`);
+      const ok = req.url === "/npm/-/package/context-mode/dist-tags";
+      res.writeHead(ok ? 200 : 404, { "content-type": "application/json" });
+      res.end(JSON.stringify(ok ? { latest: "1.0.169", next: VER } : {}));
+    });
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    t.after(() => server.close());
+    const host = `127.0.0.1:${server.address().port}`;
+    const exec = path.join(tmp(t), "bin", "node"); // global npmrc at <prefix>/etc/npmrc: none here
+    const home = tmp(t);
+    assert.equal(npmRegistryUrl({}, home, exec), C.D1_REGISTRY_URL, "no config: registry.npmjs.org");
+    writeFileSync(path.join(home, ".npmrc"), [
+      "; company mirror", "# comment", `registry = "http://secret-user:secret-pass@${host}/npm"`, "[section]", "registry=http://127.0.0.1:9/no/", "",
+    ].join("\n"));
+    const url = npmRegistryUrl({}, home, exec);
+    assert.equal(url, `http://${host}/npm/-/package/context-mode/dist-tags`, "user .npmrc, a slash added, credentials cut off");
+    const env = fakeGit(t, tagsGit(["v2.0.0-next.99"]));
+    const row = await run(env, SHA_A, { registryUrl: url });
+    assert.deepEqual(row, { id: "D1", label: "version", status: "PASS", detail: `${HEAD}latest next on npm (${host})` });
+    assert.equal(existsSync(path.join(env.HOME, "git-argv")), false, "the mirror answered: no git");
+    assert.ok(!JSON.stringify(row).includes("secret"), "no credentials in the row");
+    process.env.CM_T1645_MIRROR = `http://${host}/npm/`;
+    t.after(() => { delete process.env.CM_T1645_MIRROR; });
+    writeFileSync(path.join(home, ".npmrc"), "registry=${CM_T1645_MIRROR}\n");
+    assert.equal(npmRegistryUrl(process.env, home, exec), url, "${VAR} in .npmrc reads the env");
+    assert.equal(npmRegistryUrl({ NPM_CONFIG_REGISTRY: `http://${host}/other/` }, home, exec), `http://${host}/other/-/package/context-mode/dist-tags`, "the env wins over .npmrc");
+    const etc = path.join(tmp(t), "etc");
+    mkdirSync(etc);
+    writeFileSync(path.join(etc, "npmrc"), `registry=http://${host}/npm/\n`);
+    assert.equal(npmRegistryUrl({}, tmp(t), path.join(path.dirname(etc), "bin", "node")), url, "the global npmrc at <prefix>/etc/npmrc");
+    const failed = await run(noGit(t), SHA_A, { registryUrl: `http://${host}/gone/-/package/context-mode/dist-tags` });
+    assert.ok(failed.detail.includes(`npm registry ${host} answered HTTP 404`), failed.detail);
+  });
+
   test("[M5] doctor-env/D1-npm-same-version-is-PASS-and-git-is-not-started", { skip: !posix }, async (t) => {
     const env = fakeGit(t, tagsGit(["v2.0.0-next.27"]));
     const row = await run(env, SHA_A, { registryUrl: await registry(t, 200, { latest: "1.0.169", next: VER }) });
