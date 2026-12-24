@@ -354,6 +354,10 @@ Only called for `PreToolUse`; `hooks/dispatch.ts` (module `hooks`) is the only c
         deny (`kind:"http"`).
       - `argv0` lowercased is `gradlew`, `gradle`, `mvnw`, `mvn`, `sbt` (word-boundary already guaranteed by the
         lexer's token split) → deny (`kind:"build"`).
+      - D-1647-WIN-LAUNCHER-1: in these name checks (and the curl/wget file check and the bounded-sink check),
+        `argv0` is compared as `toolName(argv0)`: lower case, the last part of a path (`/`, or `\` in a quoted
+        Windows path), and no Windows launcher extension (`.com`, `.exe`, `.bat`, `.cmd`), so `mvn.cmd`,
+        `gradlew.bat` and `curl.exe` are the same commands.
       - none of the above for any command → continue.
    d. If no command denied: if the full command is "structurally bounded" (DECISIONS-r9 E4; its single top-level
       pipeline has no `op`/`io` tokens at all and `argv0` is one of: `pwd`, `whoami`, `uname`, `id`, `realpath`,
