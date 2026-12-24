@@ -16,7 +16,7 @@ import {
 } from "../contracts/constants.ts";
 import type { AdapterRow, CanonicalHookEvent, Decision, DenyKind, SimpleCommand, ProjectContext } from "../contracts/types.ts";
 import { dumpRunsThenReplaces, hasReplace } from "../../adapters/table.ts";
-import { parseShell } from "./parse.ts";
+import { parseShell, toolName } from "./parse.ts";
 import { psDumpFiles } from "./powershell.ts";
 import { isScriptCall, isSubagentCall } from "./subagent.ts";
 import { unwrap } from "./unwrap.ts";
@@ -286,7 +286,7 @@ function bash(ev: CanonicalHookEvent, row: AdapterRow, input: Record<string, unk
 
 /** 5c, in the §6.1 order: curl/wget, inline HTTP, build tool. */
 function denyKind(c: SimpleCommand): DenyKind | null {
-  const name = c.argv0.toLowerCase();
+  const name = toolName(c.argv0); // D-1647-WIN-LAUNCHER-1
   if (has(CURL_COMMANDS, name) && bodyReachesOutput(name as "curl" | "wget", c)) return "curl";
   if (inlineHttp(c.raw)) return "http";
   if (has(BUILD_COMMANDS, name)) return "build";

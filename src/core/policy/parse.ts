@@ -3,7 +3,7 @@
 // DEVIATIONS D-M3-E1-1 (process substitution parses), -3 (if/while/until/for bodies, depth count, assignment
 // carriers), -4 (redirect forms), -5 (bounded sink marks the whole pipeline; head -c N needs N <= OUTPUT_CAP).
 // parseShell never throws.
-import { JQ_WHITELIST, MAX_NEST_DEPTH, OUTPUT_CAP } from "../contracts/constants.ts";
+import { JQ_WHITELIST, MAX_NEST_DEPTH, OUTPUT_CAP, PATHEXT_DEFAULT } from "../contracts/constants.ts";
 import type { ParseErrorConstruct, ParseResult, SimpleCommand, Token } from "../contracts/types.ts";
 import { dequote, isAssignment, scan, substitutions } from "./lexer.ts";
 
@@ -36,6 +36,10 @@ const OPT = "-";
 const LONG_OPT = "--";
 const OPT_VALUE = "=";
 const PATH_SEP = "/";
+const WIN_PATH_SEP = "\\";
+const EXT_SEP = ".";
+const PATHEXT_SEP = ";";
+const LAUNCHER_EXTS: readonly string[] = PATHEXT_DEFAULT.toLowerCase().split(PATHEXT_SEP); // .com .exe .bat .cmd
 const OUTPUT_FLAGS: Readonly<Record<string, { short: string; long: string }>> = Object.freeze({
   curl: { short: "o", long: "--output" },
   wget: { short: "O", long: "--output-document" },
@@ -63,9 +67,19 @@ export function baseName(word: string): string {
   return k >= 0 && k < word.length - 1 ? word.slice(k + 1) : word;
 }
 
+/** D-1647-WIN-LAUNCHER-1 (#1647): the tool an argv0 names, for the rule tables: lower case, the last part of a path
+ *  (a quoted Windows path keeps its backslashes), and no Windows launcher extension (mvn.cmd, gradlew.bat, curl.exe). */
+export function toolName(argv0: string): string {
+  let name = argv0.toLowerCase();
+  const k = Math.max(name.lastIndexOf(PATH_SEP), name.lastIndexOf(WIN_PATH_SEP));
+  if (k >= 0 && k < name.length - 1) name = name.slice(k + 1);
+  const dot = name.lastIndexOf(EXT_SEP);
+  return dot > 0 && LAUNCHER_EXTS.includes(name.slice(dot)) ? name.slice(0, dot) : name;
+}
+
 /** impl/08 §2.3 step 5, argv0 part: curl -o / wget -O (also clustered, `--opt=v`) to a word that is not stdout. */
 export function writesFile(argv0: string, args: readonly string[]): boolean {
-  const flag = OUTPUT_FLAGS[argv0.toLowerCase()];
+  const flag = OUTPUT_FLAGS[toolName(argv0)];
   if (flag === undefined) return false;
   for (let k = 0; k < args.length; k++) {
     const a = args[k];
@@ -132,7 +146,7 @@ export function jqWhitelisted(filter: string): boolean {
 
 /** impl/08 §2.3 step 6: argv0 is head -c N, wc, grep -c, or jq with one whitelisted filter. */
 function isBoundedSink(c: SimpleCommand): boolean {
-  const name = c.argv0.toLowerCase();
+  const name = toolName(c.argv0);
   if (name === SINK.wc) return true;
   if (name === SINK.head) return headBounded(c.args);
   if (name === SINK.grep) return grepCounts(c.args);
