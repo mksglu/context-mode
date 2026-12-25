@@ -624,7 +624,9 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
     writeFileSync(proj, content);
     const bash = (command, id) => cc({ hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command }, tool_use_id: "toolu_1648_" + id,
       tool_response: { stdout: content, stderr: "", interrupted: false, isImage: false } });
-    const whole = [["cat " + ref, "a"], ["cat '" + ref + "'", "b"], ["cd " + dir + " && cat SKILL.md", "c"], ["cat ~/.claude/skills/demo-1648/SKILL.md", "d"]];
+    // An unquoted word is read the shell's way, so a "\\" in it is an escape: on Windows the command names the path with "/".
+    const word = (p) => p.split(sep).join("/");
+    const whole = [["cat " + word(ref), "a"], ["cat '" + ref + "'", "b"], ["cd " + word(dir) + " && cat SKILL.md", "c"], ["cat ~/.claude/skills/demo-1648/SKILL.md", "d"]];
     for (const [command, id] of whole) assert.equal(parsed(await handleHook("claude-code", bash(command, id), env)), null, command);
     const replaced = [["cat " + proj, "e"], ["cat " + ref + " && cat " + proj, "f"], ["cat " + ref + " " + proj, "g"], ["cat " + ref + " | sort", "h"],
       ["grep -r rule " + join(root, ".claude"), "i"], ["cat " + ref + "; echo $(cat " + proj + ")", "j"], ["cat $(echo " + proj + ")", "k"]];
