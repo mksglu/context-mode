@@ -509,6 +509,56 @@ process.stdout.write(JSON.stringify({ loaded, out }));
     // A ".." step through the link reads dotfiles/skills/outside.md on disk, which is not an own file: it still replaces.
     assert.ok(read("dotdot", [root, ".claude", "skills", "python3", "..", "outside.md"].join(path.sep)).includes("updatedToolOutput"), "a .. step through the link still replaces");
   });
+
+  // ADR-0008 Q5 / D-SEC-READ-MATCH-1, D-SEC-RULE-FILES-1, D-SEC-SHELL-1, D-SEC-WEBFETCH-1: the built hook applies the user's
+  // rules the way Claude Code reads them: a link to a denied file, managed settings, the started folder's settings,
+  // `/path` from the settings root, `[...]` classes, a bare tool name, the shell forms that run a denied command, a run.mjs
+  // call, PowerShell rules and WebFetch rules on ctx_index(url).
+  test("[M6] GP3/user-rules-as-claude-code-reads-them: links, managed and started-folder settings, shell forms, run.mjs, PowerShell and WebFetch rules", { skip: process.platform === "win32" ? "symlinks need a privilege on Windows" : false }, (t) => {
+    const root = mkdtempSync(path.join(tmpdir(), "cm-gp3-rules-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const home = path.join(root, "home");
+    const repo = path.join(root, "repo");
+    const pkg = path.join(repo, "packages", "app");
+    const managed = path.join(root, "managed");
+    for (const d of [path.join(home, ".claude"), path.join(repo, ".claude"), path.join(pkg, ".claude"), path.join(repo, "secret"), path.join(managed, "managed-settings.d")]) mkdirSync(d, { recursive: true });
+    execFileSync("git", ["init", "-q", repo]);
+    writeFileSync(path.join(repo, "secret", "key.txt"), "k\n");
+    writeFileSync(path.join(repo, "top.txt"), "t\n");
+    symlinkSync("secret", path.join(repo, "aliasdir"));
+    const put = (file, permissions) => writeFileSync(file, JSON.stringify({ permissions }));
+    put(path.join(home, ".claude", "settings.json"), { deny: ["Bash(rm:*)", "PowerShell(Remove-Item:*)", "WebFetch(domain:blocked.test)", "Read(./secret/**)", "Read(key[0-9].pem)"] });
+    put(path.join(repo, ".claude", "settings.json"), { deny: ["Read(/top.txt)"] });
+    put(path.join(pkg, ".claude", "settings.json"), { deny: ["Bash(touch:*)"] });
+    put(path.join(managed, "managed-settings.d", "10-org.json"), { deny: ["Bash(shred:*)"] });
+    const MCP = "mcp__plugin_context-mode_context-mode__";
+    const decision = (tool_name, tool_input, extra = {}) => {
+      const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, CLAUDE_PROJECT_DIR: repo, CM_MANAGED_SETTINGS_DIR: managed, ...extra };
+      const payload = { session_id: "gp3-rules", cwd: env.CLAUDE_PROJECT_DIR, hook_event_name: "PreToolUse", tool_name, tool_input };
+      const r = spawnSync(process.execPath, [HOOK_BUNDLE, "--agent", "claude-code"], { input: JSON.stringify(payload), cwd: env.CLAUDE_PROJECT_DIR, env, encoding: "utf8" });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout === "" ? "allow" : JSON.parse(r.stdout).hookSpecificOutput?.permissionDecision ?? "allow";
+    };
+    const sh = (code) => decision(MCP + "ctx_execute", { language: "shell", code });
+    assert.equal(decision("Read", { file_path: path.join(repo, "aliasdir", "key.txt") }), "deny", "S0: a link to a denied file");
+    assert.equal(decision("Read", { file_path: path.join(repo, "top.txt") }), "deny", "H3: /top.txt from the project settings root");
+    assert.equal(decision("Read", { file_path: path.join(repo, "key7.pem") }), "deny", "L3: a [...] class");
+    assert.equal(decision("Read", { file_path: path.join(repo, "keyx.pem") }), "allow");
+    assert.equal(sh("shred -u a"), "deny", "H1: a managed settings drop-in");
+    assert.equal(sh("touch a"), "allow", "the package's rule is not read from the repo root");
+    assert.equal(decision(MCP + "ctx_execute", { language: "shell", code: "touch a" }, { CLAUDE_PROJECT_DIR: pkg }), "deny", "H2: the started folder's settings");
+    for (const code of ["exec rm -f x", "eval 'rm -f x'", "echo 'rm -f x' | sh", "bash <<< 'rm -f x'", "$'\\x72m' -f x", "X=rm; $X -f x", "find . -exec rm {} ;", "git -c alias.x='!rm -f x' x"]) {
+      assert.equal(sh(code), "deny", "M2: " + code);
+    }
+    assert.equal(sh("echo fine"), "allow");
+    const b64 = (x) => Buffer.from(x, "utf8").toString("base64url");
+    assert.equal(decision("Bash", { command: "node /x/run.mjs " + b64("rm -f x") + " " + b64("[]") }), "deny", "M5: the command a run.mjs call carries");
+    assert.equal(decision(MCP + "ctx_execute", { language: "powershell", code: "Remove-Item -Recurse x" }), "deny", "L6: a PowerShell rule");
+    assert.equal(decision(MCP + "ctx_index", { url: "https://api.blocked.test/x" }), "deny", "H4: a WebFetch domain rule");
+    assert.equal(decision(MCP + "ctx_index", { url: "https://open.test/x" }), "allow");
+    put(path.join(home, ".claude", "settings.json"), { deny: ["WebFetch"] });
+    assert.equal(decision(MCP + "ctx_index", { url: "https://open.test/x" }), "deny", "L1: the bare tool name is every call");
+  });
 }
 
 // GP3: hook CPU budget and async PostToolUse

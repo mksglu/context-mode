@@ -3,7 +3,7 @@
 // Golden recall@5 per type fixed to DECISIONS-r7 values (BM25+RRF k=60, no MMR).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, mkdirSync, writeFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, mkdirSync, writeFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
@@ -713,4 +713,67 @@ test("[M5] GP5/call-row-language-code-line: an OpenCode ctx_execute call row nam
   const bundlePath = path.join(path.resolve(__dirname, "..", ".."), "release-out", "opencode", "plugin.js");
   const mod = await import(pathToFileURL ? new URL(`file://${bundlePath}`).href : bundlePath);
   assert.equal(typeof (mod.default ?? mod), "object");
+});
+
+// D-SEC-TOOL-RULES-1, D-SEC-WEBFETCH-1, D-SEC-SEARCH-RULES-1 (ADR-0008 Q5): the server applies the user's rules itself, with
+// no hook in front of it: a denied command does not run in ctx_execute or ctx_batch, an ask rule is refused without the
+// hook's prompt, a folder walk skips a denied file by its link name too, a WebFetch rule covers ctx_index(url), a stored
+// file a newer Read deny rule covers is out of ctx_search, and under CONTEXT_MODE_REQUIRE_SECURITY=1 rules that cannot be
+// read refuse the call.
+test("[M6] GP5/server-applies-user-rules: deny and ask rules in the tools, a linked folder walk, WebFetch rules, a newer Read rule in search, REQUIRE_SECURITY", { skip: process.platform === "win32" ? "symlinks need a privilege on Windows" : false }, async () => {
+  const home = realpathSync(mkdtempSync(path.join(tmpdir(), "cm-gp5-rules-home-")));
+  const proj = realpathSync(mkdtempSync(path.join(tmpdir(), "cm-gp5-rules-proj-")));
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: proj });
+    mkdirSync(path.join(proj, "secret"));
+    mkdirSync(path.join(home, ".claude"));
+    writeFileSync(path.join(proj, "secret", "key.txt"), "gpfivesecretword\n");
+    writeFileSync(path.join(proj, "open.txt"), "gpfiveopenword\n");
+    symlinkSync("secret", path.join(proj, "aliasdir"));
+    const settings = path.join(home, ".claude", "settings.json");
+    const put = (permissions) => writeFileSync(settings, JSON.stringify({ permissions }));
+    put({ deny: ["Bash(touch:*)", "Read(./secret/**)", "WebFetch(domain:blocked.test)"], ask: ["Bash(mkdir:*)"] });
+    const env = { ...ENV, HOME: home, USERPROFILE: home, CLAUDE_PROJECT_DIR: proj };
+    const client = spawnBundle(SERVER_BUNDLE, env);
+    await client.request("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "e2e", version: "0.0.0" } });
+    const call = (name, args) => client.request("tools/call", { name, arguments: args });
+    const text = (r) => r.content?.[0]?.text ?? "";
+    try {
+      const ex = await call("ctx_execute", { language: "shell", code: "touch made" });
+      assert.equal(ex.isError, true, text(ex));
+      assert.ok(text(ex).startsWith("Blocked by security policy: matches deny pattern Bash(touch:*)"), text(ex));
+      const batch = await call("ctx_batch", { commands: ["echo hi", "touch made"], queries: ["hi"] });
+      assert.equal(batch.isError, true, text(batch));
+      const ask = await call("ctx_execute", { language: "shell", code: "mkdir asked" });
+      assert.equal(ask.isError, true, text(ask));
+      assert.ok(text(ask).includes("Bash(mkdir:*)"), text(ask));
+      for (const f of ["made", "asked"]) assert.equal(readdirSync(proj).includes(f), false, f + " must not exist");
+      const ix = await call("ctx_index", { path: "." });
+      assert.equal(ix.isError, false, text(ix));
+      assert.ok(text(ix).includes("Read deny or ask rules"), text(ix));
+      const search = async (q) => text(await call("ctx_search", { queries: [q] }));
+      assert.ok(!(await search("gpfivesecretword")).includes("gpfivesecretword"), "neither secret/key.txt nor aliasdir/key.txt was stored");
+      assert.ok((await search("gpfiveopenword")).includes("gpfiveopenword"));
+      const url = await call("ctx_index", { url: "https://api.blocked.test/page" });
+      assert.equal(url.isError, true, text(url));
+      assert.equal(text(url), "Blocked by security policy: matches deny pattern WebFetch(domain:blocked.test)");
+      put({ deny: ["Read(./open.txt)"] });
+      assert.ok(!(await search("gpfiveopenword")).includes("gpfiveopenword"), "a newer Read rule leaves the stored file out");
+    } finally {
+      await client.close();
+    }
+    writeFileSync(settings, "not json");
+    const strict = spawnBundle(SERVER_BUNDLE, { ...env, CONTEXT_MODE_REQUIRE_SECURITY: "1" });
+    await strict.request("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "e2e", version: "0.0.0" } });
+    try {
+      const r = await strict.request("tools/call", { name: "ctx_execute", arguments: { language: "shell", code: "echo x" } });
+      assert.equal(r.isError, true, r.content?.[0]?.text);
+      assert.ok((r.content?.[0]?.text ?? "").includes("could not be read"), r.content?.[0]?.text);
+    } finally {
+      await strict.close();
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(proj, { recursive: true, force: true });
+  }
 });
