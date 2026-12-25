@@ -701,6 +701,16 @@ function hostBroken(bin: string, out: string, env: SetupContext["env"]): string 
   return `${b.prefix}${nativeFix(fix, hostBin(bin, env).file)} (${line})`;
 }
 
+/** D-1653-HOST-EXIT-127-1 (#1653): exit 127 is the shell's "command not found". The command on PATH answered, but no
+ *  host is behind it: a terminal's agent shim ("Configured agent is unavailable. ...", ~/.cmuxterm/cmux-cli-shims/<id>/pi)
+ *  or a launcher whose target is gone. As the VS Code copilot launcher (D-SETUP-COPILOT-SHIM-1): SKIPPED, the host's line. */
+const EXIT_NOT_FOUND = 127;
+function hostMissing(bin: string, status: number | null, out: string, env: SetupContext["env"]): string | undefined {
+  if (status !== EXIT_NOT_FOUND) return undefined;
+  const line = out.split("\n").map((l) => l.trim()).find((l) => l !== "") ?? "no output";
+  return `${bin} not installed: ${hostBin(bin, env).file ?? bin} exited ${EXIT_NOT_FOUND} (${line})`;
+}
+
 /** #1537 D-1537-GEMINI-OLD-1: Gemini CLI 0.1.9 has no `extensions` command, 0.4.0 adds `extensions link`, 0.20.0 adds its
  *  --consent (yargs builder of commands/extensions/link.js), and extension hooks load from 0.21.0. Setup keeps --consent:
  *  a link without it is MCP only. A host whose own `<cmd> --help` shows no `<cmd> <` usage line, or no Options entry for a
@@ -873,7 +883,7 @@ function listState(row: CheckRow, ctx: SetupContext): ListState {
   // Gemini 0.65.0 writes the list to stderr (D-INST-2), so both streams count.
   const out = `${r.stdout}${r.stderr}`;
   // #1475 D-1475-HOST-NO-START-1: a host that cannot start found nothing; its own cause line and fix are the answer.
-  const broken = r.status === 0 ? undefined : hostBroken(l.bin, out, env);
+  const broken = r.status === 0 ? undefined : hostBroken(l.bin, out, env) ?? hostMissing(l.bin, r.status, out, env);
   if (broken) return { check: { name: "list", ok: false, detail: broken }, status: undefined, broken };
   // #1537 D-1537-GEMINI-OLD-1: a list that exits non-zero on a host with no install command names the host's update.
   const old = r.status === 0 ? undefined : hostNeedsUpdate(l.bin, row.cli?.install[0], env);
@@ -2006,7 +2016,8 @@ async function setupRow(row: CheckRow, ctx: SetupContext, run: Run, dryRun: bool
       const back = row.cli!.undoOf?.(args); // #1519 D-1519-CC-MARKET-UNDO-1: read before the command changes what it reads
       const r = runBin(row.cli!.bin, args, ctx.env, row.cli!.input ?? "", INSTALL_TIMEOUT_MS);
       if (!installExitOk(r.status, r.status === WIN_EXIT_CRASH && listCheck(row, ctx)?.ok === true)) {
-        down = hostNeedsUpdate(row.cli!.bin, args, ctx.env); // #1537 D-1537-GEMINI-OLD-1
+        down = hostNeedsUpdate(row.cli!.bin, args, ctx.env) // #1537 D-1537-GEMINI-OLD-1
+          ?? hostMissing(row.cli!.bin, r.status, `${r.stderr}${r.stdout}`, ctx.env); // D-1653-HOST-EXIT-127-1
         throw new Error(installExitLine(row.cli!.bin, res.bin, args, r, ctx.env));
       }
       if (back) run.record({ agent: row.id, undo: { bin: row.cli!.bin, args: back } });
