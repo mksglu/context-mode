@@ -30,7 +30,7 @@ import {
   shellWord,
   SOURCE_LABEL_MAX_CHARS,
   REQUIRE_SECURITY_ENV,
-  USER_ASK_REASON_PREFIX,
+  USER_ASK_REASON_PREFIX, USER_ASK_REFUSED_SUFFIX,
   USER_DENY_REASON_PREFIX,
 } from "../contracts/constants.ts";
 import { CtxError } from "../contracts/errors.ts";
@@ -41,6 +41,7 @@ import { betKeyOfSource, isLostBet, markLostBet } from "../store/lost-bet.ts";
 import { pageEnd, pageStart, sourceText } from "../store/ordered-read.ts";
 import { decide } from "../policy/decide.ts";
 import { readUserRules, ruleDirsOf } from "../policy/user-deny.ts";
+import { RUN_GRANT_KEY, takeAskGrant } from "../policy/ask-grant.ts";
 import { resolveProject } from "../project/resolve.ts";
 import { capBytes } from "../sandbox/cap.ts";
 import { buildChildEnv } from "../sandbox/env.ts";
@@ -164,9 +165,10 @@ export async function runWrapperMain(argv: string[], env: NodeJS.ProcessEnv): Pr
     };
     const d = decide(ev, row, own === null ? rules : [...rules, ...own.deny], project);
     if (d.kind === "deny" && userPolicyDeny(d.reason)) return exit(RUN_FAIL_EXIT, "", d.reason + "\n");
-    // An ask rule cannot be asked about here: the command is refused, its rule named.
+    // An ask rule cannot be asked about here: the command runs only when the hook asked about this run.mjs call (a grant by
+    // its command, D-SEC-TOOL-RULES-1), else it is refused, its rule named.
     const ask = own === null ? null : askRule(ev, row, project, own.ask);
-    if (ask !== null) return exit(RUN_FAIL_EXIT, "", ask + "\n");
+    if (ask !== null && !takeAskGrant(project.projectDir, RUN_GRANT_KEY + command, BASH)) return exit(RUN_FAIL_EXIT, "", ask + USER_ASK_REFUSED_SUFFIX + "\n");
     // Step 6: as ctx_execute with language "shell" (§2.3 steps 4-8, 10).
     const runtime = findRuntime(SHELL);
     if (runtime === null) throw noRuntimeError(SHELL);

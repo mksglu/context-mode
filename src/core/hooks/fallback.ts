@@ -11,7 +11,7 @@ import type { AgentId } from "../contracts/agents.ts";
 import { dataRootOf } from "../project/config-dir.ts";
 import {
   DATA_DIR_ENV, HOOK_ERROR_LOG_FILE, HOOK_FAULT_ENV, HOOK_FAULT_STAGES, NODE_MIN, HOOK_FAIL_CWD_KEYS, HOOK_FAIL_EVENT_KEYS, HOOK_FAIL_INPUT_KEYS, HOOK_FAIL_LINE, HOOK_FAIL_PRE_EVENTS, HOOK_FAIL_REDIRECT, PATH_RANGE_AGENT,
-  HOOK_FAIL_TOOLS, HOOK_FAIL_TOOL_KEYS, HOOK_LOG_TAIL_BYTES, OUTPUT_CAP, OWN_TOOL_PREFIX, prefixToolNames, READ_PATH_KEYS, READ_PATH_LIST_KEY,
+  HOOK_FAIL_TOOLS, HOOK_FAIL_TOOL_KEYS, HOOK_LOG_TAIL_BYTES, OUTPUT_CAP, OWN_TOOL_PREFIX, prefixToolNames, READ_PATH_KEYS, READ_PATH_LIST_KEY, REQUIRE_SECURITY_ENV,
 } from "../contracts/constants.ts";
 import type { AdapterRow, HookOutput } from "../contracts/types.ts";
 import { getAdapter } from "../../adapters/table.ts";
@@ -19,6 +19,7 @@ import { isMediaRead } from "../policy/read-media.ts";
 import { isOwnFile } from "../policy/own-file.ts";
 
 type Rec = Record<string, unknown>;
+const STRICT_OWN_TOOLS: readonly string[] = ["ctx_execute", "ctx_batch", "ctx_index"];
 type Kind = "shell" | "read" | "grep" | "fetch";
 
 function isRec(v: unknown): v is Rec {
@@ -190,6 +191,12 @@ export function failureOutput(agent: AgentId, raw: unknown, err: unknown, cwdFal
     if (!isRec(raw)) return allowOutput(agent);
     if (!isPreTool(row, firstString(raw, HOOK_FAIL_EVENT_KEYS))) return allowOutput(agent);
     const name = firstString(raw, HOOK_FAIL_TOOL_KEYS);
+    // D-SEC-TOOL-RULES-1 (M1): under CONTEXT_MODE_REQUIRE_SECURITY=1 a failed hook checked no rule, so the own tools that
+    // run commands or read files are denied too; ctx_search and the rest stay reachable (ctx_doctor names the fix).
+    if (name !== "" && process.env[REQUIRE_SECURITY_ENV] === "1" && STRICT_OWN_TOOLS.some((t) => name.endsWith(t))) {
+      const cwd = firstString(raw, HOOK_FAIL_CWD_KEYS) || cwdFallback;
+      return row.encode({ event: "PreToolUse", agent, sessionId: "", cwd, turn: 0 }, { kind: "deny", reason: HOOK_FAIL_LINE(errorLabel(err), row.toolNamePrefix) });
+    }
     if (name === "" || name.includes(OWN_TOOL_PREFIX)) return allowOutput(agent);
     const kind = kindOf(row, name);
     if (kind === null) return allowOutput(agent);

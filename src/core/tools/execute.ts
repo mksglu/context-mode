@@ -24,6 +24,7 @@ import { nodeLaunch } from "../sandbox/host-node.ts";
 import { closeDb, openDb } from "../store/db.ts";
 import { indexText } from "../index/text.ts";
 import { unknownField } from "./search.ts";
+import { checkCall } from "./user-rules.ts";
 
 export type { ExecuteInput } from "../contracts/types.ts";
 
@@ -181,6 +182,9 @@ async function handler(raw: ExecuteInput, ctx: ToolContext): Promise<ToolReply> 
   const parsed = ctxExecuteSchema.safeParse(raw);
   if (!parsed.success) return fail(schemaLine(parsed.error.issues[0]));
   const input: ExecuteInput = parsed.data;
+  // D-SEC-TOOL-RULES-1 (M1, S0, M3): the user's deny and ask rules, as the hook applies them; the file by every name it has.
+  const refused = checkCall(TOOL, input as unknown as Record<string, unknown>, ctx);
+  if (refused !== null) return refused;
   // Steps 2-3.
   const cwd = ctx.project.worktree;
   const extra: Record<string, string> = { ...PLAIN_OUTPUT_ENV };

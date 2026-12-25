@@ -17,12 +17,13 @@ import type {
   AdapterRow, CanonicalHookEvent, Decision, DbHandle, EventKind, HookOutput, ProjectContext, ToolCall, ToolResultInfo,
 } from "../contracts/types.ts";
 import { getAdapter, hasRecall, hasReplace } from "../../adapters/table.ts";
-import { decide, ownFileDump } from "../policy/decide.ts";
+import { decide, ownFileDump, runWrapperCommand } from "../policy/decide.ts";
 import { substitutions } from "../policy/lexer.ts";
 import { parseShell } from "../policy/parse.ts";
 import { isOwnFile } from "../policy/own-file.ts";
 import { isScriptCall, isSubagentCall, pickSubagentCase, toolSetForAgentType, type ToolSetSources } from "../policy/subagent.ts";
 import { readUserRules, ruleDirsOf } from "../policy/user-deny.ts";
+import { RUN_GRANT_KEY, writeAskGrant } from "../policy/ask-grant.ts";
 import { resolveProject } from "../project/resolve.ts";
 import { claudeDirOf, homeDirOf } from "../project/config-dir.ts";
 import { isInside } from "../project/contain.ts";
@@ -427,7 +428,22 @@ async function preToolUse(ev: CanonicalHookEvent, row: AdapterRow, project: Proj
   // D-1558-NO-CTX-TOOLS-1 (#1558): a redirect names ctx_execute; a host that did not take it runs the call. The user's own
   // rules stay (D-M3-H2-5).
   if (decision.kind === "deny" && ev.ctxTools === false && !isUserPolicyDeny(decision.reason, row)) return ALLOW;
+  if (decision.kind === "ask") askGrant(ev, project);
   return decision; // no PreToolUse hint, so no throttle marker and no DB touch (D-M7-RR-2)
+}
+
+// D-SEC-TOOL-RULES-1 (M1): the host asks the user about this call; the tool that runs it (ctx_execute, ctx_batch,
+// ctx_index by the host's call id, run.mjs by its command) takes the grant once, and refuses an ask-rule call without one.
+const GRANTED_TOOLS: readonly string[] = ["ctx_execute", "ctx_batch", "ctx_index"];
+function askGrant(ev: CanonicalHookEvent, project: ProjectContext): void {
+  const tool = ev.tool;
+  if (tool === undefined) return;
+  if (GRANTED_TOOLS.includes(tool.canonicalName)) {
+    if (tool.callId !== undefined && tool.callId !== "") writeAskGrant(project.projectDir, tool.callId, tool.canonicalName);
+    return;
+  }
+  const inner = tool.canonicalName === SHELL_TOOL && typeof tool.input.command === "string" ? runWrapperCommand(tool.input.command) : null;
+  if (inner !== null) writeAskGrant(project.projectDir, RUN_GRANT_KEY + inner, SHELL_TOOL);
 }
 
 function isShell(tool: ToolCall, row: AdapterRow): boolean {

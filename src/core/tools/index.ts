@@ -2,13 +2,13 @@
 // (ONE_OF_INPUT text from the canonical 00 §3.3 table), DEVIATIONS D-M2-1 (ftsInsert owns the id and
 // the write batches), D-M2-2 (journal facts on the reply), D-M2-6 (capBytes is a final bound), D-M2-T8-1,
 // ADR-0009 §8.2 + D-M4-arch-5 (a user label "decision" is stored as "decision (user)").
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { z } from "zod/v4";
 import { DECISION_SOURCE, DECISION_USER_LABEL, ECHO_MAX_BYTES, EXEC_TIMEOUT_MS, OUTPUT_CAP, USER_DENY_REASON_PREFIX } from "../contracts/constants.ts";
 import { CtxError } from "../contracts/errors.ts";
 import type { CtxIndexInput, DbHandle, ProjectContext, SourceKind, ToolContext, ToolReply } from "../contracts/types.ts";
-import { walkDir } from "../index/walk.ts";
+import { readWalked, walkDir, walkedFile } from "../index/walk.ts";
 import { allowedRootOf } from "../project/contain.ts";
 import { capBytes } from "../sandbox/cap.ts";
 import { bodyText, safeFetch } from "../sandbox/fetch.ts";
@@ -19,7 +19,8 @@ import { indexText, storeText, type ChunkKind } from "../index/text.ts";
 import { chunkText, hasMdStructure } from "../index/chunk.ts";
 import { htmlToReadable } from "../index/html-text.ts";
 import { RAW_LABEL_SUFFIX } from "../store/fts.ts";
-import { matchesAnyDenyPattern, readUserRules, ruleDirsOf } from "../policy/user-deny.ts";
+import { readRuleHit, ruleDirsOf, type UserRules } from "../policy/user-deny.ts";
+import { isRefusal, ruleRefusal, toolRules } from "./user-rules.ts";
 
 export type { CtxIndexInput } from "../contracts/types.ts";
 export { indexText };
@@ -60,9 +61,10 @@ function kindOfType(contentType: string): ChunkKind {
 }
 
 // A file that is not valid UTF-8 is binary: it is skipped, not an error (impl/05 §3 step 2).
-function readUtf8(absPath: string): string | undefined {
+function decodeUtf8(bytes: Buffer | undefined): string | undefined {
+  if (bytes === undefined) return undefined;
   try {
-    return utf8.decode(readFileSync(absPath));
+    return utf8.decode(bytes);
   } catch {
     return undefined;
   }
@@ -78,57 +80,55 @@ function missingOrOutside(given: string, abs: string, root: string, hostRoots: r
   return new CtxError("OUTSIDE_ROOT", { p: given, root });
 }
 
-// D-SEC-INDEX-WALK-1: the user's Read rules (Claude Code settings, the files the hook reads), deny and ask apart.
-interface ReadRules { deny: string[]; ask: string[]; projectDir: string }
-const READ_TOOL = "Read";
-function readRulesOf(ctx: ToolContext): ReadRules {
-  const projectDir = ctx.project.worktree;
-  const r = ctx.agent === undefined ? null : readUserRules(ruleDirsOf(ctx.project), ctx.agent);
-  return { deny: r?.deny ?? [], ask: r?.ask ?? [], projectDir };
-}
-/** The first rule of `rules` that covers the file, by the path as given or the path it resolves to (a symlink), or null. */
-function ruleOf(rules: string[], projectDir: string, ...paths: string[]): string | null {
+// D-SEC-INDEX-WALK-1: the user's rules (Claude Code settings, the files the hook reads), deny and ask apart.
+// D-SEC-TOOL-RULES-1 (S0): a walked file is checked by every name it has (readRuleHit follows links), its real name too.
+function walkRuleOf(rules: readonly string[], project: ProjectContext, ...paths: string[]): string | null {
   if (rules.length === 0) return null;
+  const subject = { projectDirs: ruleDirsOf(project) };
   for (const p of paths) {
-    const hit = matchesAnyDenyPattern(p, rules, { tool: READ_TOOL, projectDir });
+    const hit = readRuleHit(p, rules, subject);
     if (hit !== null) return hit;
   }
   return null;
 }
-/** A single file a Read deny rule covers: the reply is the hook's deny line, nothing is read. */
-class UserDenied extends Error {}
 const SKIPPED_LINE = (n: number): string => "Skipped " + n + (n === 1 ? " file" : " files") + " that your Read deny or ask rules cover; they were not read.";
 
 // Step 2, path branch. One containment rule for files and folders: the shared isInside (#954, #1294), over the project
 // and the folders the host granted this call (D-1398-HOST-ROOTS-1); a folder walk stays inside the root that holds it.
-function pathItems(input: CtxIndexInput & { path: string }, project: ProjectContext, hostRoots: readonly string[] | undefined, rules: ReadRules, skipped: { n: number }): Item[] {
+/** A single file a Read deny rule covers: the reply is the hook's deny line, nothing is read. */
+class UserDenied extends Error {}
+
+function pathItems(input: CtxIndexInput & { path: string }, project: ProjectContext, hostRoots: readonly string[] | undefined, rules: UserRules, skipped: { n: number }): Item[] {
   const abs = resolve(project.worktree, input.path);
   const allowed = allowedRootOf(project.containmentRoot, hostRoots, abs);
   if (allowed === undefined) throw missingOrOutside(input.path, abs, project.containmentRoot, hostRoots);
   const base = relative(project.worktree, abs);
-  const denied = ruleOf(rules.deny, rules.projectDir, abs);
-  if (denied !== null) throw new UserDenied(USER_DENY_REASON_PREFIX + denied);
   if (statSync(abs).isDirectory()) {
     // D-SEC-INDEX-WALK-1: a file a deny or ask rule covers is never read (no prompt can be shown here).
     const all = [...rules.deny, ...rules.ask];
     const walked = walkDir(abs, allowed);
-    const files = all.length === 0 ? walked : walked.filter((f) => ruleOf(all, rules.projectDir, join(abs, f.relPath), f.absPath) === null);
+    const files = all.length === 0 ? walked : walked.filter((f) => walkRuleOf(all, project, join(abs, f.relPath), f.realPath) === null);
     skipped.n = walked.length - files.length;
     return files.map((f) => ({
       sourceKind: "path",
       label: pathLabel(join(base, f.relPath)),
       kind: kindOfPath(f.relPath),
-      read: () => readUtf8(f.absPath),
+      read: () => decodeUtf8(readWalked(f)), // D-SEC-TOOL-RULES-1 (L4): the file the rules were checked on
       doc: true,
     }));
   }
   // #1442: a single file is stored under the given `source`, like content= (v1 parity: `source ?? resolvedPath`);
-  // its path stays in the reply and the journal row.
+  // its path stays in the reply and the journal row. The rules were checked on this path and its real path (checkCall);
+  // the read takes the real path checked now and reads only that file (L4).
   const file = pathLabel(base === "" ? input.path : base);
-  return [{ sourceKind: "path", label: input.source ?? file, kind: kindOfPath(abs), read: () => readUtf8(abs), ...(input.source === undefined ? { doc: true as const } : { file }) }];
+  const seen = walkedFile(abs, base);
+  // M3: the real path the read takes is checked again (a name swapped since checkCall reads nothing it denies).
+  const late = seen === undefined ? null : walkRuleOf(rules.deny, project, seen.realPath);
+  if (late !== null) throw new UserDenied(USER_DENY_REASON_PREFIX + late);
+  return [{ sourceKind: "path", label: input.source ?? file, kind: kindOfPath(abs), read: () => (seen === undefined ? undefined : decodeUtf8(readWalked(seen))), ...(input.source === undefined ? { doc: true as const } : { file }) }];
 }
 
-async function itemsOf(input: CtxIndexInput, ctx: ToolContext, skipped: { n: number }): Promise<{ items: Item[]; from: string; file?: string }> {
+async function itemsOf(input: CtxIndexInput, ctx: ToolContext, rules: UserRules, skipped: { n: number }): Promise<{ items: Item[]; from: string; file?: string }> {
   if (input.content !== undefined) {
     const text = input.content;
     const label = input.source ?? DEFAULT_CONTENT_LABEL;
@@ -137,7 +137,7 @@ async function itemsOf(input: CtxIndexInput, ctx: ToolContext, skipped: { n: num
     return { items: [{ sourceKind: "content", label, kind, read: () => text }], from: label };
   }
   if (input.path !== undefined) {
-    const items = pathItems({ ...input, path: input.path }, ctx.project, ctx.hostRoots, readRulesOf(ctx), skipped);
+    const items = pathItems({ ...input, path: input.path }, ctx.project, ctx.hostRoots, rules, skipped);
     return { items, from: items.length === 1 ? items[0].label : pathLabel(input.path), ...(items[0]?.file === undefined ? {} : { file: items[0].file }) };
   }
   // url: safeFetch owns proxy env and the per-hop SSRF check; its CtxError is the reply (P1, one path).
@@ -154,9 +154,15 @@ async function handler(input: CtxIndexInput, ctx: ToolContext): Promise<ToolRepl
   // Step 1.
   const given = INPUT_FIELDS.filter((f) => input[f] !== undefined);
   if (given.length !== 1) return { text: new CtxError("ONE_OF_INPUT", { names: INPUT_FIELDS.join(", ") }).toLine(), isError: true, sandboxBytes: 0 };
+  // D-SEC-TOOL-RULES-1 (M1): the user's deny and ask rules on the path or url, as the hook applies them; under
+  // CONTEXT_MODE_REQUIRE_SECURITY=1 rules that cannot be read refuse the call (they were read as none).
+  const rules = toolRules(ctx);
+  if (isRefusal(rules)) return rules;
+  const refused = ruleRefusal("ctx_index", input as Record<string, unknown>, ctx, rules);
+  if (refused !== null) return refused;
   try {
     const skipped = { n: 0 };
-    const got = await itemsOf(input, ctx, skipped);
+    const got = await itemsOf(input, ctx, rules, skipped);
     const items = got.items.map((it) => ({ ...it, label: userLabel(it.label) }));
     const from = userLabel(got.from);
     // Steps 3-4: one sources row per text, written by ftsInsert in INDEX_WRITE_CHUNK batches.

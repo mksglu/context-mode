@@ -1,13 +1,15 @@
 // impl/05 §1, Assumption A1 (no count cap), TECH-SPEC GP5 (nested .gitignore, negation, "**" zero dirs),
 // GP7 #1294 (symlink containment by the shared isInside, never a string prefix), impl/00 rule 4 (no regex),
 // DEVIATIONS D-M2-T6-2.
-import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import type { Dirent } from "node:fs";
 import { join } from "node:path";
 import { CtxError } from "../contracts/errors.ts";
 import { isInside } from "../project/contain.ts";
 
-export interface WalkFile { absPath: string; relPath: string; }
+// D-SEC-TOOL-RULES-1 (S0, L4): realPath is the file by its real name (every link on the way followed), dev/ino the file
+// that name held when the walk saw it; readWalked reads that file only.
+export interface WalkFile { absPath: string; relPath: string; realPath: string; dev: number; ino: number; }
 
 interface Rule {
   base: string[];     // segments of the directory holding the .gitignore, relative to the walk root
@@ -17,7 +19,7 @@ interface Rule {
   anchored: boolean;  // leading "/": matches from `base` only; otherwise at any depth below `base`
 }
 
-interface Found { dir: string[]; name: string; absPath: string; }
+interface Found { dir: string[]; name: string; absPath: string; realPath: string; dev: number; ino: number; }
 
 const GITIGNORE = ".gitignore";
 const GIT_DIR = ".git";
@@ -26,12 +28,46 @@ export function walkDir(root: string, containmentRoot: string): WalkFile[] {
   const real = realpathSync(root);
   if (!isInside(containmentRoot, real)) throw new CtxError("OUTSIDE_ROOT", { p: root, root: containmentRoot });
   const found: Found[] = [];
-  visit(real, [], [], containmentRoot, new Set([real]), found);
+  visit(real, real, [], [], containmentRoot, new Set([real]), found);
   found.sort(compareFound);
-  return found.map((f) => ({ absPath: f.absPath, relPath: join(...f.dir, f.name) }));
+  return found.map((f) => ({ absPath: f.absPath, relPath: join(...f.dir, f.name), realPath: f.realPath, dev: f.dev, ino: f.ino }));
 }
 
-function visit(abs: string, rel: string[], parent: Rule[], contain: string, seen: Set<string>, found: Found[]): void {
+/**
+ * D-SEC-TOOL-RULES-1 (L4): the bytes of the file the walk saw, or undefined. Opens its real path without following a link
+ * in the last part and reads only when the open file is the one the walk saw (dev and ino), so a name swapped for a link
+ * (or another file) after the rules were checked is not read. Never throws.
+ */
+export function readWalked(f: Pick<WalkFile, "realPath" | "dev" | "ino">): Buffer | undefined {
+  let fd: number;
+  try {
+    fd = openSync(f.realPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+  } catch {
+    return undefined; // gone, or now a link
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.dev !== f.dev || st.ino !== f.ino) return undefined;
+    return readFileSync(fd);
+  } catch {
+    return undefined;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** The WalkFile facts of one checked file (the ctx_index single-file branch), or undefined when it is not a file. */
+export function walkedFile(absPath: string, relPath: string): WalkFile | undefined {
+  try {
+    const realPath = realpathSync(absPath);
+    const st = lstatSync(realPath);
+    return st.isFile() ? { absPath, relPath, realPath, dev: st.dev, ino: st.ino } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function visit(abs: string, realAbs: string, rel: string[], parent: Rule[], contain: string, seen: Set<string>, found: Found[]): void {
   let entries: Dirent[];
   try {
     entries = readdirSync(abs, { withFileTypes: true });
@@ -46,7 +82,7 @@ function visit(abs: string, rel: string[], parent: Rule[], contain: string, seen
     const path = join(abs, e.name);
     let isDir = e.isDirectory();
     let isFile = e.isFile();
-    let target = path;
+    let target = join(realAbs, e.name);
     if (e.isSymbolicLink()) {
       let resolved: string;
       try {
@@ -63,12 +99,19 @@ function visit(abs: string, rel: string[], parent: Rule[], contain: string, seen
     const segs = rel.concat(e.name);
     if (ignored(rules, segs, isDir)) continue;
     if (isFile) {
-      found.push({ dir: rel, name: e.name, absPath: path });
+      let st;
+      try {
+        st = lstatSync(target);
+      } catch {
+        continue; // gone since the listing
+      }
+      if (!st.isFile()) continue;
+      found.push({ dir: rel, name: e.name, absPath: path, realPath: target, dev: st.dev, ino: st.ino });
     } else if (isDir) {
       const key = e.isSymbolicLink() ? target : realpathSync(path);
       if (seen.has(key)) continue; // a link back to a directory already on this walk
       seen.add(key);
-      visit(path, segs, rules, contain, seen, found);
+      visit(path, key, segs, rules, contain, seen, found);
     }
   }
 }

@@ -1116,6 +1116,11 @@ export const MANAGED_SETTINGS_DIRS: Readonly<Record<"darwin" | "win32" | "linux"
 export const MANAGED_SETTINGS_FILE = "managed-settings.json";
 export const MANAGED_SETTINGS_DROPIN_DIR = "managed-settings.d";
 // D-SEC-READ-MATCH-1: the most link hops a Read rule check follows (the Linux ELOOP bound; a real chain never gets near it).
+// D-SEC-TOOL-RULES-1 (M1): the hook asked the user about one own-tool call that hits an ask rule; the tool runs that call
+// (by the host's call id) once. A grant the tool never took (the user said no) is dropped after ASK_GRANT_TTL_MS.
+export const ASK_GRANTS_DIR = "ask-grants"; // <projectDir>/ask-grants/<sha256 of the call id>
+export const ASK_GRANT_TTL_MS = 600_000;
+export const USER_ASK_REFUSED_SUFFIX = ": it runs only after your host asks you about this call. Run it again from a session where the context-mode hook runs, or remove the rule.";
 export const MAX_PARSED_RULES = 256; // user-deny parsePattern cache; cleared when full
 export const MAX_LINK_HOPS = 40;
 // D-SEC-SHELL-1 (M2): bash's $'...' escapes (bash(1) QUOTING): hex digits per escape letter, octal digits, \cX mask.

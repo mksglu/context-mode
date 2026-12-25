@@ -18,6 +18,7 @@ import { runProcess } from "../sandbox/spawn.ts";
 import { closeDb, openDb } from "../store/db.ts";
 import { ftsInsert, ftsQuery, nextLabelSerial } from "../store/fts.ts";
 import { unknownField } from "./search.ts";
+import { checkCall } from "./user-rules.ts";
 
 export type { BatchInput } from "../contracts/types.ts";
 
@@ -237,6 +238,9 @@ export async function runBatch(input: unknown, ctx: ToolContext, boundMs: number
     return { text, isError: true, sandboxBytes: 0 };
   }
   const { commands, queries }: BatchInput = parsed.data;
+  // D-SEC-TOOL-RULES-1 (M1): the user's deny and ask rules on every command, as the hook applies them.
+  const refused = checkCall("ctx_batch", { commands, queries }, ctx);
+  if (refused !== null) return refused;
   // Step 2 (Q8): one deadline for exec, index and search.
   const deadline = Date.now() + boundMs;
   const shell = findRuntime(SHELL);

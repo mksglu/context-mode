@@ -645,6 +645,33 @@ describe("ADR-0016: run wrapper", { concurrency: CONC }, () => {
     assert.equal(ok.status, 0, ok.stderr);
   });
 
+  // D-SEC-TOOL-RULES-1 (M1): the hook asks about the Bash run.mjs line by the command inside it; once the user said yes
+  // (the host runs the call), run.mjs runs that command once. A second run of it is asked about again.
+  test("[D-SEC-TOOL-RULES-1] run.mjs runs an ask-rule command once after the hook asked about it", async (t) => {
+    const { ws, bundle, run } = fixture(t);
+    mkdirSync(join(ws, ".claude"), { recursive: true });
+    writeFileSync(join(ws, ".claude", "settings.json"), JSON.stringify({ permissions: { ask: ["Bash(mkdir:*)"] } }));
+    const home = join(ws, ".."); // run.mjs runs with HOME there
+    const args = [b64("mkdir made"), b64("[]")];
+    const command = "node " + JSON.stringify(join(bundle, "run.mjs")) + " " + args.join(" ");
+    const saved = process.env[C.DATA_DIR_ENV];
+    process.env[C.DATA_DIR_ENV] = join(home, ".context-mode"); // the project dir comes from the process env (D-M1-T3-5)
+    let hook;
+    try {
+      hook = await handleHook("claude-code", { hook_event_name: "PreToolUse", session_id: "s-run-ask", cwd: ws, tool_name: "Bash", tool_input: { command } }, { PATH: process.env.PATH, HOME: home, USERPROFILE: home });
+    } finally {
+      if (saved === undefined) delete process.env[C.DATA_DIR_ENV]; else process.env[C.DATA_DIR_ENV] = saved;
+    }
+    assert.equal(JSON.parse(hook.stdout).hookSpecificOutput?.permissionDecision, "ask", hook.stdout);
+    const first = run(args);
+    assert.equal(first.status, 0, first.stderr);
+    assert.equal(existsSync(join(ws, "made")), true);
+    rmSync(join(ws, "made"), { recursive: true });
+    const second = run(args);
+    assert.equal(second.status, C.RUN_FAIL_EXIT, "a grant is for one run: " + second.stdout);
+    assert.ok(second.stderr.includes("Bash(mkdir:*)"), second.stderr);
+  });
+
   test("[M3] run.mjs: a routing deny (the reason the hook sent it here) does not refuse the command", (t) => {
     const { run } = fixture(t);
     const r = run([b64("cat /dev/null; echo ran"), b64("[]")]);

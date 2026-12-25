@@ -2231,7 +2231,8 @@ describe("ADR-0008 user deny rules from settings", () => {
     const ctx = toolCtx(p);
     const r = await ctxIndex.handler({ path: "." }, ctx);
     assert.notEqual(r.isError, true, r.text);
-    assert.ok(r.text.includes("3 files"), "secret/key.txt, aliasdir/key.txt and keylink are skipped: " + r.text);
+    // secret/key.txt, keylink and aliasdir/key.txt (a folder reached twice is walked once, by either name) are skipped.
+    assert.ok(r.text.startsWith("Indexed 1 source(s)") && r.text.includes("that your Read deny or ask rules cover"), r.text);
     const text = async (q) => (await ctxSearch.handler({ queries: [q] }, ctx)).text;
     assert.ok(!(await text("TOOLSZEROKEY")).includes("TOOLSZEROKEY"), "the denied file was stored");
     assert.ok((await text("TOOLSZEROOPEN")).includes("TOOLSZEROOPEN"));
