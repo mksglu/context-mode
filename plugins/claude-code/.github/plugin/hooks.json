@@ -1,0 +1,40 @@
+{
+  "hooks": {
+    "postToolUse": [
+      {
+        "command": "node \"${CLAUDE_PLUGIN_ROOT}/hook.mjs\" --agent copilot-cli",
+        "timeoutSec": 5,
+        "type": "command"
+      }
+    ],
+    "preCompact": [
+      {
+        "command": "node \"${CLAUDE_PLUGIN_ROOT}/hook.mjs\" --agent copilot-cli",
+        "timeoutSec": 5,
+        "type": "command"
+      }
+    ],
+    "preToolUse": [
+      {
+        "command": "node \"${CLAUDE_PLUGIN_ROOT}/hook.mjs\" --agent copilot-cli",
+        "timeoutSec": 5,
+        "type": "command"
+      }
+    ],
+    "sessionStart": [
+      {
+        "command": "node \"${CLAUDE_PLUGIN_ROOT}/hook.mjs\" --agent copilot-cli",
+        "timeoutSec": 5,
+        "type": "command"
+      }
+    ],
+    "userPromptSubmitted": [
+      {
+        "command": "node \"${CLAUDE_PLUGIN_ROOT}/hook.mjs\" --agent copilot-cli",
+        "timeoutSec": 5,
+        "type": "command"
+      }
+    ]
+  },
+  "version": 1
+}

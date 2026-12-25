@@ -186,6 +186,7 @@ var PROJECTS_DIR_NAME = "projects";
 var DB_FILE_NAME = "context.db";
 var GIT_DIR_NAME = ".git";
 var GIT_WORKTREE_LINE_PREFIX = "worktree ";
+var GIT_BARE_LINE = "bare";
 var GITDIR_FILE_PREFIX = "gitdir: ";
 var GIT_COMMONDIR_FILE = "commondir";
 var GIT_HEAD_FILE = "HEAD";
@@ -329,6 +330,9 @@ var LOSTBET_META_PREFIX = "lostbet:";
 var RECALL_RANK_MARGIN_MS = 1500;
 var RECALL_RANK_START_MS = HOOK_TIMEOUT_MS - 2 * RECALL_RANK_MARGIN_MS;
 var SUBAGENT_SOURCE_PREFIX = "subagent:";
+var RUN_WRAPPER_FILE = "run.mjs";
+var RUN_WRAPPER_NODE = "node";
+var RUN_WRAPPER_MIN_ARGS = 2;
 var STATS_COLUMNS = Object.freeze(["Scope", "Produced", "Returned", "Saved", "Reduction %"]);
 var STATS_EMPTY_LINES = Object.freeze([
   "Ready. Your savings show up here after the first tool call.",
@@ -379,6 +383,10 @@ var REPORT_POINTER = `ctx_search({queries:["FAIL","PASS","UNKNOWN"], source:${JS
 var GIT_LS_REMOTE_TAG_ARGS = Object.freeze(["--tags", "--refs"]);
 var RELEASE_TAG_PATTERN = "v*";
 var D1_GIT_CHECK_FIX = `git ls-remote --tags --refs ${RELEASE_REPO_URL} "${RELEASE_TAG_PATTERN}"`;
+var NPM_DEFAULT_REGISTRY = "https://registry.npmjs.org/";
+var D1_DIST_TAGS_PATH = "-/package/context-mode/dist-tags";
+var D1_REGISTRY_URL = NPM_DEFAULT_REGISTRY + D1_DIST_TAGS_PATH;
+var NPM_GLOBAL_RC = Object.freeze(["etc", "npmrc"]);
 var D2_NODE_FIX = `nvm install ${NODE_MIN.split(".")[0]}, or install it from https://nodejs.org; put it first on PATH, then restart the agent`;
 var D3_PARTS = Object.freeze(["MCP entry", "hook entries", "hook timeout"]);
 var AGENT_HOME_DIR = Object.freeze({
@@ -555,6 +563,26 @@ var OMP_MARKET_ID = "context-mode@context-mode";
 var OMP_MARKET_INSTALL = "omp plugin install " + OMP_MARKET_ID;
 var OPENCODE_CACHE_HOME_SEGS = Object.freeze([".cache"]);
 var CLAUDE_CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR";
+var MANAGED_SETTINGS_DIRS = Object.freeze({
+  darwin: "/Library/Application Support/ClaudeCode",
+  win32: "C:\\Program Files\\ClaudeCode",
+  linux: "/etc/claude-code"
+});
+var MANAGED_SETTINGS_FILE = "managed-settings.json";
+var MANAGED_SETTINGS_DROPIN_DIR = "managed-settings.d";
+var ASK_GRANTS_DIR = "ask-grants";
+var ASK_GRANT_TTL_MS = 6e5;
+var USER_ASK_REFUSED_SUFFIX = ": it runs only after your host asks you about this call. Run it again from a session where the context-mode hook runs, or remove the rule.";
+var MAX_PARSED_RULES = 256;
+var MAX_LINK_HOPS = 40;
+var ANSI_HEX_DIGITS = Object.freeze({ x: 2, u: 4, U: 8 });
+var ANSI_OCTAL_DIGITS = 3;
+var ANSI_CTRL_MASK = 31;
+var BYTE_MASK = 255;
+var HEX_RADIX = 16;
+var OCTAL_RADIX = 8;
+var MAX_CODE_POINT = 1114111;
+var MANAGED_SETTINGS_DIR_ENV = "CM_MANAGED_SETTINGS_DIR";
 var CODEX_HOME_ENV = "CODEX_HOME";
 var COPILOT_HOME_ENV = "COPILOT_HOME";
 var GEMINI_CLI_HOME_ENV = "GEMINI_CLI_HOME";
@@ -698,7 +726,7 @@ var ISSUE_FORM_URL = `https://github.com/${ISSUE_REPO_SLUG}/issues/new?template=
 // src/core/tools/run-wrapper.ts
 import { randomUUID } from "node:crypto";
 import { constants as osConstants } from "node:os";
-import { dirname as dirname4, join as join7 } from "node:path";
+import { dirname as dirname4, join as join9 } from "node:path";
 
 // src/adapters/claude-code.ts
 var TOOL_NAME_PREFIX = "mcp__plugin_context-mode_context-mode__";
@@ -1188,8 +1216,8 @@ function decode5(raw) {
   if (event === "SessionStart" && typeof raw.source === "string" && COPILOT_SOURCES[raw.source] !== void 0) ev.source = COPILOT_SOURCES[raw.source];
   if (event === "UserPromptSubmit" && typeof raw.prompt === "string") ev.prompt = raw.prompt;
   if (event === "PreToolUse" || event === "PostToolUse") {
-    const toolName = String(raw[k.tool] ?? "");
-    const tool = { name: toolName, canonicalName: canonicalName3(toolName), input: viewRange(toolName, readArgs(raw[k.args])) };
+    const toolName2 = String(raw[k.tool] ?? "");
+    const tool = { name: toolName2, canonicalName: canonicalName3(toolName2), input: viewRange(toolName2, readArgs(raw[k.args])) };
     ev.tool = tool;
   }
   if (event === "PostToolUse") ev.result = readResult3(raw[k.result], native.casing, native.failure, raw.error);
@@ -1308,9 +1336,9 @@ function decodeCamel(p, name) {
   if (event === "SessionStart" && typeof p.source === "string" && SESSION_SOURCES[p.source] !== void 0) ev.source = SESSION_SOURCES[p.source];
   if (event === "UserPromptSubmit" && typeof p.prompt === "string") ev.prompt = p.prompt;
   if (event === "PreToolUse" || event === "PostToolUse") {
-    const toolName = String(p.toolName ?? "");
-    const canonical = canonicalName4(toolName);
-    ev.tool = { name: toolName, canonicalName: canonical, input: policyInput(toolName, canonical, readArgs2(p.toolArgs)) };
+    const toolName2 = String(p.toolName ?? "");
+    const canonical = canonicalName4(toolName2);
+    ev.tool = { name: toolName2, canonicalName: canonical, input: policyInput(toolName2, canonical, readArgs2(p.toolArgs)) };
   }
   if (event === "PostToolUse") ev.result = readCamelResult(p.toolResult, name === CAMEL_FAILURE, p.error);
   return ev;
@@ -1436,8 +1464,8 @@ function decode8(raw) {
   for (const [snake, camel] of Object.entries(TWINS)) if (p[snake] === void 0) p[snake] = p[camel];
   const failure = p.hook_event_name === FAILURE_EVENT3;
   if (failure) p.hook_event_name = "PostToolUse";
-  const toolName = typeof p.tool_name === "string" ? p.tool_name : "";
-  const prefix = toolName.startsWith(PLUGIN_TOOL_NAME_PREFIX) ? PLUGIN_TOOL_NAME_PREFIX : TOOL_NAME_PREFIX8;
+  const toolName2 = typeof p.tool_name === "string" ? p.tool_name : "";
+  const prefix = toolName2.startsWith(PLUGIN_TOOL_NAME_PREFIX) ? PLUGIN_TOOL_NAME_PREFIX : TOOL_NAME_PREFIX8;
   const ev = decodeClaudeShape(p, "zcode", prefix, ZCODE_SOURCES);
   if (failure) {
     const text = typeof p.error === "string" ? p.error : p.error === void 0 ? "" : JSON.stringify(p.error);
@@ -4202,7 +4230,7 @@ function pageEnd(buf, start, cap, head2, more) {
 }
 
 // src/core/policy/decide.ts
-import { resolve as resolve5 } from "node:path";
+import { join as join6, resolve as resolve6 } from "node:path";
 
 // src/core/policy/lexer.ts
 var OPS = ["&&", "||", ";;", "|&", ";", "|", "&", "(", ")"];
@@ -4606,6 +4634,46 @@ function scan(cmd) {
   lexSpan(st, 0, false, 0, tokens, heredocBodies);
   return { tokens, heredocBodies, end: st.end };
 }
+function lex(cmd) {
+  return scan(cmd).tokens;
+}
+var ANSI_LETTERS = Object.freeze({
+  a: "\x07",
+  b: "\b",
+  e: "\x1B",
+  E: "\x1B",
+  f: "\f",
+  n: "\n",
+  r: "\r",
+  t: "	",
+  v: "\v",
+  "\\": "\\",
+  "'": "'",
+  '"': '"',
+  "?": "?"
+});
+var HEX_DIGITS = "0123456789abcdefABCDEF";
+var OCTAL_DIGITS = "01234567";
+function digitsAt(word, from, max, set) {
+  let k = from;
+  while (k < word.length && k - from < max && set.includes(word.charAt(k))) k++;
+  return word.slice(from, k);
+}
+function ansiEscape(word, j) {
+  const e = word.charAt(j + 1);
+  if (Object.hasOwn(ANSI_LETTERS, e)) return { text: ANSI_LETTERS[e], end: j + ESCAPED };
+  const hex = (max) => {
+    const d = digitsAt(word, j + ESCAPED, max, HEX_DIGITS);
+    if (d === "") return null;
+    const cp = Number.parseInt(d, HEX_RADIX);
+    return { text: cp <= MAX_CODE_POINT ? String.fromCodePoint(cp) : "", end: j + ESCAPED + d.length };
+  };
+  if (Object.hasOwn(ANSI_HEX_DIGITS, e)) return hex(ANSI_HEX_DIGITS[e]) ?? { text: "\\" + e, end: j + ESCAPED };
+  if (e === "c" && j + ESCAPED < word.length) return { text: String.fromCharCode(word.charCodeAt(j + ESCAPED) & ANSI_CTRL_MASK), end: j + ESCAPED + 1 };
+  const oct = digitsAt(word, j + 1, ANSI_OCTAL_DIGITS, OCTAL_DIGITS);
+  if (oct !== "") return { text: String.fromCharCode(Number.parseInt(oct, OCTAL_RADIX) & BYTE_MASK), end: j + 1 + oct.length };
+  return { text: "\\" + e, end: j + ESCAPED };
+}
 function dequote(word) {
   let out = "";
   let i = 0;
@@ -4628,8 +4696,9 @@ function dequote(word) {
       let j = i + ANSI_QUOTE.length;
       while (j < n && word.charAt(j) !== "'") {
         if (word.charAt(j) === "\\") {
-          out += word.charAt(j + 1);
-          j += ESCAPED;
+          const e = ansiEscape(word, j);
+          out += e.text;
+          j = e.end;
           continue;
         }
         out += word.charAt(j);
@@ -4767,6 +4836,10 @@ var OPT = "-";
 var LONG_OPT = "--";
 var OPT_VALUE = "=";
 var PATH_SEP = "/";
+var WIN_PATH_SEP = "\\";
+var EXT_SEP = ".";
+var PATHEXT_SEP = ";";
+var LAUNCHER_EXTS = PATHEXT_DEFAULT.toLowerCase().split(PATHEXT_SEP);
 var OUTPUT_FLAGS = Object.freeze({
   curl: { short: "o", long: "--output" },
   wget: { short: "O", long: "--output-document" }
@@ -4786,8 +4859,15 @@ function baseName(word) {
   const k = word.lastIndexOf(PATH_SEP);
   return k >= 0 && k < word.length - 1 ? word.slice(k + 1) : word;
 }
+function toolName(argv0) {
+  let name = argv0.toLowerCase();
+  const k = Math.max(name.lastIndexOf(PATH_SEP), name.lastIndexOf(WIN_PATH_SEP));
+  if (k >= 0 && k < name.length - 1) name = name.slice(k + 1);
+  const dot = name.lastIndexOf(EXT_SEP);
+  return dot > 0 && LAUNCHER_EXTS.includes(name.slice(dot)) ? name.slice(0, dot) : name;
+}
 function writesFile(argv0, args) {
-  const flag = OUTPUT_FLAGS[argv0.toLowerCase()];
+  const flag = OUTPUT_FLAGS[toolName(argv0)];
   if (flag === void 0) return false;
   for (let k = 0; k < args.length; k++) {
     const a = args[k];
@@ -4846,7 +4926,7 @@ function jqWhitelisted(filter) {
   return (left === JQ_WHITELIST.identity || jqPath(left)) && s.slice(bar + 1).trim() === right;
 }
 function isBoundedSink(c) {
-  const name = c.argv0.toLowerCase();
+  const name = toolName(c.argv0);
   if (name === SINK.wc) return true;
   if (name === SINK.head) return headBounded(c.args);
   if (name === SINK.grep) return grepCounts(c.args);
@@ -5486,6 +5566,15 @@ function psDumpFiles(script, cwd) {
 // src/core/policy/subagent.ts
 import { join as join2 } from "node:path";
 
+// src/core/ops/host-text.ts
+var BOM_CODE = 65279;
+var CRLF2 = "\r\n";
+var LF = "\n";
+function hostText(raw) {
+  const bare = raw.length > 0 && raw.charCodeAt(0) === BOM_CODE ? raw.slice(1) : raw;
+  return bare.indexOf(CRLF2) < 0 ? bare : bare.split(CRLF2).join(LF);
+}
+
 // src/core/project/config-dir.ts
 import { basename, dirname, isAbsolute, join, posix, resolve as resolve2, win32 } from "node:path";
 var { existsSync: existsSync2, mkdirSync: mkdirSync2, readFileSync, readdirSync, realpathSync } = process.getBuiltinModule("node:fs");
@@ -5619,9 +5708,43 @@ var WRAPPERS = Object.freeze({
   nohup: { valueShorts: NONE, valueLongs: [], assignments: false, duration: false, refuseShorts: NONE, subcommands: [] },
   stdbuf: { valueShorts: "ioe", valueLongs: ["--input", "--output", "--error"], assignments: false, duration: false, refuseShorts: NONE, subcommands: [] },
   builtin: { valueShorts: NONE, valueLongs: [], assignments: false, duration: false, refuseShorts: NONE, subcommands: [] },
-  noglob: { valueShorts: NONE, valueLongs: [], assignments: false, duration: false, refuseShorts: NONE, subcommands: [] }
+  noglob: { valueShorts: NONE, valueLongs: [], assignments: false, duration: false, refuseShorts: NONE, subcommands: [] },
+  // D-SEC-SHELL-1 (M2): `exec [-cl] [-a name] cmd` runs cmd in place of the shell.
+  exec: { valueShorts: "a", valueLongs: [], assignments: false, duration: false, refuseShorts: NONE, subcommands: [] }
 });
-var SHELLS = ["bash", "sh", "zsh"];
+var EVAL = "eval";
+var SOURCE_WORDS = ["source", "."];
+var STDIN_NAMES = ["node", "bun", "deno", "ruby", "perl", "php", "pwsh", "powershell"];
+var PYTHON_PREFIX = "python";
+var STDIN_OPERANDS = ["-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"];
+var STDIN_SCRIPT_FLAG = "s";
+var FIND = "find";
+var FIND_EXEC = ["-exec", "-execdir", "-ok", "-okdir"];
+var FIND_EXEC_END = [";", "+"];
+var GIT = "git";
+var GIT_CONFIG_FLAG = "-c";
+var GIT_ALIAS_PREFIX = "alias.";
+var GIT_SHELL_MARK = "!";
+var GIT_COMMAND_KEYS = ["core.sshcommand", "core.pager", "core.editor", "core.fsmonitor", "diff.external", "sequence.editor", "gpg.program", "pager.log", "pager.diff", "pager.show"];
+var GIT_BANG_KEYS = ["credential.helper"];
+var KIND_SHELL = "shell";
+var KIND_RUNNER = "runner";
+var KIND_SOURCE = "source";
+var KIND_EVAL = "eval";
+var KIND_FIND = "find";
+var KIND_GIT = "git";
+var NAME_KIND = new Map([
+  ...SHELL_FAMILY.map((n) => [n, KIND_SHELL]),
+  // D-CDX-CAT-1: Codex runs the cmd as zsh -lc on macOS. D-SEC-SHELL-1: every shell of the -c family.
+  ...STDIN_NAMES.map((n) => [n, KIND_RUNNER]),
+  ...SOURCE_WORDS.map((n) => [n, KIND_SOURCE]),
+  [EVAL, KIND_EVAL],
+  [FIND, KIND_FIND],
+  [GIT, KIND_GIT]
+]);
+function kindOf(name) {
+  return NAME_KIND.get(name) ?? (name.startsWith(PYTHON_PREFIX) ? KIND_RUNNER : void 0);
+}
 var SCRIPT_FLAG = "c";
 var SHELL_LABEL_SUFFIX = " -c";
 var SHELL_VALUE_OPTS = ["-o", "+o", "-O", "+O"];
@@ -5693,6 +5816,48 @@ function shellScript(args) {
   }
   return null;
 }
+function readsStdin(args, shell) {
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k];
+    if (a === LONG_OPT2) return k + 1 >= args.length || STDIN_OPERANDS.includes(args[k + 1]);
+    if (STDIN_OPERANDS.includes(a)) return true;
+    if (a.startsWith(LONG_OPT2)) continue;
+    if (a.startsWith(OPT2) || a.startsWith(PLUS_OPT)) {
+      if (shell && a.startsWith(OPT2) && a.slice(OPT2.length).includes(STDIN_SCRIPT_FLAG)) return true;
+      if (SHELL_VALUE_OPTS.includes(a)) k++;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+function findExecs(args, from) {
+  const out = [];
+  for (let k = 0; k < args.length; k++) {
+    if (!FIND_EXEC.includes(args[k])) continue;
+    const words2 = [];
+    let j = k + 1;
+    while (j < args.length && !FIND_EXEC_END.includes(args[j])) words2.push(args[j++]);
+    k = j;
+    if (words2.length === 0) continue;
+    out.push(inherit({ argv0: baseName(words2[0]), args: words2.slice(1), redirectsToFile: false, endsInBoundedSink: from.endsInBoundedSink, raw: words2.join(" ") }, from));
+  }
+  return out;
+}
+function gitScripts(args) {
+  const out = [];
+  for (let k = 0; k + 1 < args.length; k++) {
+    if (args[k] !== GIT_CONFIG_FLAG) continue;
+    const kv = args[k + 1];
+    const eq = kv.indexOf("=");
+    if (eq <= 0) continue;
+    const key = kv.slice(0, eq).toLowerCase();
+    const value = kv.slice(eq + 1);
+    if ((key.startsWith(GIT_ALIAS_PREFIX) || GIT_BANG_KEYS.includes(key)) && value.startsWith(GIT_SHELL_MARK)) out.push(value.slice(GIT_SHELL_MARK.length));
+    else if (GIT_COMMAND_KEYS.includes(key) && value !== "") out.push(value);
+  }
+  return out;
+}
 function inherit(inner, from) {
   const c = { ...inner };
   if (c.insideConstruct === void 0 && from.insideConstruct !== void 0) c.insideConstruct = from.insideConstruct;
@@ -5704,11 +5869,16 @@ function expand(c, outer, depth, out) {
   let args = c.args;
   let toFile = c.redirectsToFile;
   let levels;
+  let stdin = false;
+  let name;
+  let kind;
   for (; ; ) {
-    const name = argv0.toLowerCase();
-    if (SHELLS.includes(name)) {
+    name = argv0.toLowerCase();
+    kind = kindOf(name);
+    if (kind === KIND_SHELL) {
       const script = shellScript(args);
       const r = script !== null && depth < MAX_NEST_DEPTH ? parseShell(script) : null;
+      if (script === null && readsStdin(args, true)) stdin = true;
       if (r === null || !r.ok) break;
       for (const inner of r.commands) {
         const spliced = inherit(inner, c);
@@ -5718,6 +5888,15 @@ function expand(c, outer, depth, out) {
       }
       return;
     }
+    if (kind === KIND_EVAL && args.length > 0 && depth < MAX_NEST_DEPTH) {
+      const r = parseShell(args.join(" "));
+      if (r.ok) {
+        for (const inner of r.commands) expand(inherit(inner, c), [...by, EVAL], depth + 1, out);
+        return;
+      }
+    }
+    if (kind === KIND_RUNNER && readsStdin(args, false)) stdin = true;
+    if (kind === KIND_SOURCE && args.length > 0 && STDIN_OPERANDS.includes(args[0])) stdin = true;
     const w = Object.hasOwn(WRAPPERS, name) ? WRAPPERS[name] : void 0;
     const rest = w === void 0 ? null : peel(w, args);
     if (rest === null) break;
@@ -5729,8 +5908,16 @@ function expand(c, outer, depth, out) {
   }
   const cmd = { ...c, argv0, args, redirectsToFile: toFile, wrappedBy: by };
   if (levels !== void 0) cmd.wrapperLevels = levels;
+  if (stdin) cmd.readsStdin = true;
   out.push(cmd);
   if (depth >= MAX_NEST_DEPTH) return;
+  if (kind === KIND_FIND) for (const inner of findExecs(args, c)) expand(inner, [...by, FIND], depth + 1, out);
+  if (kind === KIND_GIT) {
+    for (const script of gitScripts(args)) {
+      const r = parseShell(script);
+      if (r.ok) for (const inner of r.commands) expand(inherit(inner, c), [...by, GIT], depth + 1, out);
+    }
+  }
   for (const s of substitutions(c.raw)) {
     const r = parseShell(s.body);
     if (!r.ok) continue;
@@ -5744,10 +5931,14 @@ function unwrap(commands) {
 }
 
 // src/core/policy/user-deny.ts
-import { isAbsolute as isAbsolute2, join as join3, relative, sep } from "node:path";
-var { readFileSync: readFileSync3 } = process.getBuiltinModule("node:fs");
+import { basename as basename2, dirname as dirname2, isAbsolute as isAbsolute2, join as join3, relative, resolve as resolve3, sep } from "node:path";
+var { lstatSync, readdirSync: readdirSync3, readFileSync: readFileSync3, readlinkSync, realpathSync: realpathSync2, statSync: statSync2 } = process.getBuiltinModule("node:fs");
+var CLAUDE_DIR = ".claude";
+var LOCAL_SETTINGS = "settings.local.json";
+var SETTINGS = "settings.json";
 var BASH_TOOL = "Bash";
 var READ_TOOL = "Read";
+var POWERSHELL_TOOL2 = "PowerShell";
 var PREFIX_RULE = ":*";
 var ABS_ANCHOR = "//";
 var HOME_ANCHOR = "~/";
@@ -5755,6 +5946,126 @@ var PROJECT_ANCHOR = "./";
 var PARENT = "..";
 var WHITESPACE = " 	\n\r";
 var BASH_SUBJECT = Object.freeze({ tool: BASH_TOOL });
+function managedSettingsDir(platform = process.platform) {
+  return platform === "darwin" || platform === "win32" ? MANAGED_SETTINGS_DIRS[platform] : MANAGED_SETTINGS_DIRS.linux;
+}
+var JSON_EXT = ".json";
+var FLAG_ON = "1";
+function managedFiles(env) {
+  const dirs = [managedSettingsDir()];
+  const extra = env[MANAGED_SETTINGS_DIR_ENV];
+  if (extra !== void 0 && extra !== "" && !dirs.includes(extra)) dirs.push(extra);
+  const out = [];
+  for (const dir of dirs) {
+    try {
+      if (statSync2(dir, { throwIfNoEntry: false }) === void 0) continue;
+    } catch {
+      out.push({ file: dir, managed: true, bad: true });
+      continue;
+    }
+    out.push({ file: join3(dir, MANAGED_SETTINGS_FILE), managed: true });
+    const dropin = join3(dir, MANAGED_SETTINGS_DROPIN_DIR);
+    let names;
+    try {
+      names = readdirSync3(dropin);
+    } catch (err) {
+      if (err.code !== "ENOENT" && err.code !== "ENOTDIR") out.push({ file: dropin, managed: true, bad: true });
+      continue;
+    }
+    for (const n of names.filter((x) => x.endsWith(JSON_EXT)).sort()) out.push({ file: join3(dropin, n), managed: true });
+  }
+  return out;
+}
+function denyFiles(projectDirs, agent, env) {
+  if (agent !== "claude-code") return [];
+  const userDir = userRulesDir(env);
+  const project = projectDirs.flatMap((d) => [join3(d, CLAUDE_DIR, LOCAL_SETTINGS), join3(d, CLAUDE_DIR, SETTINGS)]);
+  const files = [...project, ...userDir === null ? [] : [join3(userDir, SETTINGS)]];
+  return [...managedFiles(env), ...files.filter((f, i) => files.indexOf(f) === i).map((file) => ({ file, managed: false }))];
+}
+function ruleDirsOf(project) {
+  const start = project.startDir;
+  return start === void 0 || start === project.worktree ? [project.worktree] : [start, project.worktree];
+}
+function isObject(v) {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+function readOne(file) {
+  let text;
+  try {
+    if (statSync2(file, { throwIfNoEntry: false }) === void 0) return { kind: "absent" };
+    text = hostText(readFileSync3(file, "utf8"));
+  } catch (err) {
+    return err.code === "ENOENT" ? { kind: "absent" } : { kind: "bad" };
+  }
+  let doc;
+  try {
+    doc = JSON.parse(text);
+  } catch {
+    return { kind: "bad" };
+  }
+  if (!isObject(doc)) return { kind: "bad" };
+  const perms = doc.permissions;
+  if (perms === void 0) return { kind: "ok", deny: [], ask: [] };
+  if (!isObject(perms)) return { kind: "bad" };
+  const deny2 = ruleList(perms.deny);
+  const ask = ruleList(perms.ask);
+  return deny2 === null || ask === null ? { kind: "bad" } : { kind: "ok", deny: deny2, ask };
+}
+function ruleList(v) {
+  if (v === void 0) return [];
+  return Array.isArray(v) && v.every((p) => typeof p === "string") ? v : null;
+}
+function readUserRules(projectDir, agent, env = process.env) {
+  const all = readAll(typeof projectDir === "string" ? [projectDir] : projectDir, agent, env);
+  if (all.managedBad) return { deny: all.deny, ask: all.ask, closed: true };
+  if (all.bad.length > 0 && (!all.read || env[REQUIRE_SECURITY_ENV] === FLAG_ON)) return null;
+  return { deny: all.deny, ask: all.ask };
+}
+function readAll(projectDirs, agent, env) {
+  const deny2 = [];
+  const ask = [];
+  const bad = [];
+  let read2 = false;
+  let managedBad = false;
+  for (const f of denyFiles(projectDirs, agent, env)) {
+    const r = f.bad === true ? { kind: "bad" } : readOne(f.file);
+    if (r.kind === "bad") {
+      bad.push(f.file);
+      if (f.managed) managedBad = true;
+    }
+    if (r.kind === "ok") {
+      read2 = true;
+      deny2.push(...r.deny);
+      ask.push(...r.ask);
+    }
+  }
+  return { deny: deny2, ask, bad, read: read2, managedBad };
+}
+var CLASS_OPEN = "[";
+var CLASS_CLOSE = "]";
+var CLASS_NOT = "!^";
+var CLASS_RANGE = "-";
+var RANGE_SPAN = "-z".length;
+function classAt(glob, i) {
+  let j = i + CLASS_OPEN.length;
+  const neg = j < glob.length && CLASS_NOT.includes(glob[j]);
+  if (neg) j++;
+  const from = j;
+  if (glob[j] === CLASS_CLOSE) j++;
+  while (j < glob.length && glob[j] !== CLASS_CLOSE) j++;
+  if (j >= glob.length) return null;
+  return { tok: { t: "class", neg, set: glob.slice(from, j) }, end: j + CLASS_CLOSE.length };
+}
+function inClass(set, ch) {
+  for (let k = 0; k < set.length; k++) {
+    if (k + RANGE_SPAN < set.length && set[k + 1] === CLASS_RANGE) {
+      if (ch >= set[k] && ch <= set[k + RANGE_SPAN]) return true;
+      k += RANGE_SPAN;
+    } else if (set[k] === ch) return true;
+  }
+  return false;
+}
 function tokenize(glob, path4) {
   const toks = [];
   let i = 0;
@@ -5765,6 +6076,14 @@ function tokenize(glob, path4) {
       toks.push({ t: dir ? "globstarDir" : "globstar" });
       i += dir ? "**/".length : "**".length;
       continue;
+    }
+    if (c === CLASS_OPEN && path4) {
+      const cls = classAt(glob, i);
+      if (cls !== null) {
+        toks.push(cls.tok);
+        i = cls.end;
+        continue;
+      }
     }
     if (c === "*") {
       if (toks.length === 0 || toks[toks.length - 1].t !== "star") toks.push({ t: "star" });
@@ -5792,6 +6111,9 @@ function matchStarts(toks, text, path4, ends) {
         case "any1":
           cur[j] = has2 && !(path4 && ch === "/") ? next[j + 1] : 0;
           break;
+        case "class":
+          cur[j] = has2 && ch !== "/" && inClass(tok.set, ch) !== tok.neg ? next[j + 1] : 0;
+          break;
         case "star":
           cur[j] = next[j] || (has2 && !(path4 && ch === "/") ? cur[j + 1] : 0);
           break;
@@ -5818,8 +6140,28 @@ function globMatch(glob, text, path4) {
   ends[text.length] = 1;
   return matchStarts(toks, text, path4, ends)[0] === 1;
 }
+var PATH_TOOLS = [READ_TOOL, "Edit", "Write"];
+var BARE_COMMAND_GLOB = "*";
+var BARE_PATH_GLOB = "**";
+function isBareName(pattern) {
+  if (pattern === "") return false;
+  for (const ch of pattern) {
+    if (!(ch >= "a" && ch <= "z" || ch >= "A" && ch <= "Z" || ch >= "0" && ch <= "9" || ch === "_")) return false;
+  }
+  return true;
+}
+var parsedRules = /* @__PURE__ */ new Map();
 function parsePattern(pattern) {
+  let p = parsedRules.get(pattern);
+  if (p !== void 0) return p;
+  if (parsedRules.size >= MAX_PARSED_RULES) parsedRules.clear();
+  p = parseRule(pattern);
+  parsedRules.set(pattern, p);
+  return p;
+}
+function parseRule(pattern) {
   const open = pattern.indexOf("(");
+  if (open < 0) return isBareName(pattern) ? { tool: pattern, glob: PATH_TOOLS.includes(pattern) ? BARE_PATH_GLOB : BARE_COMMAND_GLOB } : null;
   if (open < 1 || !pattern.endsWith(")")) return null;
   const glob = pattern.slice(open + 1, pattern.length - ")".length);
   return glob === "" ? null : { tool: pattern.slice(0, open), glob };
@@ -5874,18 +6216,21 @@ function codeEnds(text, prefix) {
   }
   return ends;
 }
-function codeTextHit(text, patterns) {
-  const hit = codeTextHitIn(text, patterns);
+function codeTextHit(text, patterns, tool = BASH_TOOL) {
+  const fold = tool === POWERSHELL_TOOL2;
+  const t = fold ? text.toLowerCase() : text;
+  const hit = codeTextHitIn(t, patterns, tool, fold);
   if (hit !== null) return hit;
   const spaced = patterns.filter((pattern) => {
     const p = parsePattern(pattern);
-    if (p === null || p.tool !== BASH_TOOL) return false;
-    const space = p.glob.indexOf(" ");
-    return space > 0 && text.includes(p.glob.slice(0, space));
+    if (p === null || p.tool !== tool) return false;
+    const g = fold ? p.glob.toLowerCase() : p.glob;
+    const space = g.indexOf(" ");
+    return space > 0 && t.includes(g.slice(0, space));
   });
   if (spaced.length === 0) return null;
-  const joined = argvJoined(text);
-  return joined === text ? null : codeTextHitIn(joined, spaced);
+  const joined = argvJoined(t);
+  return joined === t ? null : codeTextHitIn(joined, spaced, tool, fold);
 }
 var QUOTES = "\"'`";
 var ARGV_SEP = ",";
@@ -5911,15 +6256,17 @@ function argvJoined(text) {
   }
   return from === 0 ? text : out + text.slice(from);
 }
-function codeTextHitIn(text, patterns) {
+function codeTextHitIn(text, patterns, tool, fold) {
   let prefixEnds = null;
   let exactEnds = null;
   for (const pattern of patterns) {
     const p = parsePattern(pattern);
-    if (p === null || p.tool !== BASH_TOOL || !literalsPresent(p.glob, text)) continue;
-    const prefix = p.glob.endsWith(PREFIX_RULE);
+    if (p === null || p.tool !== tool) continue;
+    const glob = fold ? p.glob.toLowerCase() : p.glob;
+    if (!literalsPresent(glob, text)) continue;
+    const prefix = glob.endsWith(PREFIX_RULE);
     const ends = prefix ? prefixEnds ??= codeEnds(text, true) : exactEnds ??= codeEnds(text, false);
-    const body = prefix ? p.glob.slice(0, p.glob.length - PREFIX_RULE.length) : p.glob;
+    const body = prefix ? glob.slice(0, glob.length - PREFIX_RULE.length) : glob;
     const starts = matchStarts(tokenize(body, false), text, false, ends);
     for (let j = 0; j <= text.length; j++) {
       if (starts[j] === 1 && (j === 0 || !isCodeWord(text[j - 1]))) return pattern;
@@ -5927,16 +6274,34 @@ function codeTextHitIn(text, patterns) {
   }
   return null;
 }
-var DRIVE_PREFIX = /^[A-Za-z]:(?=\/)/;
-function toSlash(p) {
-  return sep === "/" ? p : p.split(sep).join("/");
-}
+var DRIVE_SEP = ":";
+var DRIVE = "c:";
+var DRIVE_SEGMENT = "/c";
 var DIR_ALL = "/**";
 var ANY_DIR = "**/";
-function relativeRuleHit(glob, absPath, projectDir) {
-  if (projectDir === void 0) return false;
-  const rel = relative(projectDir, absPath);
-  if (rel === "" || rel === PARENT || rel.startsWith(PARENT + sep) || isAbsolute2(rel)) return false;
+function platformOf(s) {
+  return s.platform ?? process.platform;
+}
+function foldsCase(platform) {
+  return platform === "darwin" || platform === "win32";
+}
+function isLetter(ch) {
+  return ch !== void 0 && (ch >= "a" && ch <= "z" || ch >= "A" && ch <= "Z");
+}
+function lowerDrive(p) {
+  return isLetter(p[0]) && p[1] === DRIVE_SEP && p[DRIVE.length] === "/" ? p[0].toLowerCase() + p.slice(1) : p;
+}
+function normPath(p, platform) {
+  const slashed = platform === "win32" || sep !== "/" ? p.split("\\").join("/") : p;
+  const d = lowerDrive(slashed);
+  return foldsCase(platform) ? d.toLowerCase() : d;
+}
+function basesOf(s) {
+  const out = s.projectDirs !== void 0 ? [...s.projectDirs] : [];
+  if (s.projectDir !== void 0 && !out.includes(s.projectDir)) out.push(s.projectDir);
+  return out;
+}
+function relativeRuleHit(glob, target, bases) {
   const anchored = glob.startsWith(PROJECT_ANCHOR);
   let g = anchored ? glob.slice(PROJECT_ANCHOR.length) : glob;
   while (g.endsWith("/")) g = g.slice(0, g.length - 1);
@@ -5944,35 +6309,154 @@ function relativeRuleHit(glob, absPath, projectDir) {
   const slash = g.indexOf("/");
   const floating = !anchored && (slash === -1 || g.endsWith(DIR_ALL) && slash === g.length - DIR_ALL.length);
   const full = floating && !g.startsWith(ANY_DIR) ? ANY_DIR + g : g;
-  let cand = toSlash(rel);
-  for (; ; ) {
-    if (globMatch(full, cand, true)) return true;
-    const up = cand.lastIndexOf("/");
-    if (up <= 0) return false;
-    cand = cand.slice(0, up);
+  for (const base of bases) {
+    const rel = relative(base, target);
+    if (rel === "" || rel === PARENT || rel.startsWith(PARENT + sep) || rel.startsWith(PARENT + "/") || isAbsolute2(rel)) continue;
+    let cand = toSlash(rel);
+    for (; ; ) {
+      if (globMatch(full, cand, true)) return true;
+      const up = cand.lastIndexOf("/");
+      if (up <= 0) break;
+      cand = cand.slice(0, up);
+    }
+  }
+  return false;
+}
+function toSlash(p) {
+  return sep === "/" ? p : p.split(sep).join("/");
+}
+function userRulesDir(env) {
+  const cfg = env[CLAUDE_CONFIG_DIR_ENV];
+  if (cfg !== void 0 && cfg !== "") return cfg;
+  const home = homeDirOf(env);
+  return home === null ? null : claudeDirOf(env, home);
+}
+function matchPath(glob, absPath, subject) {
+  const platform = platformOf(subject);
+  const g0 = normPath(glob, platform);
+  const target = normPath(absPath, platform);
+  const bases = basesOf(subject).map((b) => normPath(b, platform));
+  if (g0.startsWith(PROJECT_ANCHOR)) return relativeRuleHit(g0, target, bases);
+  if (g0.startsWith(ABS_ANCHOR)) {
+    let g = g0.slice(ABS_ANCHOR.length - "/".length);
+    if (platform === "win32" && isLetter(g[1]) && (g[DRIVE_SEGMENT.length] === "/" || g.length === DRIVE_SEGMENT.length)) g = g[1].toLowerCase() + DRIVE_SEP + g.slice(DRIVE_SEGMENT.length);
+    const driveless = isLetter(target[0]) && target[1] === DRIVE_SEP ? target.slice(DRIVE.length) : target;
+    return globMatch(g, target, true) || globMatch(g, driveless, true);
+  }
+  if (g0.startsWith(HOME_ANCHOR)) {
+    const home = homeDirOf(process.env);
+    return home !== null && globMatch(normPath(home, platform) + g0.slice(HOME_ANCHOR.length - "/".length), target, true);
+  }
+  if (globMatch(g0, target, true)) return true;
+  if (!g0.startsWith("/")) return !(isLetter(g0[0]) && g0[1] === DRIVE_SEP) && relativeRuleHit(g0, target, bases);
+  const userDir = subject.userDir ?? userRulesDir(process.env);
+  const roots = userDir === null ? bases : [...bases, normPath(userDir, platform)];
+  return roots.some((r) => globMatch((r.endsWith("/") ? r.slice(0, r.length - 1) : r) + g0, target, true));
+}
+function resolvedForms(abs) {
+  const real2 = realOrNearest(abs);
+  if (real2 === abs) return [abs];
+  const out = [abs];
+  let cur = abs;
+  for (let hop = 0; hop < MAX_LINK_HOPS; hop++) {
+    let link;
+    try {
+      if (lstatSync(cur, { throwIfNoEntry: false })?.isSymbolicLink() !== true) break;
+      link = readlinkSync(cur);
+    } catch {
+      break;
+    }
+    cur = resolve3(dirname2(cur), link);
+    if (out.includes(cur)) break;
+    out.push(cur);
+  }
+  if (real2 !== void 0 && !out.includes(real2)) out.push(real2);
+  return out;
+}
+function realOrNearest(abs) {
+  const rest = [];
+  for (let dir = abs; ; ) {
+    try {
+      const r = realpathSync2.native(dir);
+      return rest.length === 0 ? r : join3(r, ...rest);
+    } catch {
+      const up = dirname2(dir);
+      if (up === dir) return void 0;
+      rest.unshift(basename2(dir));
+      dir = up;
+    }
   }
 }
-function matchPath(glob, absPath, projectDir) {
-  if (glob.startsWith(PROJECT_ANCHOR)) return relativeRuleHit(glob, absPath, projectDir);
-  const target = toSlash(absPath);
-  if (glob.startsWith(ABS_ANCHOR)) {
-    const g = toSlash(glob.slice(ABS_ANCHOR.length - "/".length));
-    return globMatch(g, target, true) || globMatch(g, target.replace(DRIVE_PREFIX, ""), true);
+var realDirs = /* @__PURE__ */ new Map();
+function realDir(dir) {
+  const hit = realDirs.get(dir);
+  if (hit !== void 0) return hit;
+  try {
+    const r = realpathSync2.native(dir);
+    realDirs.set(dir, r);
+    return r;
+  } catch {
+    return void 0;
   }
-  if (glob.startsWith(HOME_ANCHOR)) {
-    const home = homeDirOf(process.env);
-    return home !== null && globMatch(toSlash(home) + glob.slice(HOME_ANCHOR.length - "/".length), target, true);
+}
+function hasRuleFor(rules, tool) {
+  return rules.some((r) => parsePattern(r)?.tool === tool);
+}
+function readRuleHit(abs, rules, subject) {
+  if (!hasRuleFor(rules, READ_TOOL)) return null;
+  const bases = basesOf({ tool: READ_TOOL, ...subject });
+  for (const b of [...bases]) {
+    const r = realDir(b);
+    if (r !== void 0 && !bases.includes(r)) bases.push(r);
   }
-  return globMatch(toSlash(glob), target, true) || !glob.startsWith("/") && relativeRuleHit(glob, absPath, projectDir);
+  const s = { ...subject, tool: READ_TOOL, projectDirs: bases };
+  for (const p of resolvedForms(abs)) {
+    const hit = matchesAnyDenyPattern(p, rules, s);
+    if (hit !== null) return hit;
+  }
+  return null;
 }
 function matchesAnyDenyPattern(text, patterns, subject = BASH_SUBJECT) {
+  const read2 = subject.tool === READ_TOOL;
+  const foldHead = !read2 && foldsCase(platformOf(subject));
+  const t = foldHead ? lowerHead(text) : text;
   for (const pattern of patterns) {
     const p = parsePattern(pattern);
     if (p === null || p.tool !== subject.tool) continue;
-    const hit = subject.tool === READ_TOOL ? matchPath(p.glob, text, subject.projectDir) : matchCommand(p.glob, text);
+    const hit = read2 ? matchPath(p.glob, text, subject) : matchCommand(foldHead ? p.lowHead ??= lowerHead(p.glob) : p.glob, t);
     if (hit) return pattern;
   }
   return null;
+}
+var WEBFETCH_TOOL = "WebFetch";
+var DOMAIN_PREFIX = "domain:";
+var SUBDOMAIN_MARK = "*.";
+function webFetchRuleHit(url, patterns) {
+  let host = null;
+  try {
+    host = new URL(url).hostname.toLowerCase();
+  } catch {
+    host = null;
+  }
+  for (const pattern of patterns) {
+    const p = parsePattern(pattern);
+    if (p === null || p.tool !== WEBFETCH_TOOL) continue;
+    if (p.glob.startsWith(DOMAIN_PREFIX)) {
+      let want = p.glob.slice(DOMAIN_PREFIX.length).toLowerCase();
+      if (want.startsWith(SUBDOMAIN_MARK)) want = want.slice(SUBDOMAIN_MARK.length);
+      if (host !== null && want !== "" && (host === want || host.endsWith("." + want))) return pattern;
+      continue;
+    }
+    if (matchCommand(p.glob, url)) return pattern;
+  }
+  return null;
+}
+function lowerHead(text) {
+  let k = 0;
+  while (k < text.length && !WHITESPACE.includes(text[k])) k++;
+  const head2 = text.slice(0, k);
+  const low = head2.toLowerCase();
+  return low === head2 ? text : low + text.slice(k);
 }
 
 // src/prompt/_generated.ts
@@ -6005,14 +6489,14 @@ function READ_DENY_PATH_RANGE_MESSAGE(path4, size) {
 }
 
 // src/core/policy/own-file.ts
-import { extname, join as join5, resolve as resolve4, sep as sep3 } from "node:path";
+import { extname, join as join5, resolve as resolve5, sep as sep3 } from "node:path";
 
 // src/core/project/contain.ts
-import { dirname as dirname2, isAbsolute as isAbsolute3, join as join4, parse, relative as relative2, resolve as resolve3, sep as sep2 } from "node:path";
-var { lstatSync, realpathSync: realpathSync2 } = process.getBuiltinModule("node:fs");
+import { isAbsolute as isAbsolute3, join as join4, relative as relative2, resolve as resolve4, sep as sep2 } from "node:path";
+var { lstatSync: lstatSync2, realpathSync: realpathSync3 } = process.getBuiltinModule("node:fs");
 function real(p) {
   try {
-    return realpathSync2.native(p);
+    return realpathSync3.native(p);
   } catch {
     return void 0;
   }
@@ -6048,7 +6532,7 @@ var rootParts = /* @__PURE__ */ new Map();
 function lexicalRoot(root) {
   let rc = rootParts.get(root);
   if (rc === void 0) {
-    rc = components(resolve3(root));
+    rc = components(resolve4(root));
     rootParts.set(root, rc);
   }
   return rc;
@@ -6057,36 +6541,15 @@ function isLexicallyInsideAny(roots, p) {
   if (roots.length === 0) return false;
   const raw = components(p);
   if (raw.includes("..")) return false;
-  const qc = sep2 === "/" && isAbsolute3(p) ? raw.filter((c) => c !== ".") : components(resolve3(p));
+  const qc = sep2 === "/" && isAbsolute3(p) ? raw.filter((c) => c !== ".") : components(resolve4(p));
   return roots.some((root) => {
     const rc = lexicalRoot(root);
     return qc.length >= rc.length && rc.every((c, i) => c === qc[i]);
   });
 }
-function commonRoot(paths) {
-  const reals = paths.map(real).filter((r) => r !== void 0);
-  if (reals.length === 0) throw new RangeError("commonRoot needs at least one existing path");
-  return sharedRoot(reals);
-}
-function sharedRoot(reals, p = { sep: sep2, dirname: dirname2, parse }) {
-  const parts2 = (s) => s.split(p.sep).filter((c) => c !== "");
-  const volume = (s) => p.parse(s).root.toLowerCase();
-  const first = reals[0];
-  const fc = parts2(first);
-  let n = fc.length;
-  for (const r of reals.filter((x) => volume(x) === volume(first))) {
-    const rc = parts2(r);
-    let i = 0;
-    while (i < n && i < rc.length && rc[i] === fc[i]) i += 1;
-    n = i;
-  }
-  let q = first;
-  while (parts2(q).length > n && p.dirname(q) !== q) q = p.dirname(q);
-  return q;
-}
 
 // src/core/policy/own-file.ts
-var { readdirSync: readdirSync3, realpathSync: realpathSync3 } = process.getBuiltinModule("node:fs");
+var { readdirSync: readdirSync4, realpathSync: realpathSync4 } = process.getBuiltinModule("node:fs");
 var SKILLS_DIR_NAME = "skills";
 function ownDirsOf(agent, env) {
   const home = homeDirOf(env);
@@ -6098,7 +6561,7 @@ function ownDirsOf(agent, env) {
 function isOwnFile(agent, cwd, p, env = process.env) {
   if (extname(p).toLowerCase() !== AGENT_FILE_EXT) return false;
   const dirs = ownDirsOf(agent, env);
-  const abs = resolve4(cwd, p);
+  const abs = resolve5(cwd, p);
   return !hasParentStep(cwd, p) && isLexicallyInsideAny(dirs, abs) || isInsideAny(dirs, abs) || inLinkedSkill(dirs, abs);
 }
 function inLinkedSkill(dirs, abs) {
@@ -6114,7 +6577,7 @@ function inLinkedSkill(dirs, abs) {
   for (const dir of skillDirs) {
     let entries;
     try {
-      entries = readdirSync3(dir, { withFileTypes: true });
+      entries = readdirSync4(dir, { withFileTypes: true });
     } catch {
       continue;
     }
@@ -6128,7 +6591,7 @@ function parts(p) {
 }
 function realOf(p) {
   try {
-    return realpathSync3.native(p);
+    return realpathSync4.native(p);
   } catch {
     return void 0;
   }
@@ -6162,7 +6625,7 @@ function isMediaRead(agent, abs) {
 }
 
 // src/core/policy/decide.ts
-var { statSync: statSync2 } = process.getBuiltinModule("node:fs");
+var { statSync: statSync3 } = process.getBuiltinModule("node:fs");
 var BASH = "Bash";
 var READ = "Read";
 var WEBFETCH = "WebFetch";
@@ -6170,7 +6633,7 @@ var CTX_EXECUTE = "ctx_execute";
 var CTX_BATCH = "ctx_batch";
 var CTX_INDEX = "ctx_index";
 var SHELL_LANGUAGE = "shell";
-var FLAG_ON = "1";
+var FLAG_ON2 = "1";
 var OPT3 = "-";
 var LONG_OPT3 = "--";
 var OPT_VALUE2 = "=";
@@ -6180,6 +6643,13 @@ var SED_PRINT = "p";
 var SED_SCRIPT_FLAGS = ["-e", "--expression"];
 var EXE_SUFFIX = ".exe";
 var COMMAND_STARTS = ";&|(`\n\r";
+var POWERSHELL = "PowerShell";
+var POWERSHELL_NAMES = ["powershell", "pwsh"];
+var VAR_MARK = "$";
+var VAR_OPEN = "${";
+var VAR_CLOSE = "}";
+var VAR_DEFAULT_OPS = [":-", "-", ":=", "="];
+var BASE64_EXTRA = "-_=+/";
 var PYTHON = "python";
 var NODE_EVAL = ["-e", "--eval", "-p", "--print"];
 var PS_COMMAND = ["-c", "-C", "-command", "-Command"];
@@ -6206,14 +6676,14 @@ function decide(ev, row, userDeny, root = ev.cwd, userAsk = []) {
   const input = tool.input;
   let rules;
   if (userDeny === null) {
-    if (process.env[REQUIRE_SECURITY_ENV] === FLAG_ON) return deny(prefixToolNames(POLICY_UNREADABLE_LINE, row.toolNamePrefix));
+    if (process.env[REQUIRE_SECURITY_ENV] === FLAG_ON2) return deny(prefixToolNames(POLICY_UNREADABLE_LINE, row.toolNamePrefix));
     process.stderr.write(POLICY_UNREADABLE_WARNING + "\n");
     rules = [];
   } else rules = userDeny;
-  const hit = userDenyHit(canonical, input, ev.cwd, rules);
+  const hit = userDenyHit(canonical, input, ev.cwd, rules, root);
   if (hit !== null) return deny(USER_DENY_REASON_PREFIX + hit);
-  if (canonical === CTX_EXECUTE || canonical === CTX_BATCH || canonical === CTX_INDEX) {
-    const askHit = userDenyHit(canonical, input, ev.cwd, userAsk);
+  if (canonical === CTX_EXECUTE || canonical === CTX_BATCH || canonical === CTX_INDEX || canonical === BASH && runWrapperCommand(str(input.command) ?? "") !== null) {
+    const askHit = userDenyHit(canonical, input, ev.cwd, userAsk, root);
     if (askHit !== null) return { kind: "ask", reason: USER_ASK_REASON_PREFIX + askHit };
   }
   if (canonical === WEBFETCH) return webFetch(input, row);
@@ -6239,31 +6709,48 @@ function readPaths(input) {
   const many = Array.isArray(input[READ_PATH_LIST_KEY]) ? input[READ_PATH_LIST_KEY].filter((p) => typeof p === "string" && p !== "") : [];
   return one === void 0 ? many : [one, ...many];
 }
-function userDenyHit(canonical, input, cwd, rules) {
+function worktreeOf(root) {
+  return typeof root === "string" ? root : root.worktree;
+}
+function ruleBases(cwd, root) {
+  const out = [cwd];
+  const wt = worktreeOf(root);
+  if (!out.includes(wt)) out.push(wt);
+  const start = typeof root === "string" ? void 0 : root.startDir;
+  if (start !== void 0 && !out.includes(start)) out.push(start);
+  return out;
+}
+function userDenyHit(canonical, input, cwd, rules, root = cwd) {
   if (rules.length === 0) return null;
-  const readRule = (p) => matchesAnyDenyPattern(resolve5(cwd, p), rules, { tool: READ, projectDir: cwd });
+  const bases = ruleBases(cwd, root);
+  const readRule = (p, from) => readRuleHit(resolve6(from, p), rules, { projectDirs: bases });
   if (canonical === BASH) {
     const cmd = str(input.command);
-    return cmd === void 0 ? null : matchesAnyDenyPattern(cmd, rules);
+    if (cmd === void 0) return null;
+    const inner = runWrapperCommand(cmd);
+    return matchesAnyDenyPattern(cmd, rules) ?? (inner === null ? null : shellHit(inner, rules));
   }
   if (canonical === READ) {
     for (const p of readPaths(input)) {
-      const h = readRule(p);
+      const h = readRule(p, cwd);
       if (h !== null) return h;
     }
     return null;
   }
   if (canonical === CTX_EXECUTE) {
     const file = str(input.file);
-    const byFile = file === void 0 || file === "" ? null : readRule(file);
+    const byFile = file === void 0 || file === "" ? null : readRule(file, worktreeOf(root));
     if (byFile !== null) return byFile;
     const code = str(input.code);
     if (code === void 0) return null;
-    return isShellLanguage(input.language) ? shellHit(code, rules) : codeTextHit(code, rules);
+    if (isShellLanguage(input.language)) return shellHit(code, rules);
+    return (isPowerShellLanguage(input.language) ? codeTextHit(code, rules, POWERSHELL) : null) ?? codeTextHit(code, rules);
   }
   if (canonical === CTX_INDEX) {
+    const url = str(input.url);
+    if (url !== void 0 && url !== "") return webFetchRuleHit(url, rules);
     const path4 = str(input.path);
-    return path4 === void 0 || path4 === "" ? null : readRule(path4);
+    return path4 === void 0 || path4 === "" ? null : readRule(path4, worktreeOf(root));
   }
   if (canonical === CTX_BATCH && Array.isArray(input.commands)) {
     for (const c of input.commands) {
@@ -6281,16 +6768,88 @@ function isShellLanguage(language) {
   if (name.endsWith(EXE_SUFFIX)) name = name.slice(0, name.length - EXE_SUFFIX.length);
   return name === SHELL_LANGUAGE || has(SHELL_FAMILY, name);
 }
+function isPowerShellLanguage(language) {
+  if (typeof language !== "string") return false;
+  let name = language.toLowerCase();
+  const slash = Math.max(name.lastIndexOf("/"), name.lastIndexOf("\\"));
+  if (slash >= 0) name = name.slice(slash + 1);
+  if (name.endsWith(EXE_SUFFIX)) name = name.slice(0, name.length - EXE_SUFFIX.length);
+  return has(POWERSHELL_NAMES, name);
+}
 function shellHit(cmd, rules) {
   const whole = matchesAnyDenyPattern(cmd, rules);
   if (whole !== null) return whole;
   const parsed = parseShell(cmd);
   if (!parsed.ok) return couldMatchRule(cmd, rules);
-  for (const c of unwrap(parsed.commands)) {
-    const h = segmentHit(c, rules) ?? inlineCodeHit(c, rules);
+  return commandsHit(cmd, unwrap(parsed.commands), rules, true);
+}
+function commandsHit(cmd, cmds, rules, inline) {
+  if (rules.length === 0) return null;
+  let vars = null;
+  let stdin = false;
+  for (const c of cmds) {
+    const h = segmentHit(c, rules) ?? (inline ? inlineCodeHit(c, rules) : null);
     if (h !== null) return h;
+    if (c.readsStdin === true) stdin = true;
+    const v = varName(c.argv0);
+    if (v === null) continue;
+    vars ??= assignments(cmd);
+    for (const value of [...vars.get(v.name) ?? [], ...v.fallback === null ? [] : [v.fallback]]) {
+      const words2 = value.split(" ").filter((w) => w !== "");
+      if (words2.length === 0) continue;
+      const as = { ...c, argv0: baseName(words2[0]), args: [...words2.slice(1), ...c.args], raw: [value, ...c.args].join(" ") };
+      const vh = segmentHit(as, rules);
+      if (vh !== null) return vh;
+    }
   }
+  return stdin ? codeTextHit(cmd, rules) : null;
+}
+function varName(word) {
+  if (!word.startsWith(VAR_MARK)) return null;
+  const braced = word.startsWith(VAR_OPEN);
+  const body = braced ? word.endsWith(VAR_CLOSE) ? word.slice(VAR_OPEN.length, word.length - VAR_CLOSE.length) : null : word.slice(VAR_MARK.length);
+  if (body === null || body === "") return null;
+  let k = 0;
+  while (k < body.length && isVarChar(body[k])) k++;
+  if (k === 0) return null;
+  const name = body.slice(0, k);
+  if (k === body.length) return { name, fallback: null };
+  if (!braced) return null;
+  for (const op of VAR_DEFAULT_OPS) if (body.startsWith(op, k)) return { name, fallback: body.slice(k + op.length) };
   return null;
+}
+function isVarChar(ch) {
+  return ch >= "a" && ch <= "z" || ch >= "A" && ch <= "Z" || ch >= "0" && ch <= "9" || ch === "_";
+}
+function assignments(cmd) {
+  const out = /* @__PURE__ */ new Map();
+  for (const t of lex(cmd)) {
+    if (t.kind !== "word" || !isAssignment(t.text)) continue;
+    const eq = t.text.indexOf("=");
+    const name = t.text.slice(0, t.text[eq - 1] === "+" ? eq - 1 : eq);
+    const list2 = out.get(name) ?? [];
+    list2.push(dequote(t.text.slice(eq + 1)));
+    out.set(name, list2);
+  }
+  return out;
+}
+function runWrapperCommand(cmd) {
+  if (!cmd.includes(RUN_WRAPPER_FILE)) return null;
+  const parsed = parseShell(cmd);
+  if (!parsed.ok) return null;
+  const found = [];
+  for (const c of unwrap(parsed.commands)) {
+    if (toolName(c.argv0) !== RUN_WRAPPER_NODE || c.args.length < RUN_WRAPPER_MIN_ARGS) continue;
+    const file = c.args[0].split("\\").join("/");
+    if (baseName(file) !== RUN_WRAPPER_FILE || !isBase64Url(c.args[1])) continue;
+    found.push(Buffer.from(c.args[1], "base64url").toString("utf8"));
+  }
+  return found.length === 0 ? null : found.join("\n");
+}
+function isBase64Url(word) {
+  if (word === "") return false;
+  for (const ch of word) if (!isVarChar(ch) && !BASE64_EXTRA.includes(ch)) return false;
+  return true;
 }
 function inlineCodeHit(c, rules) {
   if (rules.length === 0) return null;
@@ -6349,10 +6908,8 @@ function bash(ev, row, input, rules, root) {
   const parsed = parseShell(cmd);
   if (!parsed.ok) return couldMatch(cmd, rules) ? deny(prefixToolNames(PARSE_ERROR_DENY_LINE, row.toolNamePrefix)) : psShellDump(ev, cmd, row, root) ?? ALLOW;
   const cmds = unwrap(parsed.commands);
-  for (const c of cmds) {
-    const h = segmentHit(c, rules);
-    if (h !== null) return deny(USER_DENY_REASON_PREFIX + h);
-  }
+  const h = commandsHit(cmd, cmds, rules, false);
+  if (h !== null) return deny(USER_DENY_REASON_PREFIX + h);
   if (!hasReplace(row) || isSubagentCall(ev)) {
     for (const c of cmds) {
       const kind = denyKind(c);
@@ -6362,7 +6919,7 @@ function bash(ev, row, input, rules, root) {
   return shellDump(ev, cmds, row, root) ?? psShellDump(ev, cmd, row, root) ?? ALLOW;
 }
 function denyKind(c) {
-  const name = c.argv0.toLowerCase();
+  const name = toolName(c.argv0);
   if (has(CURL_COMMANDS, name) && bodyReachesOutput(name, c)) return "curl";
   if (inlineHttp(c.raw)) return "http";
   if (has(BUILD_COMMANDS, name)) return "build";
@@ -6396,14 +6953,14 @@ function inlineHttp(raw) {
 var CD_COMMAND = "cd";
 function fileSize(abs) {
   try {
-    const st = statSync2(abs);
+    const st = statSync3(abs);
     return st.isFile() ? st.size : -1;
   } catch {
     return -1;
   }
 }
 function bigDeny(ev, row, cwd, p, size, root) {
-  const abs = resolve5(cwd, p);
+  const abs = resolve6(cwd, p);
   if (size <= OUTPUT_CAP || isOwnFile(ev.agent, cwd, p)) return null;
   if (executeCanOpen(root, abs)) return deny(READ_DENY_MESSAGE(abs, size, row.toolNamePrefix));
   return deny(ev.agent === PATH_RANGE_AGENT ? READ_DENY_PATH_RANGE_MESSAGE(abs, size) : READ_DENY_RANGE_MESSAGE(abs, size));
@@ -6412,7 +6969,7 @@ function executeCanOpen(root, abs) {
   if (typeof root === "string") return isInsideAny([root], abs);
   if (isInsideAny([root.worktree], abs)) return true;
   try {
-    return isInsideAny([root.containmentRoot], abs);
+    return isInsideAny(root.containmentRoots ?? [root.containmentRoot], abs);
   } catch {
     return false;
   }
@@ -6420,7 +6977,7 @@ function executeCanOpen(root, abs) {
 function read(ev, row, input, root) {
   if (!present(input.offset) && !present(input.limit) && !isScriptCall(ev)) {
     for (const p of readPaths(input)) {
-      const abs = resolve5(ev.cwd, p);
+      const abs = resolve6(ev.cwd, p);
       const size = fileSize(abs);
       if (size > OUTPUT_CAP && !isMediaRead(ev.agent, abs)) {
         const d = bigDeny(ev, row, ev.cwd, p, size, root);
@@ -6436,7 +6993,7 @@ function shellDump(ev, cmds, row, root) {
   let verdict = null;
   for (const c of cmds) {
     const name = c.argv0.toLowerCase();
-    if (name === CD_COMMAND && c.args.length === 1 && c.insideConstruct === void 0) dir = resolve5(dir, c.args[0]);
+    if (name === CD_COMMAND && c.args.length === 1 && c.insideConstruct === void 0) dir = resolve6(dir, c.args[0]);
     if (c.redirectsToFile || c.endsInBoundedSink || c.pipesOut === true || c.insideConstruct !== void 0) continue;
     if (!has(SHELL_DUMP_COMMANDS, name)) continue;
     const d = dumpTarget(name, c.args);
@@ -6445,7 +7002,7 @@ function shellDump(ev, cmds, row, root) {
       verdict = ALLOW;
       continue;
     }
-    const abs = resolve5(dir, d.file);
+    const abs = resolve6(dir, d.file);
     const big = bigDeny(ev, row, dir, d.file, fileSize(abs), root);
     if (big !== null) return big;
   }
@@ -6517,8 +7074,8 @@ function dumpTarget(name, args) {
   return files.length === 1 && files[0] !== OPT3 ? { file: files[0], bounded } : null;
 }
 
-// src/core/project/resolve.ts
-import { basename as basename2, dirname as dirname3, isAbsolute as isAbsolute4, join as join6, resolve as resolve6 } from "node:path";
+// src/core/policy/ask-grant.ts
+import { join as join7 } from "node:path";
 
 // src/core/project/sha256.ts
 var K = new Uint32Array([
@@ -6632,8 +7189,29 @@ function sha256Hex(text) {
   return h.map((x) => x.toString(16).padStart(8, "0")).join("");
 }
 
+// src/core/policy/ask-grant.ts
+var { mkdirSync: mkdirSync3, readdirSync: readdirSync5, rmSync: rmSync2, statSync: statSync4, unlinkSync, writeFileSync, readFileSync: readFileSync4 } = process.getBuiltinModule("node:fs");
+var RUN_GRANT_KEY = "run.mjs\0";
+function grantFile(projectDir, callId) {
+  return join7(projectDir, ASK_GRANTS_DIR, sha256Hex(callId));
+}
+function takeAskGrant(projectDir, callId, tool, now = Date.now()) {
+  if (callId === void 0 || callId === "") return false;
+  const f = grantFile(projectDir, callId);
+  try {
+    const st = statSync4(f, { throwIfNoEntry: false });
+    if (st === void 0) return false;
+    const named = readFileSync4(f, "utf8");
+    unlinkSync(f);
+    return named === tool && now - st.mtimeMs <= ASK_GRANT_TTL_MS;
+  } catch {
+    return false;
+  }
+}
+
 // src/core/project/resolve.ts
-var { existsSync: existsSync3, readFileSync: readFileSync4, realpathSync: realpathSync4, statSync: statSync3 } = process.getBuiltinModule("node:fs");
+import { dirname as dirname3, isAbsolute as isAbsolute4, join as join8, resolve as resolve7 } from "node:path";
+var { existsSync: existsSync3, readFileSync: readFileSync5, realpathSync: realpathSync5, statSync: statSync5 } = process.getBuiltinModule("node:fs");
 function sourceOf(agent) {
   switch (agent) {
     case "claude-code":
@@ -6676,10 +7254,10 @@ function gitDirs(dir) {
   let cur = nearestRealDir(dir);
   const start = cur;
   for (; ; ) {
-    const gitDir = gitDirAt(join6(cur, GIT_DIR_NAME));
+    const gitDir = gitDirAt(join8(cur, GIT_DIR_NAME));
     if (gitDir !== null) {
-      const common = firstLine(join6(gitDir, GIT_COMMONDIR_FILE));
-      return { commonDir: realpathSync4.native(common === null ? gitDir : resolve6(gitDir, common)), worktree: cur, start };
+      const common = firstLine(join8(gitDir, GIT_COMMONDIR_FILE));
+      return { commonDir: realpathSync5.native(common === null ? gitDir : resolve7(gitDir, common)), worktree: cur, start };
     }
     const up = dirname3(cur);
     if (up === cur) return { commonDir: null, start };
@@ -6688,9 +7266,9 @@ function gitDirs(dir) {
 }
 function nearestRealDir(dir) {
   const walk2 = isAbsolute4(dir);
-  for (let d = walk2 ? resolve6(dir) : dir; ; ) {
+  for (let d = walk2 ? resolve7(dir) : dir; ; ) {
     try {
-      return realpathSync4.native(d);
+      return realpathSync5.native(d);
     } catch {
       const up = dirname3(d);
       if (!walk2 || up === d) throw new CtxError("NO_GIT_DIR", { path: dir });
@@ -6701,22 +7279,22 @@ function nearestRealDir(dir) {
 function gitDirAt(dotGit) {
   let gitDir;
   try {
-    if (statSync3(dotGit).isDirectory()) {
+    if (statSync5(dotGit).isDirectory()) {
       gitDir = dotGit;
     } else {
       const line = firstLine(dotGit);
       if (line === null || !line.startsWith(GITDIR_FILE_PREFIX)) return null;
-      gitDir = resolve6(dirname3(dotGit), line.slice(GITDIR_FILE_PREFIX.length));
+      gitDir = resolve7(dirname3(dotGit), line.slice(GITDIR_FILE_PREFIX.length));
     }
   } catch {
     return null;
   }
-  return existsSync3(join6(gitDir, GIT_HEAD_FILE)) ? gitDir : null;
+  return existsSync3(join8(gitDir, GIT_HEAD_FILE)) ? gitDir : null;
 }
 function firstLine(file) {
   let text;
   try {
-    text = readFileSync4(file, "utf8");
+    text = readFileSync5(file, "utf8");
   } catch {
     return null;
   }
@@ -6730,10 +7308,32 @@ function git(dir, args) {
   if (r.error !== void 0 || r.status !== 0) throw new CtxError("NO_GIT_DIR", { path: dir });
   return r.stdout.split("\n").filter((l) => l !== "");
 }
-function containmentRootOf(dir, commonDir) {
-  const repoDir = basename2(commonDir) === GIT_DIR_NAME ? dirname3(commonDir) : commonDir;
-  const worktrees = git(dir, ["worktree", "list", "--porcelain"]).filter((l) => l.startsWith(GIT_WORKTREE_LINE_PREFIX)).map((l) => l.slice(GIT_WORKTREE_LINE_PREFIX.length));
-  return commonRoot([dir, dirname3(repoDir), ...worktrees]);
+function realOrUndefined(p) {
+  try {
+    return realpathSync5.native(p);
+  } catch {
+    return void 0;
+  }
+}
+function containmentRootsOf(dir) {
+  let lines;
+  try {
+    lines = git(dir, ["worktree", "list", "--porcelain"]);
+  } catch {
+    return [dir];
+  }
+  const out = [dir];
+  let last;
+  for (const l of lines) {
+    if (l.startsWith(GIT_WORKTREE_LINE_PREFIX)) {
+      last = realOrUndefined(l.slice(GIT_WORKTREE_LINE_PREFIX.length));
+      if (last !== void 0 && !out.includes(last)) out.push(last);
+    } else if (l === GIT_BARE_LINE && last !== void 0 && last !== dir) {
+      out.splice(out.indexOf(last), 1);
+      last = void 0;
+    }
+  }
+  return out;
 }
 function resolveProject(agent, src) {
   return resolveProjectFrom(sourceOf(agent), agent, src);
@@ -6747,23 +7347,27 @@ function resolveProjectFrom(source, agent, src) {
   const worktree = repo.commonDir === null ? repo.start : repo.worktree;
   let key;
   let pdir;
-  let root;
+  let roots;
   return {
     get projectKey() {
       key ??= sha256Hex(commonDir).slice(0, PROJECT_KEY_HEX_LEN);
       return key;
     },
     get projectDir() {
-      pdir ??= join6(resolveConfigDir(process.env), PROJECTS_DIR_NAME, this.projectKey);
+      pdir ??= join8(resolveConfigDir(process.env), PROJECTS_DIR_NAME, this.projectKey);
       return pdir;
     },
     get dbPath() {
-      return join6(this.projectDir, DB_FILE_NAME);
+      return join8(this.projectDir, DB_FILE_NAME);
     },
     worktree,
-    get containmentRoot() {
-      root ??= plain ?? containmentRootOf(worktree, commonDir);
-      return root;
+    startDir: repo.start,
+    // D-SEC-RULE-FILES-1 (H2): the started folder's realpath, where Claude Code reads project settings
+    // D-SEC-CONTAIN-1: the session's own worktree (messages name it); containmentRoots holds every root.
+    containmentRoot: worktree,
+    get containmentRoots() {
+      roots ??= plain !== void 0 ? [plain] : containmentRootsOf(worktree);
+      return roots;
     },
     agent,
     source
@@ -6812,19 +7416,19 @@ function buildChildEnv(parent, extra) {
 }
 
 // src/core/sandbox/runtimes.ts
-import { accessSync, constants as fsConstants, statSync as statSync4 } from "node:fs";
+import { accessSync, constants as fsConstants, statSync as statSync6 } from "node:fs";
 import path2 from "node:path";
 
 // src/core/sandbox/app-alias.ts
 import { spawnSync } from "node:child_process";
-import { lstatSync as lstatSync2 } from "node:fs";
+import { lstatSync as lstatSync3 } from "node:fs";
 import path from "node:path";
 var checked = /* @__PURE__ */ new Map();
 function runsAsAlias(full, env) {
   if (path.basename(path.dirname(full)).toLowerCase() !== WIN_APP_ALIAS_DIR) return false;
   let st;
   try {
-    st = lstatSync2(full, { throwIfNoEntry: false });
+    st = lstatSync3(full, { throwIfNoEntry: false });
   } catch {
     return false;
   }
@@ -6881,7 +7485,7 @@ function fileNames(name, pathExt) {
 function probe(full) {
   let st;
   try {
-    st = statSync4(full, { throwIfNoEntry: false });
+    st = statSync6(full, { throwIfNoEntry: false });
   } catch {
     return "unreadable";
   }
@@ -6976,10 +7580,10 @@ function startArgv(argv) {
   return sh === null ? null : [sh, ...argv];
 }
 function runProcess(argv, o) {
-  return new Promise((resolve7) => {
+  return new Promise((resolve8) => {
     const isWin2 = process.platform === "win32";
     const start = startArgv(argv);
-    if (start === null) return resolve7(NOT_STARTED);
+    if (start === null) return resolve8(NOT_STARTED);
     let child;
     try {
       child = spawn2(start[0], start.slice(1), {
@@ -6996,7 +7600,7 @@ function runProcess(argv, o) {
         windowsHide: true
       });
     } catch {
-      return resolve7(NOT_STARTED);
+      return resolve8(NOT_STARTED);
     }
     const stdoutChunks = [];
     const stderrChunks = [];
@@ -7033,7 +7637,7 @@ function runProcess(argv, o) {
       clearTimeout(stopTimer);
       o.signal.removeEventListener("abort", onAbort);
       const over = killedBy === "output";
-      resolve7({
+      resolve8({
         stdout: over ? Buffer.alloc(0) : Buffer.concat(stdoutChunks),
         stderr: over ? Buffer.alloc(0) : Buffer.concat(stderrChunks),
         exitCode,
@@ -7304,17 +7908,17 @@ function htmlBlocks(src) {
   pushTrimmed(out, src, blockStart, src.length);
   return out;
 }
-function isLetter(c) {
+function isLetter2(c) {
   return c >= "a" && c <= "z" || c >= "A" && c <= "Z";
 }
 function isNameChar(c) {
-  return isLetter(c) || c >= "0" && c <= "9" || c === "-" || c === ":";
+  return isLetter2(c) || c >= "0" && c <= "9" || c === "-" || c === ":";
 }
 function readTag(src, i) {
   let j = i + 1;
   const close = src[j] === "/";
   if (close) j += 1;
-  if (j >= src.length || !isLetter(src[j])) return void 0;
+  if (j >= src.length || !isLetter2(src[j])) return void 0;
   const nameStart = j;
   while (j < src.length && isNameChar(src[j])) j += 1;
   const name = src.slice(nameStart, j).toLowerCase();
@@ -7379,7 +7983,7 @@ function tokenAcross(src, at2, lo, hi) {
   while (b < hi && b - at2 < TOKEN_SIDE_MAX && wordChar(src.charCodeAt(b))) b += 1;
   return src.slice(a, b);
 }
-function merge(src, blocks, join8, cap, lineCut) {
+function merge(src, blocks, join10, cap, lineCut) {
   const out = [];
   const scratch = new Uint8Array(cap);
   let wide;
@@ -7389,7 +7993,7 @@ function merge(src, blocks, join8, cap, lineCut) {
     out.push(title === void 0 ? { ord: out.length, text: src.slice(start, end), bytes: bytes3 } : { ord: out.length, text: src.slice(start, end), bytes: bytes3, title });
   };
   for (const b of blocks) {
-    if (cur !== void 0 && !join8) {
+    if (cur !== void 0 && !join10) {
       emit(cur.start, cur.end, curBytes);
       cur = void 0;
     }
@@ -7497,7 +8101,7 @@ function sourceLabel(command) {
   return Array.from(RUN_LABEL_PREFIX + first).slice(0, SOURCE_LABEL_MAX_CHARS).join("");
 }
 function moreLine2(bundleDir, sourceId, terms) {
-  return RUN_MORE_PREFIX + shellWord(join7(bundleDir, SEARCH_WRAPPER_FILE)) + " " + sourceId + " " + shellWord(terms);
+  return RUN_MORE_PREFIX + shellWord(join9(bundleDir, SEARCH_WRAPPER_FILE)) + " " + sourceId + " " + shellWord(terms);
 }
 function bytes2(s) {
   return Buffer.byteLength(s, "utf8");
@@ -7516,6 +8120,12 @@ function cancelOnSignal() {
   }
   return { signal: ac.signal, code: () => code };
 }
+function askRule(ev, row, project, ask) {
+  if (ask.length === 0) return null;
+  const tool = ev.tool;
+  const asked = decide({ ...ev, tool: { ...tool, name: "ctx_execute", canonicalName: "ctx_execute", input: { language: SHELL, code: String(tool.input.command) } } }, row, [], project, ask);
+  return asked.kind === "ask" && asked.reason.startsWith(USER_ASK_REASON_PREFIX) ? asked.reason : null;
+}
 async function runWrapperMain(argv, env) {
   const cmdArg = argv[2];
   const rulesArg = argv[3];
@@ -7527,19 +8137,26 @@ async function runWrapperMain(argv, env) {
   const cancel = cancelOnSignal();
   const cwd = process.cwd();
   const sessionId = RUN_SESSION_PREFIX + randomUUID();
-  const ev = {
-    event: "PreToolUse",
-    agent: RUN_WRAPPER_AGENT,
-    sessionId,
-    cwd,
-    tool: { name: BASH2, canonicalName: BASH2, input: { command, description } }
-  };
-  const d = decide(ev, getAdapter(RUN_WRAPPER_AGENT), rules);
-  if (d.kind === "deny" && userPolicyDeny(d.reason)) return exit(RUN_FAIL_EXIT, "", d.reason + "\n");
+  const row = getAdapter(RUN_WRAPPER_AGENT);
   try {
+    const project = projectOf(argv, cwd);
+    const own2 = readUserRules(ruleDirsOf(project), RUN_WRAPPER_AGENT, env);
+    if (own2 !== null && own2.closed === true || own2 === null && env[REQUIRE_SECURITY_ENV] === "1") {
+      return exit(RUN_FAIL_EXIT, "", prefixToolNames(POLICY_UNREADABLE_LINE, row.toolNamePrefix) + "\n");
+    }
+    const ev = {
+      event: "PreToolUse",
+      agent: RUN_WRAPPER_AGENT,
+      sessionId,
+      cwd,
+      tool: { name: BASH2, canonicalName: BASH2, input: { command, description } }
+    };
+    const d = decide(ev, row, own2 === null ? rules : [...rules, ...own2.deny], project);
+    if (d.kind === "deny" && userPolicyDeny(d.reason)) return exit(RUN_FAIL_EXIT, "", d.reason + "\n");
+    const ask = own2 === null ? null : askRule(ev, row, project, own2.ask);
+    if (ask !== null && !takeAskGrant(project.projectDir, RUN_GRANT_KEY + command, BASH2)) return exit(RUN_FAIL_EXIT, "", ask + USER_ASK_REFUSED_SUFFIX + "\n");
     const runtime = findRuntime(SHELL);
     if (runtime === null) throw noRuntimeError(SHELL);
-    const project = projectOf(argv, cwd);
     const r = await runProcess([runtime, "-c", command], {
       cwd,
       env: buildChildEnv(env, { ...PLAIN_OUTPUT_ENV }),
@@ -7582,7 +8199,7 @@ async function searchWrapperMain(argv, _env) {
     const db = await openDb(projectOf(argv, projectDir), { inCall: true });
     let text;
     try {
-      const searchPath = join7(dirname4(argv[1] ?? ""), SEARCH_WRAPPER_FILE);
+      const searchPath = join9(dirname4(argv[1] ?? ""), SEARCH_WRAPPER_FILE);
       const ordered = terms.trim() === "" ? orderedPage(db, id, offset, (end) => "More: " + SEARCH_TWIN_CALL(searchPath, sourceHandle(id), "", projectDir) + " " + end) : null;
       text = ordered ?? selectChunks(db, id, terms, OUTPUT_CAP).text;
     } finally {

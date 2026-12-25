@@ -327,6 +327,10 @@ var D1_PACKAGE_FILE = "package.json";
 var GIT_LS_REMOTE_TAG_ARGS = Object.freeze(["--tags", "--refs"]);
 var RELEASE_TAG_PATTERN = "v*";
 var D1_GIT_CHECK_FIX = `git ls-remote --tags --refs ${RELEASE_REPO_URL} "${RELEASE_TAG_PATTERN}"`;
+var NPM_DEFAULT_REGISTRY = "https://registry.npmjs.org/";
+var D1_DIST_TAGS_PATH = "-/package/context-mode/dist-tags";
+var D1_REGISTRY_URL = NPM_DEFAULT_REGISTRY + D1_DIST_TAGS_PATH;
+var NPM_GLOBAL_RC = Object.freeze(["etc", "npmrc"]);
 var D1_PRERELEASE_SEP = "-";
 var D1_DEFAULT_TAG = "latest";
 var D2_NODE_FIX = `nvm install ${NODE_MIN.split(".")[0]}, or install it from https://nodejs.org; put it first on PATH, then restart the agent`;
@@ -544,6 +548,12 @@ var SETTINGS_FILE = "settings.json";
 var CLAUDE_USER_CONFIG_FILE = ".claude.json";
 var HOOKS_JSON_FILE = "hooks.json";
 var CLAUDE_CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR";
+var MANAGED_SETTINGS_DIRS = Object.freeze({
+  darwin: "/Library/Application Support/ClaudeCode",
+  win32: "C:\\Program Files\\ClaudeCode",
+  linux: "/etc/claude-code"
+});
+var ANSI_HEX_DIGITS = Object.freeze({ x: 2, u: 4, U: 8 });
 var SETUP_BACKUP_DIR_NAME = "backups";
 var SETUP_MANIFEST_FILE = "manifest.json";
 var CODEX_HOME_ENV = "CODEX_HOME";
@@ -5239,7 +5249,7 @@ var { closeSync, openSync, readSync } = process.getBuiltinModule("node:fs");
 import { extname as extname2, join as join4, resolve as resolve3, sep as sep2 } from "node:path";
 
 // src/core/project/contain.ts
-import { dirname as dirname3, isAbsolute as isAbsolute2, join as join3, parse, relative, resolve as resolve2, sep } from "node:path";
+import { isAbsolute as isAbsolute2, join as join3, relative, resolve as resolve2, sep } from "node:path";
 var { lstatSync: lstatSync2, realpathSync: realpathSync2 } = process.getBuiltinModule("node:fs");
 function components(p3) {
   return p3.split(sep).filter((c3) => c3 !== "");
@@ -5434,7 +5444,7 @@ import { join as join8 } from "node:path";
 
 // src/core/ops/host-config.ts
 import { existsSync as existsSync5, readFileSync as readFileSync2 } from "node:fs";
-import { dirname as dirname5, join as join7 } from "node:path";
+import { dirname as dirname4, join as join7 } from "node:path";
 
 // node_modules/eslint-visitor-keys/lib/visitor-keys.js
 var KEYS2 = {
@@ -7587,15 +7597,15 @@ function atomicWriteFile(file, text2, opts = {}) {
 
 // src/core/ops/bundle-dir.ts
 import { existsSync as existsSync4 } from "node:fs";
-import { dirname as dirname4, join as join6 } from "node:path";
+import { dirname as dirname3, join as join6 } from "node:path";
 import { fileURLToPath } from "node:url";
 function bundleDirOf(argv1, moduleFile) {
-  const own2 = dirname4(argv1);
+  const own2 = dirname3(argv1);
   if (existsSync4(join6(own2, SERVER_ENTRY_FILE))) return own2;
-  let dir = dirname4(moduleFile);
+  let dir = dirname3(moduleFile);
   for (; ; ) {
     if (existsSync4(join6(dir, SERVER_ENTRY_FILE))) return dir;
-    const up = dirname4(dir);
+    const up = dirname3(dir);
     if (up === dir) return own2;
     dir = up;
   }
@@ -7609,7 +7619,7 @@ function ownBundleDir() {
 
 // src/core/ops/host-config.ts
 function opencodeConfigFile(path18) {
-  const jsonc = join7(dirname5(path18), OPENCODE_CONFIG_FILES[0]);
+  const jsonc = join7(dirname4(path18), OPENCODE_CONFIG_FILES[0]);
   return existsSync5(jsonc) ? jsonc : path18;
 }
 function stripJsonComments(text2) {
@@ -8335,7 +8345,7 @@ function detectV1(agent, home, scope = {}) {
 
 // src/core/ops/plugin-root.ts
 import { existsSync as existsSync7, readdirSync as readdirSync5, readFileSync as readFileSync4, realpathSync as realpathSync4 } from "node:fs";
-import { dirname as dirname6, isAbsolute as isAbsolute3, join as join9, sep as sep3 } from "node:path";
+import { dirname as dirname5, isAbsolute as isAbsolute3, join as join9, sep as sep3 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 var parseOrNull = (text2) => {
   try {
@@ -8500,7 +8510,7 @@ function piSettingsGate(env, home, pkgDir, cwd) {
 
 // src/core/ops/doctor-env.ts
 import { existsSync as existsSync9, readFileSync as readFileSync6, realpathSync as realpathSync6 } from "node:fs";
-import { isAbsolute as isAbsolute4, join as join10, relative as relative2 } from "node:path";
+import { dirname as dirname6, isAbsolute as isAbsolute4, join as join10, relative as relative2 } from "node:path";
 function bundleVersion(bundleDir) {
   try {
     const v = JSON.parse(readFileSync6(join10(bundleDir, D1_PACKAGE_FILE), "utf8")).version;
