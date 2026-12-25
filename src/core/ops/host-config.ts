@@ -504,6 +504,18 @@ export function ownMcpValue(agent: AgentId, node: string, server: string): Recor
 export interface OwnAccept {
   nodePath?: boolean;             // an absolute node path (setup writes process.execPath) counts as `node`
   listEntries?: readonly string[]; // list entries setup writes in place of the upgrade form (OpenCode plugin file path)
+  otherServer?: boolean;          // D-1654-D3-OTHER-BUNDLE-1: the server.mjs the entry names counts when that file exists
+}
+
+/** D-1654-D3-OTHER-BUNDLE-1 (#1654): the server.mjs an MCP entry runs (args[0]) when that file exists. The doctor can run
+ *  from another context-mode bundle than the one the host config names (a harness with its own copy); that entry is the
+ *  one setup wrote, as the hook entries are read by shape (any <dir>/hook.mjs). A missing file stays wrong. */
+function namedServer(args: unknown): string | undefined {
+  if (!Array.isArray(args) || typeof args[0] !== "string") return undefined;
+  const p = args[0];
+  let at = -1;
+  for (const sep of V1_PATH_SEPS) at = Math.max(at, p.lastIndexOf(sep));
+  return at >= 0 && p.slice(at + 1) === SERVER_ENTRY_FILE && existsSync(p) ? p : undefined;
 }
 
 /** D-DOC-RT-1, D-OC2-ENTRY-1: the OpenCode plugin entry setup lists (D-WIN-OCENTRY-1): the package dir, the running server bundle's dir. */
@@ -543,7 +555,8 @@ function ownTargets(agent: AgentId, accept: OwnAccept): OwnTarget[] {
       next(current) {
         const keep = isPlainObject(current) ? current : {};
         const node = accept.nodePath === true && isNodeCommand(keep[MCP_COMMAND_FIELD]) ? keep[MCP_COMMAND_FIELD] : HOST_NODE_COMMAND;
-        return { ...keep, ...ownMcpValue(agent, node, serverScript()) };
+        const server = (accept.otherServer === true ? namedServer(keep[MCP_ARGS_FIELD]) : undefined) ?? serverScript();
+        return { ...keep, ...ownMcpValue(agent, node, server) };
       },
     }, ...(mcp.also ?? []).map(([key, value]): OwnTarget => ({ key, next: () => value }))];
   }
