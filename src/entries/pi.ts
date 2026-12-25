@@ -216,12 +216,20 @@ export function hostExtension(pi: PiApi, host: PiHostId = "pi"): void {
     return reply;
   }
 
+  /** D-1649-PI-SCHEMA-DIALECT-1 (#1649): the input schema with no `$schema`. A Pi fork that checks arguments with a
+   *  draft-07 Ajv (gsd-pi 3.0.0: `ajv.compile(tool.parameters)`) threw on the 2020-12 dialect URI on the first call of
+   *  each session. The keywords the tools use read the same in both dialects, so each validator reads its own. */
+  function piParameters(tool: RegisteredTool<unknown>): Record<string, unknown> {
+    const { $schema: _dialect, ...parameters } = z.toJSONSchema(tool.schema) as Record<string, unknown>;
+    return parameters;
+  }
+
   function piTool(tool: RegisteredTool<unknown>): PiTool {
     return {
       name: tool.name,
       label: tool.name,
       description: tool.description,
-      parameters: z.toJSONSchema(tool.schema),
+      parameters: piParameters(tool),
       loadMode: "essential",
       // #1438: Pi checks `parameters` before execute, so a bad call got Pi's multi-line text. This hook runs first
       // and throws our one line with the corrected call; a good call passes through unchanged (same object).
