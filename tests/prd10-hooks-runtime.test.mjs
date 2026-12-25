@@ -609,6 +609,28 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
     assert.equal(typeof parsed(await handleHook("claude-code", read(dotdot, "toolu_link_dotdot"), env)).updatedToolOutput, "object", "a .. step through the link still replaces");
   });
 
+  // #1648 D-1648-OWN-CAT-1 (Runan92): "`cat` of an own instruction file is replaced on Claude Code; `Read` of the same file
+  // passes whole". D-R48-OWN-FILE-1 lets the one-file shell dump of an own file through on PreToolUse; the PostToolUse
+  // replace asked only Read. A Bash call whose whole output is one own file (one dump command, a `cd` before it allowed,
+  // `~/` as the shell reads it) now reaches the model whole. Any other shell output, also one that only starts with the
+  // own file, still replaces.
+  test("[#1648] D-1648-OWN-CAT-1: a Bash cat of an own instruction file over the trigger reaches the model whole, as a Read does; other shell output still replaces", async () => {
+    const content = bigText(REPLACE_TRIGGER_BYTES * 3);
+    const dir = join(root, ".claude", "skills", "demo-1648");
+    const ref = join(dir, "SKILL.md");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(ref, content);
+    const proj = join(repo, "big-1648.md");
+    writeFileSync(proj, content);
+    const bash = (command, id) => cc({ hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command }, tool_use_id: "toolu_1648_" + id,
+      tool_response: { stdout: content, stderr: "", interrupted: false, isImage: false } });
+    const whole = [["cat " + ref, "a"], ["cat '" + ref + "'", "b"], ["cd " + dir + " && cat SKILL.md", "c"], ["cat ~/.claude/skills/demo-1648/SKILL.md", "d"]];
+    for (const [command, id] of whole) assert.equal(parsed(await handleHook("claude-code", bash(command, id), env)), null, command);
+    const replaced = [["cat " + proj, "e"], ["cat " + ref + " && cat " + proj, "f"], ["cat " + ref + " " + proj, "g"], ["cat " + ref + " | sort", "h"],
+      ["grep -r rule " + join(root, ".claude"), "i"], ["cat " + ref + "; echo $(cat " + proj + ")", "j"], ["cat $(echo " + proj + ")", "k"]];
+    for (const [command, id] of replaced) assert.equal(typeof parsed(await handleHook("claude-code", bash(command, id), env))?.updatedToolOutput, "object", command);
+  });
+
   // #1404: "OpenCode: the skill tool result over 4096 B is replaced by a ctx_search pointer, so skills never load in
   // full". A skill load is instructions the model must read whole (README: "a loaded skill joins the prompt in full"),
   // as on Claude Code, whose PostToolUse matcher leaves Skill out. A shell output of the same size still replaces.
