@@ -374,7 +374,7 @@ describe("PRD-v2 section 10: seeded hook fuzz on every host", () => {
   }
 
   // A PreToolUse payload that names one of this host's own ctx_* tools (any casing of the key set).
-  function namesOwnTool(host, stdin) {
+  function namesOwnTool(host, stdin, only) {
     let p;
     try { p = JSON.parse(stdin); } catch { return false; }
     if (!isObj(p)) return false;
@@ -385,9 +385,16 @@ describe("PRD-v2 section 10: seeded hook fuzz on every host", () => {
       const name = p[keys.tool];
       if (typeof name !== "string") continue;
       const own = host === "opencode" ? "context-mode_ctx_" : PREFIX[host] + "ctx_";
-      if (name.startsWith(own) && name.length > own.length) return true;
+      if (name.startsWith(own) && name.length > own.length && (only === undefined || only.some((t) => name === own.slice(0, -"ctx_".length) + t))) return true;
     }
     return false;
+  }
+
+  // D-SEC-TOOL-RULES-1 (M1): under CONTEXT_MODE_REQUIRE_SECURITY=1 a failed hook checked no rule, so it denies the own tools
+  // that run commands or read files; every other own tool stays reachable.
+  const STRICT_OWN = ["ctx_execute", "ctx_batch", "ctx_index"];
+  function mayDenyOwn(host, stdin, env) {
+    return env.CONTEXT_MODE_REQUIRE_SECURITY === "1" && namesOwnTool(host, stdin, STRICT_OWN);
   }
 
   function problems(host, c, res) {
@@ -444,7 +451,7 @@ describe("PRD-v2 section 10: seeded hook fuzz on every host", () => {
         if (res.status === 2) cn.exit2++;
         slow.push({ host, name: c.name, ms: Math.round(res.ms) });
         if (slow.length > 400) { slow.sort((a, b) => b.ms - a.ms); slow.length = 50; }
-        const pr = problems(host, c, res);
+        const pr = problems(host, mayDenyOwn(host, c.stdin, env) ? { ...c, own: false } : c, res);
         if (pr.length > 0) bad.push({ name: c.name, problems: pr, stdin: c.stdin.length > 600 ? c.stdin.slice(0, 600) + `...(${c.stdin.length} chars)` : c.stdin, stderr: res.stderr.slice(0, 300) });
       });
       assert.equal(ran, cases.length);
