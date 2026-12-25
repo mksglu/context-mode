@@ -2122,6 +2122,90 @@ describe("ADR-0008 user deny rules from settings", () => {
     assert.equal(readUserRules(p, "claude-code", { ...env, CONTEXT_MODE_REQUIRE_SECURITY: "1" }), null, "flag: fail closed");
   });
 
+
+  // ---- Bash rules on shell text (D-SEC-SHELL-1) ----
+
+  // M2: a Bash rule missed a command the shell runs from text it gets another way than as its first word: `exec`, `eval`,
+  // a script fed to a shell on stdin (a pipe, a heredoc, a here-string), ANSI-C quoting (`$'\x72m'`), a command in a
+  // variable set in the same text, `find -exec`, and the commands git runs from `-c alias.x=!cmd` and command-valued
+  // keys. Each is now read as the command it runs, in the hook's Bash, ctx_execute(shell) and ctx_batch checks alike.
+  // A rule word that is only data (`echo 'rm -rf x'`, a commit message) stays allowed.
+  test("[D-SEC-SHELL-1] M2: Bash rules match commands run by exec, eval, a shell fed on stdin, $'...', variables, find -exec and git -c", () => {
+    const CC = getAdapter("claude-code");
+    const ev = (name, input) => ({ event: "PreToolUse", agent: "claude-code", sessionId: "s", cwd: process.cwd(), tool: { name, canonicalName: name, input } });
+    const kinds = (cmd, rules) => [
+      decide(ev("Bash", { command: cmd }), CC, rules).kind,
+      decide(ev("ctx_execute", { language: "shell", code: cmd }), CC, rules).kind,
+      decide(ev("ctx_batch", { commands: ["ls", cmd] }), CC, rules).kind,
+    ].join("/");
+    const RM = ["Bash(rm -rf *)"];
+    const SUDO = ["Bash(sudo:*)"];
+    const D = "deny/deny/deny";
+    const A = "allow/allow/allow";
+    const rows = [
+      ["exec rm -rf /tmp/x", RM, D],
+      ["exec -a name rm -rf /tmp/x", RM, D],
+      ["eval 'rm -rf /tmp/x'", RM, D],
+      ["eval rm -rf /tmp/x", RM, D],
+      ["echo 'rm -rf /tmp/x' | sh", RM, D],
+      ["printf 'rm -rf /tmp/x' | bash -s", RM, D],
+      ["sh <<EOF\nrm -rf /tmp/x\nEOF", RM, D],
+      ["bash <<< 'rm -rf /tmp/x'", RM, D],
+      ["$'\\x72m' -rf /tmp/x", RM, D],
+      ["$'\\162m' -rf /tmp/x", RM, D],
+      ["X=rm; $X -rf /tmp/x", RM, D],
+      ["X=rm\n\"${X}\" -rf /tmp/x", RM, D],
+      ["${CMD:-rm} -rf /tmp/x", RM, D],
+      ["find . -exec rm -rf {} \\;", RM, D],
+      ["find . -execdir sudo id \\;", SUDO, D],
+      ["git -c alias.x='!rm -rf /tmp/x' x", RM, D],
+      ["git -c core.sshCommand='sudo id' fetch", SUDO, D],
+      ["git commit -m 'drop the rm -rf step'", RM, A],
+      ["echo 'rm -rf /tmp/x'", RM, A],
+      ["echo hi | sh", RM, A],
+      ["find . -name '*.log' -print", RM, A],
+      ["git -c core.quotepath=off status", SUDO, A],
+      ["eval echo hi", RM, A],
+      ["X=ls; $X -la", RM, A],
+      ["$'ls' -la", RM, A],
+    ];
+    assert.deepEqual(rows.map((r) => JSON.stringify(r[0]) + " " + kinds(r[0], r[1])), rows.map((r) => JSON.stringify(r[0]) + " " + r[2]));
+    // macOS and Windows find a command by any letter case, so the command name of a Bash rule folds there.
+    const folds = process.platform === "darwin" || process.platform === "win32";
+    assert.equal(kinds("RM -rf /tmp/x", RM), folds ? D : A, "RM on " + process.platform);
+    assert.equal(kinds("SUDO id", SUDO), folds ? D : A, "SUDO on " + process.platform);
+  });
+
+  // L6: Claude Code's PowerShell(...) rules never reached ctx_execute(language:"powershell"); only the Bash rules were read
+  // on its code. They apply now, by any letter case (PowerShell ignores case), deny and ask alike.
+  test("[D-SEC-SHELL-1] L6: PowerShell(...) rules apply to ctx_execute(language:\"powershell\")", () => {
+    const CC = getAdapter("claude-code");
+    const ev = (language, code) => ({ event: "PreToolUse", agent: "claude-code", sessionId: "s", cwd: process.cwd(), tool: { name: "ctx_execute", canonicalName: "ctx_execute", input: { language, code } } });
+    const kind = (language, code, deny, ask = []) => decide(ev(language, code), CC, deny, process.cwd(), ask).kind;
+    const RI = ["PowerShell(Remove-Item:*)"];
+    assert.equal(kind("powershell", "Remove-Item -Recurse -Force C:\\x", RI), "deny");
+    assert.equal(kind("powershell", "Get-ChildItem\nremove-item C:\\x", RI), "deny", "any letter case, any line");
+    assert.equal(kind("powershell", "Get-ChildItem C:\\x", RI), "allow");
+    assert.equal(kind("powershell", "Invoke-WebRequest https://example.com", [], ["PowerShell(Invoke-WebRequest:*)"]), "ask");
+    assert.equal(kind("powershell", "Get-Date", ["PowerShell"]), "deny", "a bare PowerShell rule");
+    assert.equal(kind("python", "print('Remove-Item x')", RI), "allow", "PowerShell rules read PowerShell code only");
+  });
+
+  // M5: a subagent's large shell command goes to run.mjs as base64. The hook saw only `node run.mjs <b64>`, so a Bash
+  // run.mjs call the model wrote itself skipped every Bash rule. The hook now reads the command it carries, deny and ask.
+  test("[D-SEC-SHELL-1] M5: the hook reads the command a run.mjs call carries, deny and ask rules alike", () => {
+    const CC = getAdapter("claude-code");
+    const b64 = (s) => Buffer.from(s, "utf8").toString("base64url");
+    const wrap = (cmd) => `node "/opt/cm/run.mjs" ${b64(cmd)} ${b64("[]")} ${b64("why")}`;
+    const ev = (command) => ({ event: "PreToolUse", agent: "claude-code", sessionId: "s", cwd: process.cwd(), tool: { name: "Bash", canonicalName: "Bash", input: { command } } });
+    const RM = ["Bash(rm -rf *)"];
+    assert.equal(decide(ev(wrap("rm -rf /tmp/x")), CC, RM).kind, "deny");
+    assert.equal(decide(ev(wrap("ls && rm -rf /tmp/x")), CC, RM).kind, "deny");
+    assert.equal(decide(ev(wrap("rm -rf /tmp/x")), CC, [], process.cwd(), RM).kind, "ask");
+    assert.equal(decide(ev(wrap("ls -la")), CC, RM, process.cwd(), RM).kind, "allow");
+    assert.equal(decide(ev("node run.mjs notbase64!"), CC, RM, process.cwd(), RM).kind, "allow");
+  });
+
 });
 
 describe("ADR-0001 PreToolUse routing (ported from v1)", () => {
