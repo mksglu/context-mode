@@ -552,6 +552,7 @@ export const RESUME_HINT = "This session may have run before. Call {prefix}ctx_r
 export const SUBAGENT_SOURCE_PREFIX = "subagent:"; // §4.6 step 5 source label: + canonical name + ":" + turn
 export const RUN_WRAPPER_FILE = "run.mjs"; // §4.5 step 3 case B, D-M3-arch-3: next to hook.mjs
 export const RUN_WRAPPER_NODE = "node"; // case B wrapper command head
+export const RUN_WRAPPER_MIN_ARGS = 2; // D-SEC-SHELL-1 (M5): <dir>/run.mjs and the base64url command, the least a wrapper call carries
 // ADR-0016 case B deny reason (drafts.md deny-subagent-run, D-M3-F-7): the subagent has Bash and no ctx tools,
 // so the reason names only the run.mjs line the encoder puts above it, never a ctx_* tool.
 export const SUBAGENT_RUN_DENY = "context-mode: This command sends its body into the conversation.\nRun the command on the line above with Bash instead. It runs the same command in the same folder, indexes the full output and prints only the part that matches your intent, with the same exit code.";
@@ -1114,6 +1115,17 @@ export const MANAGED_SETTINGS_DIRS: Readonly<Record<"darwin" | "win32" | "linux"
 });
 export const MANAGED_SETTINGS_FILE = "managed-settings.json";
 export const MANAGED_SETTINGS_DROPIN_DIR = "managed-settings.d";
+// D-SEC-READ-MATCH-1: the most link hops a Read rule check follows (the Linux ELOOP bound; a real chain never gets near it).
+export const MAX_PARSED_RULES = 256; // user-deny parsePattern cache; cleared when full
+export const MAX_LINK_HOPS = 40;
+// D-SEC-SHELL-1 (M2): bash's $'...' escapes (bash(1) QUOTING): hex digits per escape letter, octal digits, \cX mask.
+export const ANSI_HEX_DIGITS: Readonly<Record<string, number>> = Object.freeze({ x: 2, u: 4, U: 8 });
+export const ANSI_OCTAL_DIGITS = 3;
+export const ANSI_CTRL_MASK = 0x1f;
+export const BYTE_MASK = 0xff;
+export const HEX_RADIX = 16;
+export const OCTAL_RADIX = 8;
+export const MAX_CODE_POINT = 0x10ffff;
 export const MANAGED_SETTINGS_DIR_ENV = "CM_MANAGED_SETTINGS_DIR"; // test seam: one more managed dir, read after the OS one; it can only add rules
 export const SETUP_BACKUP_DIR_NAME = "backups"; // <data root>/backups/<run id>/manifest.json: one setup run (setup/engine.ts Run)
 export const SETUP_MANIFEST_FILE = "manifest.json"; // #1327 D-1327-CODEX-ENV-1: the doctor reads which Codex config.toml setup wrote

@@ -11,20 +11,20 @@ import {
   DENY_WEBFETCH_TOOLS, DENY_WHAT, DENY_WHAT_SUFFIX, DUMP_BYTE_FLAGS, DUMP_COUNT_COMMANDS, DUMP_COUNT_FLAGS, FETCH_CALL, FETCH_QUOTES,
   HTTP_SCHEME, INLINE_HTTP_CALLS, JQ_COMMAND, JQ_WHITELIST, NEVER_DENY_HOSTS,
   OUTPUT_CAP, PARSE_ERROR_DENY_LINE, PATH_RANGE_AGENT, prefixToolNames, POLICY_UNREADABLE_LINE, POLICY_UNREADABLE_WARNING,
-  READ_PATH_KEYS, READ_PATH_LIST_KEY, REQUIRE_SECURITY_ENV, SED_COMMAND, SED_QUIET_FLAGS, SHELL_DUMP_COMMANDS, SHELL_FAMILY,
+  READ_PATH_KEYS, READ_PATH_LIST_KEY, REQUIRE_SECURITY_ENV, RUN_WRAPPER_FILE, RUN_WRAPPER_MIN_ARGS, RUN_WRAPPER_NODE, SED_COMMAND, SED_QUIET_FLAGS, SHELL_DUMP_COMMANDS, SHELL_FAMILY,
   USER_ASK_REASON_PREFIX, USER_DENY_REASON_PREFIX,
 } from "../contracts/constants.ts";
 import type { AgentId } from "../contracts/agents.ts";
 import type { AdapterRow, CanonicalHookEvent, Decision, DenyKind, SimpleCommand, ProjectContext } from "../contracts/types.ts";
 import { dumpRunsThenReplaces, hasReplace } from "../../adapters/table.ts";
-import { parseShell, toolName } from "./parse.ts";
+import { baseName, parseShell, toolName } from "./parse.ts";
 import { psDumpFiles } from "./powershell.ts";
 import { isScriptCall, isSubagentCall } from "./subagent.ts";
 import { unwrap } from "./unwrap.ts";
 import { codeTextHit, denyPatternFromAny, matchesAnyDenyPattern, readRuleHit } from "./user-deny.ts";
 import { READ_DENY_MESSAGE, READ_DENY_PATH_RANGE_MESSAGE, READ_DENY_RANGE_MESSAGE } from "./read-deny.ts";
 import { isOwnFile } from "./own-file.ts";
-import { substitutions } from "./lexer.ts";
+import { dequote, isAssignment, lex, substitutions } from "./lexer.ts";
 import { homeDirOf } from "../project/config-dir.ts";
 import { isInsideAny } from "../project/contain.ts";
 import { isMediaRead } from "./read-media.ts";
@@ -47,6 +47,14 @@ const SED_PRINT = "p";
 const SED_SCRIPT_FLAGS: readonly string[] = ["-e", "--expression"];
 const EXE_SUFFIX = ".exe";
 const COMMAND_STARTS = ";&|(`\n\r"; // a command can start after these (parse-error "could match", D-M3-E4-8)
+// D-SEC-SHELL-1: PowerShell runtimes (its rules read PowerShell code), shell variable forms, base64url extra chars.
+const POWERSHELL = "PowerShell";
+const POWERSHELL_NAMES: readonly string[] = ["powershell", "pwsh"];
+const VAR_MARK = "$";
+const VAR_OPEN = "${";
+const VAR_CLOSE = "}";
+const VAR_DEFAULT_OPS: readonly string[] = [":-", "-", ":=", "="];
+const BASE64_EXTRA = "-_=+/";
 // D-1470-CODE-TEXT-1: interpreters whose flag takes inline code as the next word (`python3 -c CODE`, `node -e CODE`).
 // Names, not tunable values. A name that starts with "python" (python3.12) uses the python flags.
 const PYTHON = "python";
@@ -86,7 +94,8 @@ export function decide(ev: CanonicalHookEvent, row: AdapterRow, userDeny: string
   if (hit !== null) return deny(USER_DENY_REASON_PREFIX + hit);
   // D-1465-CC-ASK-1: ask rules after deny, same matcher; our tools only (the host asks for its own tools).
   // D-SEC-READ-RULES-1: ctx_index(path) too.
-  if (canonical === CTX_EXECUTE || canonical === CTX_BATCH || canonical === CTX_INDEX) {
+  // D-SEC-SHELL-1 (M5): and the command a Bash run.mjs call carries (the host asks only about the run.mjs line).
+  if (canonical === CTX_EXECUTE || canonical === CTX_BATCH || canonical === CTX_INDEX || (canonical === BASH && runWrapperCommand(str(input.command) ?? "") !== null)) {
     const askHit = userDenyHit(canonical, input, ev.cwd, userAsk, root);
     if (askHit !== null) return { kind: "ask", reason: USER_ASK_REASON_PREFIX + askHit };
   }
@@ -157,7 +166,9 @@ export function userDenyHit(canonical: string, input: Record<string, unknown>, c
   const readRule = (p: string, from: string): string | null => readRuleHit(resolve(from, p), rules, { projectDirs: bases });
   if (canonical === BASH) {
     const cmd = str(input.command);
-    return cmd === undefined ? null : matchesAnyDenyPattern(cmd, rules);
+    if (cmd === undefined) return null;
+    const inner = runWrapperCommand(cmd);
+    return matchesAnyDenyPattern(cmd, rules) ?? (inner === null ? null : shellHit(inner, rules));
   }
   if (canonical === READ) {
     for (const p of readPaths(input)) {
@@ -173,8 +184,9 @@ export function userDenyHit(canonical: string, input: Record<string, unknown>, c
     const code = str(input.code);
     if (code === undefined) return null;
     // D-1433-DENY-CODE-1, D-1470-CODE-TEXT-1: a non-shell language gets the Bash rules on its code text, a command at
-    // any word start (the call text, not an OS sandbox).
-    return isShellLanguage(input.language) ? shellHit(code, rules) : codeTextHit(code, rules);
+    // any word start (the call text, not an OS sandbox). D-SEC-SHELL-1 (L6): PowerShell code also gets the PowerShell rules.
+    if (isShellLanguage(input.language)) return shellHit(code, rules);
+    return (isPowerShellLanguage(input.language) ? codeTextHit(code, rules, POWERSHELL) : null) ?? codeTextHit(code, rules);
   }
   // D-SEC-READ-RULES-1 (v1 #442 parity): ctx_index(path) reads that file or folder into the store, so the Read rules
   // apply to the path; the files of a folder are checked by the tool as it walks (D-SEC-INDEX-WALK-1).
@@ -201,6 +213,16 @@ export function isShellLanguage(language: unknown): boolean {
   return name === SHELL_LANGUAGE || has(SHELL_FAMILY, name);
 }
 
+/** D-SEC-SHELL-1 (L6): the PowerShell runtimes, by base name (any case, ".exe" or a path allowed). */
+function isPowerShellLanguage(language: unknown): boolean {
+  if (typeof language !== "string") return false;
+  let name = language.toLowerCase();
+  const slash = Math.max(name.lastIndexOf("/"), name.lastIndexOf("\\"));
+  if (slash >= 0) name = name.slice(slash + 1);
+  if (name.endsWith(EXE_SUFFIX)) name = name.slice(0, name.length - EXE_SUFFIX.length);
+  return has(POWERSHELL_NAMES, name);
+}
+
 /**
  * D-DENY-SEGMENTS-1: ctx_execute shell code and each ctx_batch command get the Bash checks: the whole text, then
  * every unwrapped segment (step 5a); on a parse error, a rule that could match from any command start (Q4).
@@ -210,11 +232,92 @@ function shellHit(cmd: string, rules: string[]): string | null {
   if (whole !== null) return whole;
   const parsed = parseShell(cmd);
   if (!parsed.ok) return couldMatchRule(cmd, rules);
-  for (const c of unwrap(parsed.commands)) {
-    const h = segmentHit(c, rules) ?? inlineCodeHit(c, rules);
+  return commandsHit(cmd, unwrap(parsed.commands), rules, true);
+}
+
+/**
+ * The first Bash rule any of these unwrapped commands of `cmd` matches: each segment and wrapper level (segmentHit),
+ * inline interpreter code (`inline`), a command named by a variable the same text sets, and, when a shell or interpreter
+ * reads its script from stdin, every command written in the text (D-SEC-SHELL-1, M2: a pipe, heredoc or here-string).
+ */
+function commandsHit(cmd: string, cmds: SimpleCommand[], rules: string[], inline: boolean): string | null {
+  if (rules.length === 0) return null;
+  let vars: Map<string, string[]> | null = null;
+  let stdin = false;
+  for (const c of cmds) {
+    const h = segmentHit(c, rules) ?? (inline ? inlineCodeHit(c, rules) : null);
     if (h !== null) return h;
+    if (c.readsStdin === true) stdin = true;
+    const v = varName(c.argv0);
+    if (v === null) continue;
+    vars ??= assignments(cmd);
+    for (const value of [...(vars.get(v.name) ?? []), ...(v.fallback === null ? [] : [v.fallback])]) {
+      const words = value.split(" ").filter((w) => w !== "");
+      if (words.length === 0) continue;
+      const as: SimpleCommand = { ...c, argv0: baseName(words[0]), args: [...words.slice(1), ...c.args], raw: [value, ...c.args].join(" ") };
+      const vh = segmentHit(as, rules);
+      if (vh !== null) return vh;
+    }
   }
+  return stdin ? codeTextHit(cmd, rules) : null;
+}
+
+/** `$X`, `${X}`, `${X:-word}` / `${X-word}` / `${X:=word}` as a command word: the name and the fallback word, else null. */
+function varName(word: string): { name: string; fallback: string | null } | null {
+  if (!word.startsWith(VAR_MARK)) return null;
+  const braced = word.startsWith(VAR_OPEN);
+  const body = braced ? (word.endsWith(VAR_CLOSE) ? word.slice(VAR_OPEN.length, word.length - VAR_CLOSE.length) : null) : word.slice(VAR_MARK.length);
+  if (body === null || body === "") return null;
+  let k = 0;
+  while (k < body.length && (isVarChar(body[k]))) k++;
+  if (k === 0) return null;
+  const name = body.slice(0, k);
+  if (k === body.length) return { name, fallback: null };
+  if (!braced) return null;
+  for (const op of VAR_DEFAULT_OPS) if (body.startsWith(op, k)) return { name, fallback: body.slice(k + op.length) };
   return null;
+}
+
+function isVarChar(ch: string): boolean {
+  return (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || (ch >= "0" && ch <= "9") || ch === "_";
+}
+
+/** Every `NAME=value` word in the shell text (bare, after export/local/declare, or a command prefix): name -> values. */
+function assignments(cmd: string): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const t of lex(cmd)) {
+    if (t.kind !== "word" || !isAssignment(t.text)) continue;
+    const eq = t.text.indexOf("=");
+    const name = t.text.slice(0, t.text[eq - 1] === "+" ? eq - 1 : eq);
+    const list = out.get(name) ?? [];
+    list.push(dequote(t.text.slice(eq + 1)));
+    out.set(name, list);
+  }
+  return out;
+}
+
+/**
+ * D-SEC-SHELL-1 (M5): the command a case-B wrapper call carries: `node <dir>/run.mjs <base64url command> ...`, the shape
+ * caseB writes (hooks/dispatch.ts). null for any other command, or a word that is not base64url.
+ */
+export function runWrapperCommand(cmd: string): string | null {
+  if (!cmd.includes(RUN_WRAPPER_FILE)) return null; // fast no: a plain Bash command skips the parse
+  const parsed = parseShell(cmd);
+  if (!parsed.ok) return null;
+  const found: string[] = [];
+  for (const c of unwrap(parsed.commands)) {
+    if (toolName(c.argv0) !== RUN_WRAPPER_NODE || c.args.length < RUN_WRAPPER_MIN_ARGS) continue;
+    const file = c.args[0].split("\\").join("/");
+    if (baseName(file) !== RUN_WRAPPER_FILE || !isBase64Url(c.args[1])) continue;
+    found.push(Buffer.from(c.args[1], "base64url").toString("utf8"));
+  }
+  return found.length === 0 ? null : found.join("\n");
+}
+
+function isBase64Url(word: string): boolean {
+  if (word === "") return false;
+  for (const ch of word) if (!isVarChar(ch) && !BASE64_EXTRA.includes(ch)) return false;
+  return true;
 }
 
 /** D-1470-CODE-TEXT-1: inline interpreter code in a ctx_execute shell or ctx_batch command gets the code-text match. */
@@ -294,10 +397,8 @@ function bash(ev: CanonicalHookEvent, row: AdapterRow, input: Record<string, unk
   const parsed = parseShell(cmd);
   if (!parsed.ok) return couldMatch(cmd, rules) ? deny(prefixToolNames(PARSE_ERROR_DENY_LINE, row.toolNamePrefix)) : psShellDump(ev, cmd, row, root) ?? ALLOW; // 5b, Q4
   const cmds = unwrap(parsed.commands);
-  for (const c of cmds) {
-    const h = segmentHit(c, rules);
-    if (h !== null) return deny(USER_DENY_REASON_PREFIX + h);
-  }
+  const h = commandsHit(cmd, cmds, rules, false);
+  if (h !== null) return deny(USER_DENY_REASON_PREFIX + h);
   // 5c size-guess denies: only where no post-run replace exists, or on a subagent call (ADR-0016).
   // On a replace row the main agent runs the command and PostToolUse replaces a large result (D-M7-RR-1).
   if (!hasReplace(row) || isSubagentCall(ev)) {

@@ -1,7 +1,7 @@
 // impl/08 §3 (module enforcement): wrapper unwrapping. No regex (ADR-0008).
 // sudo env time nice timeout command xargs nohup stdbuf builtin noglob, rtk proxy / bypass (step 1-2), bash -c / sh -c (step 3), $( ) backticks <( ) >( ) (step 4,
 // DECISIONS-r9 P1). An unrecognized wrapper shape stays as-is. Recursion stops at MAX_NEST_DEPTH. Never throws.
-import { MAX_NEST_DEPTH } from "../contracts/constants.ts";
+import { MAX_NEST_DEPTH, SHELL_FAMILY } from "../contracts/constants.ts";
 import type { SimpleCommand } from "../contracts/types.ts";
 import { isAssignment, substitutions as substitutionsOf } from "./lexer.ts";
 import { baseName, parseShell, writesFile } from "./parse.ts";
@@ -30,8 +30,45 @@ const WRAPPERS: Readonly<Record<string, Wrapper>> = Object.freeze({
   stdbuf: { valueShorts: "ioe", valueLongs: ["--input", "--output", "--error"], assignments: false, duration: false, refuseShorts: NONE, subcommands: [] },
   builtin: { valueShorts: NONE, valueLongs: [], assignments: false, duration: false, refuseShorts: NONE, subcommands: [] },
   noglob: { valueShorts: NONE, valueLongs: [], assignments: false, duration: false, refuseShorts: NONE, subcommands: [] },
+  // D-SEC-SHELL-1 (M2): `exec [-cl] [-a name] cmd` runs cmd in place of the shell.
+  exec: { valueShorts: "a", valueLongs: [], assignments: false, duration: false, refuseShorts: NONE, subcommands: [] },
 });
-const SHELLS: readonly string[] = ["bash", "sh", "zsh"]; // D-CDX-CAT-1: Codex runs the cmd as zsh -lc on macOS
+const EVAL = "eval";
+const SOURCE_WORDS: readonly string[] = ["source", "."];
+// D-SEC-SHELL-1: runners that read a script from stdin when they get no script operand (a pipe, a heredoc, a here-string).
+const STDIN_NAMES: readonly string[] = ["node", "bun", "deno", "ruby", "perl", "php", "pwsh", "powershell"];
+const PYTHON_PREFIX = "python";
+const STDIN_OPERANDS: readonly string[] = ["-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"];
+const STDIN_SCRIPT_FLAG = "s"; // sh -s: the script comes from stdin
+const FIND = "find";
+const FIND_EXEC: readonly string[] = ["-exec", "-execdir", "-ok", "-okdir"];
+const FIND_EXEC_END: readonly string[] = [";", "+"];
+const GIT = "git";
+const GIT_CONFIG_FLAG = "-c";
+const GIT_ALIAS_PREFIX = "alias.";
+const GIT_SHELL_MARK = "!";
+// git config keys whose value git runs as a shell command (git-config(1)); credential.helper only with "!".
+const GIT_COMMAND_KEYS: readonly string[] = ["core.sshcommand", "core.pager", "core.editor", "core.fsmonitor", "diff.external", "sequence.editor", "gpg.program", "pager.log", "pager.diff", "pager.show"];
+const GIT_BANG_KEYS: readonly string[] = ["credential.helper"];
+// One lookup per command name in expand(): most commands (echo, grep, ...) are none of these.
+const KIND_SHELL = "shell";
+const KIND_RUNNER = "runner";
+const KIND_SOURCE = "source";
+const KIND_EVAL = "eval";
+const KIND_FIND = "find";
+const KIND_GIT = "git";
+const NAME_KIND: ReadonlyMap<string, string> = new Map([
+  ...SHELL_FAMILY.map((n) => [n, KIND_SHELL] as const), // D-CDX-CAT-1: Codex runs the cmd as zsh -lc on macOS. D-SEC-SHELL-1: every shell of the -c family.
+  ...STDIN_NAMES.map((n) => [n, KIND_RUNNER] as const),
+  ...SOURCE_WORDS.map((n) => [n, KIND_SOURCE] as const),
+  [EVAL, KIND_EVAL],
+  [FIND, KIND_FIND],
+  [GIT, KIND_GIT],
+]);
+
+function kindOf(name: string): string | undefined {
+  return NAME_KIND.get(name) ?? (name.startsWith(PYTHON_PREFIX) ? KIND_RUNNER : undefined);
+}
 const SCRIPT_FLAG = "c";
 const SHELL_LABEL_SUFFIX = " -c";
 const SHELL_VALUE_OPTS: readonly string[] = ["-o", "+o", "-O", "+O"];
@@ -104,6 +141,54 @@ function shellScript(args: readonly string[]): string | null {
   return null;
 }
 
+/** True when a shell or interpreter with these words reads its script from stdin: no operand, or "-" / /dev/stdin, or -s. */
+function readsStdin(args: readonly string[], shell: boolean): boolean {
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k];
+    if (a === LONG_OPT) return k + 1 >= args.length || STDIN_OPERANDS.includes(args[k + 1]);
+    if (STDIN_OPERANDS.includes(a)) return true;
+    if (a.startsWith(LONG_OPT)) continue;
+    if (a.startsWith(OPT) || a.startsWith(PLUS_OPT)) {
+      if (shell && a.startsWith(OPT) && a.slice(OPT.length).includes(STDIN_SCRIPT_FLAG)) return true;
+      if (SHELL_VALUE_OPTS.includes(a)) k++;
+      continue;
+    }
+    return false; // a script file operand
+  }
+  return true;
+}
+
+/** `find ... -exec cmd args ;` (also -execdir, -ok, -okdir, `+`): each command find runs, as a SimpleCommand. */
+function findExecs(args: readonly string[], from: SimpleCommand): SimpleCommand[] {
+  const out: SimpleCommand[] = [];
+  for (let k = 0; k < args.length; k++) {
+    if (!FIND_EXEC.includes(args[k])) continue;
+    const words: string[] = [];
+    let j = k + 1;
+    while (j < args.length && !FIND_EXEC_END.includes(args[j])) words.push(args[j++]);
+    k = j;
+    if (words.length === 0) continue;
+    out.push(inherit({ argv0: baseName(words[0]), args: words.slice(1), redirectsToFile: false, endsInBoundedSink: from.endsInBoundedSink, raw: words.join(" ") }, from));
+  }
+  return out;
+}
+
+/** `git -c alias.x='!cmd'` and `git -c <command key>=cmd`: the shell scripts git would run. */
+function gitScripts(args: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let k = 0; k + 1 < args.length; k++) {
+    if (args[k] !== GIT_CONFIG_FLAG) continue;
+    const kv = args[k + 1];
+    const eq = kv.indexOf("=");
+    if (eq <= 0) continue;
+    const key = kv.slice(0, eq).toLowerCase();
+    const value = kv.slice(eq + 1);
+    if ((key.startsWith(GIT_ALIAS_PREFIX) || GIT_BANG_KEYS.includes(key)) && value.startsWith(GIT_SHELL_MARK)) out.push(value.slice(GIT_SHELL_MARK.length));
+    else if (GIT_COMMAND_KEYS.includes(key) && value !== "") out.push(value);
+  }
+  return out;
+}
+
 function inherit(inner: SimpleCommand, from: SimpleCommand): SimpleCommand {
   const c: SimpleCommand = { ...inner };
   if (c.insideConstruct === undefined && from.insideConstruct !== undefined) c.insideConstruct = from.insideConstruct;
@@ -116,11 +201,16 @@ function expand(c: SimpleCommand, outer: readonly string[], depth: number, out: 
   let args = c.args;
   let toFile = c.redirectsToFile;
   let levels: string[] | undefined;
+  let stdin = false;
+  let name: string;
+  let kind: string | undefined;
   for (;;) {
-    const name = argv0.toLowerCase();
-    if (SHELLS.includes(name)) {
+    name = argv0.toLowerCase();
+    kind = kindOf(name);
+    if (kind === KIND_SHELL) {
       const script = shellScript(args);
       const r = script !== null && depth < MAX_NEST_DEPTH ? parseShell(script) : null;
+      if (script === null && readsStdin(args, true)) stdin = true;
       if (r === null || !r.ok) break;
       for (const inner of r.commands) {
         const spliced = inherit(inner, c);
@@ -130,6 +220,16 @@ function expand(c: SimpleCommand, outer: readonly string[], depth: number, out: 
       }
       return;
     }
+    // D-SEC-SHELL-1 (M2): `eval` runs its words, joined, as a script.
+    if (kind === KIND_EVAL && args.length > 0 && depth < MAX_NEST_DEPTH) {
+      const r = parseShell(args.join(" "));
+      if (r.ok) {
+        for (const inner of r.commands) expand(inherit(inner, c), [...by, EVAL], depth + 1, out);
+        return;
+      }
+    }
+    if (kind === KIND_RUNNER && readsStdin(args, false)) stdin = true;
+    if (kind === KIND_SOURCE && args.length > 0 && STDIN_OPERANDS.includes(args[0])) stdin = true;
     const w = Object.hasOwn(WRAPPERS, name) ? WRAPPERS[name] : undefined;
     const rest = w === undefined ? null : peel(w, args);
     if (rest === null) break;
@@ -141,8 +241,17 @@ function expand(c: SimpleCommand, outer: readonly string[], depth: number, out: 
   }
   const cmd: SimpleCommand = { ...c, argv0, args, redirectsToFile: toFile, wrappedBy: by };
   if (levels !== undefined) cmd.wrapperLevels = levels;
+  if (stdin) cmd.readsStdin = true;
   out.push(cmd);
   if (depth >= MAX_NEST_DEPTH) return;
+  // D-SEC-SHELL-1 (M2): the commands find runs for each file, and the shell commands git runs from -c keys.
+  if (kind === KIND_FIND) for (const inner of findExecs(args, c)) expand(inner, [...by, FIND], depth + 1, out);
+  if (kind === KIND_GIT) {
+    for (const script of gitScripts(args)) {
+      const r = parseShell(script);
+      if (r.ok) for (const inner of r.commands) expand(inherit(inner, c), [...by, GIT], depth + 1, out);
+    }
+  }
   // impl/08 §3.1 step 4: substitutions in this command's own text run as their own commands.
   for (const s of substitutionsOf(c.raw)) {
     const r = parseShell(s.body);

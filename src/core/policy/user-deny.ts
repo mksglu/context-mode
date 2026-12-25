@@ -6,7 +6,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import type { AgentId } from "../contracts/agents.ts";
 import type { ProjectContext } from "../contracts/types.ts";
 import {
-  CLAUDE_CONFIG_DIR_ENV, MANAGED_SETTINGS_DIR_ENV, MANAGED_SETTINGS_DIRS, MANAGED_SETTINGS_DROPIN_DIR, MANAGED_SETTINGS_FILE, REQUIRE_SECURITY_ENV,
+  CLAUDE_CONFIG_DIR_ENV, MAX_LINK_HOPS, MAX_PARSED_RULES, MANAGED_SETTINGS_DIR_ENV, MANAGED_SETTINGS_DIRS, MANAGED_SETTINGS_DROPIN_DIR, MANAGED_SETTINGS_FILE, REQUIRE_SECURITY_ENV,
 } from "../contracts/constants.ts";
 import { claudeDirOf, homeDirOf } from "../project/config-dir.ts";
 import { hostText } from "../ops/host-text.ts";
@@ -18,6 +18,7 @@ const SETTINGS = "settings.json";
 
 const BASH_TOOL = "Bash";
 const READ_TOOL = "Read";
+const POWERSHELL_TOOL = "PowerShell";
 const PREFIX_RULE = ":*";     // Bash(cmd:*) = cmd alone, or cmd + whitespace + anything
 const ABS_ANCHOR = "//";      // Read(//abs/**): absolute path, any root
 const HOME_ANCHOR = "~/";     // Read(~/x/**): $HOME + "/x/**"
@@ -196,6 +197,7 @@ const CLASS_OPEN = "[";
 const CLASS_CLOSE = "]";
 const CLASS_NOT = "!^";
 const CLASS_RANGE = "-";
+const RANGE_SPAN = "-z".length; // the "-" and the last char of a range
 
 /**
  * D-SEC-READ-MATCH-1 (L3): a gitignore character class at `i` (`[abc]`, `[a-z]`, `[!x]`, `[^x]`, `]` first is a
@@ -214,9 +216,9 @@ function classAt(glob: string, i: number): { tok: GlobTok; end: number } | null 
 
 function inClass(set: string, ch: string): boolean {
   for (let k = 0; k < set.length; k++) {
-    if (k + 2 < set.length && set[k + 1] === CLASS_RANGE) {
-      if (ch >= set[k] && ch <= set[k + 2]) return true;
-      k += 2;
+    if (k + RANGE_SPAN < set.length && set[k + 1] === CLASS_RANGE) {
+      if (ch >= set[k] && ch <= set[k + RANGE_SPAN]) return true;
+      k += RANGE_SPAN;
     } else if (set[k] === ch) return true;
   }
   return false;
@@ -308,7 +310,20 @@ function isBareName(pattern: string): boolean {
   return true;
 }
 
-function parsePattern(pattern: string): { tool: string; glob: string } | null {
+type ParsedRule = { tool: string; glob: string; lowHead?: string };
+// One parse per rule text: a long ctx_execute script checks every segment against the same few rules.
+const parsedRules = new Map<string, ParsedRule | null>();
+
+function parsePattern(pattern: string): ParsedRule | null {
+  let p = parsedRules.get(pattern);
+  if (p !== undefined) return p;
+  if (parsedRules.size >= MAX_PARSED_RULES) parsedRules.clear();
+  p = parseRule(pattern);
+  parsedRules.set(pattern, p);
+  return p;
+}
+
+function parseRule(pattern: string): ParsedRule | null {
   const open = pattern.indexOf("(");
   if (open < 0) return isBareName(pattern) ? { tool: pattern, glob: PATH_TOOLS.includes(pattern) ? BARE_PATH_GLOB : BARE_COMMAND_GLOB } : null;
   if (open < 1 || !pattern.endsWith(")")) return null;
@@ -400,19 +415,23 @@ function codeEnds(text: string, prefix: boolean): Uint8Array {
  * builds at run time (string concatenation, decoding) is not in the text. One matcher pass per rule (D-DENY-LINEAR-1);
  * a rule whose literal runs are not all in the text costs no pass.
  */
-export function codeTextHit(text: string, patterns: string[]): string | null {
-  const hit = codeTextHitIn(text, patterns);
+export function codeTextHit(text: string, patterns: string[], tool: string = BASH_TOOL): string | null {
+  // D-SEC-SHELL-1 (L6): PowerShell ignores letter case, so its rules are read on folded text.
+  const fold = tool === POWERSHELL_TOOL;
+  const t = fold ? text.toLowerCase() : text;
+  const hit = codeTextHitIn(t, patterns, tool, fold);
   if (hit !== null) return hit;
   // D-SEC-ARGV-1: only a rule with a space can need the argv reading, and only when its first word is in the code.
   const spaced = patterns.filter((pattern) => {
     const p = parsePattern(pattern);
-    if (p === null || p.tool !== BASH_TOOL) return false;
-    const space = p.glob.indexOf(" ");
-    return space > 0 && text.includes(p.glob.slice(0, space));
+    if (p === null || p.tool !== tool) return false;
+    const g = fold ? p.glob.toLowerCase() : p.glob;
+    const space = g.indexOf(" ");
+    return space > 0 && t.includes(g.slice(0, space));
   });
   if (spaced.length === 0) return null;
-  const joined = argvJoined(text);
-  return joined === text ? null : codeTextHitIn(joined, spaced);
+  const joined = argvJoined(t);
+  return joined === t ? null : codeTextHitIn(joined, spaced, tool, fold);
 }
 
 const QUOTES = "\"'`";
@@ -447,15 +466,17 @@ export function argvJoined(text: string): string {
   return from === 0 ? text : out + text.slice(from);
 }
 
-function codeTextHitIn(text: string, patterns: string[]): string | null {
+function codeTextHitIn(text: string, patterns: string[], tool: string, fold: boolean): string | null {
   let prefixEnds: Uint8Array | null = null;
   let exactEnds: Uint8Array | null = null;
   for (const pattern of patterns) {
     const p = parsePattern(pattern);
-    if (p === null || p.tool !== BASH_TOOL || !literalsPresent(p.glob, text)) continue;
-    const prefix = p.glob.endsWith(PREFIX_RULE);
+    if (p === null || p.tool !== tool) continue;
+    const glob = fold ? p.glob.toLowerCase() : p.glob;
+    if (!literalsPresent(glob, text)) continue;
+    const prefix = glob.endsWith(PREFIX_RULE);
     const ends = prefix ? (prefixEnds ??= codeEnds(text, true)) : (exactEnds ??= codeEnds(text, false));
-    const body = prefix ? p.glob.slice(0, p.glob.length - PREFIX_RULE.length) : p.glob;
+    const body = prefix ? glob.slice(0, glob.length - PREFIX_RULE.length) : glob;
     const starts = matchStarts(tokenize(body, false), text, false, ends);
     for (let j = 0; j <= text.length; j++) {
       if (starts[j] === 1 && (j === 0 || !isCodeWord(text[j - 1]))) return pattern;
@@ -465,9 +486,10 @@ function codeTextHitIn(text: string, patterns: string[]): string | null {
 }
 
 const DRIVE_SEP = ":";
+const DRIVE = "c:"; // a drive prefix, for its length
+const DRIVE_SEGMENT = "/c"; // a drive written as a rule segment (`//c/...`), for its length
 const DIR_ALL = "/**";
 const ANY_DIR = "**/";
-const MAX_LINK_HOPS = 40; // the OS's own symlink loop bound (Linux ELOOP), never reached by a real chain
 
 function platformOf(s: DenySubject): NodeJS.Platform {
   return s.platform ?? process.platform;
@@ -484,7 +506,7 @@ function isLetter(ch: string | undefined): boolean {
 
 /** `C:/x` -> `c:/x`: a drive letter in either case names one drive. */
 function lowerDrive(p: string): string {
-  return isLetter(p[0]) && p[1] === DRIVE_SEP && p[2] === "/" ? p[0].toLowerCase() + p.slice(1) : p;
+  return isLetter(p[0]) && p[1] === DRIVE_SEP && p[DRIVE.length] === "/" ? p[0].toLowerCase() + p.slice(1) : p;
 }
 
 /** A path or glob as the matcher reads it: "/" separators (also "\\" on Windows), drive letter in lower case, and the
@@ -555,9 +577,9 @@ function matchPath(glob: string, absPath: string, subject: DenySubject): boolean
   if (g0.startsWith(ABS_ANCHOR)) {
     let g = g0.slice(ABS_ANCHOR.length - "/".length);
     // Windows: `//c/Users/x` is c:/Users/x (Claude Code's drive form).
-    if (platform === "win32" && isLetter(g[1]) && (g[2] === "/" || g.length === 2)) g = g[1].toLowerCase() + DRIVE_SEP + g.slice(2);
+    if (platform === "win32" && isLetter(g[1]) && (g[DRIVE_SEGMENT.length] === "/" || g.length === DRIVE_SEGMENT.length)) g = g[1].toLowerCase() + DRIVE_SEP + g.slice(DRIVE_SEGMENT.length);
     // Windows: "//tmp/x" is drive-less; resolve() put the current drive in front of the target.
-    const driveless = isLetter(target[0]) && target[1] === DRIVE_SEP ? target.slice(2) : target;
+    const driveless = isLetter(target[0]) && target[1] === DRIVE_SEP ? target.slice(DRIVE.length) : target;
     return globMatch(g, target, true) || globMatch(g, driveless, true);
   }
   if (g0.startsWith(HOME_ANCHOR)) {
@@ -578,12 +600,14 @@ function matchPath(glob: string, absPath: string, subject: DenySubject): boolean
  * path of its nearest existing parent plus the rest). A part that cannot be read ends the walk; nothing throws.
  */
 export function resolvedForms(abs: string): string[] {
+  const real = realOrNearest(abs);
+  if (real === abs) return [abs]; // no part of the path is a link: the one name it has (the common case, one call)
   const out = [abs];
   let cur = abs;
   for (let hop = 0; hop < MAX_LINK_HOPS; hop++) {
     let link: string;
     try {
-      if (!lstatSync(cur).isSymbolicLink()) break;
+      if (lstatSync(cur, { throwIfNoEntry: false })?.isSymbolicLink() !== true) break;
       link = readlinkSync(cur);
     } catch {
       break;
@@ -592,7 +616,6 @@ export function resolvedForms(abs: string): string[] {
     if (out.includes(cur)) break;
     out.push(cur);
   }
-  const real = realOrNearest(abs);
   if (real !== undefined && !out.includes(real)) out.push(real);
   return out;
 }
@@ -659,11 +682,24 @@ export function readRuleHit(abs: string, rules: readonly string[], subject: Omit
  * Read: `text` is the resolved absolute path; V17 anchors `//`, `~/`, `./` apply (D-M3-E2-4).
  */
 export function matchesAnyDenyPattern(text: string, patterns: string[], subject: DenySubject = BASH_SUBJECT): string | null {
+  const read = subject.tool === READ_TOOL;
+  // D-SEC-SHELL-1 (M2): macOS and Windows find a command by any letter case, so a command rule's first word folds there.
+  const foldHead = !read && foldsCase(platformOf(subject));
+  const t = foldHead ? lowerHead(text) : text;
   for (const pattern of patterns) {
     const p = parsePattern(pattern);
     if (p === null || p.tool !== subject.tool) continue;
-    const hit = subject.tool === READ_TOOL ? matchPath(p.glob, text, subject) : matchCommand(p.glob, text);
+    const hit = read ? matchPath(p.glob, text, subject) : matchCommand(foldHead ? (p.lowHead ??= lowerHead(p.glob)) : p.glob, t);
     if (hit) return pattern;
   }
   return null;
+}
+
+/** The text with its first word (up to the first whitespace) in lower case. */
+function lowerHead(text: string): string {
+  let k = 0;
+  while (k < text.length && !WHITESPACE.includes(text[k])) k++;
+  const head = text.slice(0, k);
+  const low = head.toLowerCase();
+  return low === head ? text : low + text.slice(k);
 }

@@ -29,6 +29,8 @@ import {
   SEARCH_WRAPPER_FILE,
   shellWord,
   SOURCE_LABEL_MAX_CHARS,
+  REQUIRE_SECURITY_ENV,
+  USER_ASK_REASON_PREFIX,
   USER_DENY_REASON_PREFIX,
 } from "../contracts/constants.ts";
 import { CtxError } from "../contracts/errors.ts";
@@ -38,6 +40,7 @@ import { isLongLabel, parseSourceHandle, shownLabel, SOURCE_ID_PREFIX, sourceHan
 import { betKeyOfSource, isLostBet, markLostBet } from "../store/lost-bet.ts";
 import { pageEnd, pageStart, sourceText } from "../store/ordered-read.ts";
 import { decide } from "../policy/decide.ts";
+import { readUserRules, ruleDirsOf } from "../policy/user-deny.ts";
 import { resolveProject } from "../project/resolve.ts";
 import { capBytes } from "../sandbox/cap.ts";
 import { buildChildEnv } from "../sandbox/env.ts";
@@ -120,6 +123,15 @@ function cancelOnSignal(): { signal: AbortSignal; code: () => number | undefined
   return { signal: ac.signal, code: () => code };
 }
 
+// D-SEC-SHELL-1 (M5): the ask rule the command matches, as the hook names it, else null. decide() applies ask rules to the
+// command a run.mjs call carries, so the command is wrapped the way the hook wrote it.
+function askRule(ev: CanonicalHookEvent, row: ReturnType<typeof getAdapter>, project: ProjectContext, ask: string[]): string | null {
+  if (ask.length === 0) return null;
+  const tool = ev.tool as NonNullable<CanonicalHookEvent["tool"]>;
+  const asked = decide({ ...ev, tool: { ...tool, name: "ctx_execute", canonicalName: "ctx_execute", input: { language: SHELL, code: String(tool.input.command) } } }, row, [], project, ask);
+  return asked.kind === "ask" && asked.reason.startsWith(USER_ASK_REASON_PREFIX) ? asked.reason : null;
+}
+
 /** impl/04 §4: run.mjs. `argv` is process.argv: [node, run.mjs, <b64 cmd>, <b64 deny JSON>, <b64 description>?]. */
 export async function runWrapperMain(argv: string[], env: NodeJS.ProcessEnv): Promise<never> {
   // Steps 1-2.
@@ -133,21 +145,31 @@ export async function runWrapperMain(argv: string[], env: NodeJS.ProcessEnv): Pr
   const cancel = cancelOnSignal();
   const cwd = process.cwd();
   const sessionId = RUN_SESSION_PREFIX + randomUUID();
-  // Steps 3-4: the full deny pipeline on the decoded command, with the rules the hook read.
-  const ev: CanonicalHookEvent = {
-    event: "PreToolUse",
-    agent: RUN_WRAPPER_AGENT,
-    sessionId,
-    cwd,
-    tool: { name: BASH, canonicalName: BASH, input: { command, description } },
-  };
-  const d = decide(ev, getAdapter(RUN_WRAPPER_AGENT), rules);
-  if (d.kind === "deny" && userPolicyDeny(d.reason)) return exit(RUN_FAIL_EXIT, "", d.reason + "\n");
+  const row = getAdapter(RUN_WRAPPER_AGENT);
   try {
+    const project = projectOf(argv, cwd);
+    // Steps 3-4: the full deny pipeline on the decoded command, with the rules the hook read and (D-SEC-SHELL-1, M5) the
+    // user's own rules read again here, so a run.mjs call with an empty list on its argv runs no denied command.
+    // null without the flag (no present file parses): the argv rules alone, as before; with it, or a bad managed file: refused.
+    const own = readUserRules(ruleDirsOf(project), RUN_WRAPPER_AGENT, env);
+    if ((own !== null && own.closed === true) || (own === null && env[REQUIRE_SECURITY_ENV] === "1")) {
+      return exit(RUN_FAIL_EXIT, "", prefixToolNames(POLICY_UNREADABLE_LINE, row.toolNamePrefix) + "\n");
+    }
+    const ev: CanonicalHookEvent = {
+      event: "PreToolUse",
+      agent: RUN_WRAPPER_AGENT,
+      sessionId,
+      cwd,
+      tool: { name: BASH, canonicalName: BASH, input: { command, description } },
+    };
+    const d = decide(ev, row, own === null ? rules : [...rules, ...own.deny], project);
+    if (d.kind === "deny" && userPolicyDeny(d.reason)) return exit(RUN_FAIL_EXIT, "", d.reason + "\n");
+    // An ask rule cannot be asked about here: the command is refused, its rule named.
+    const ask = own === null ? null : askRule(ev, row, project, own.ask);
+    if (ask !== null) return exit(RUN_FAIL_EXIT, "", ask + "\n");
     // Step 6: as ctx_execute with language "shell" (§2.3 steps 4-8, 10).
     const runtime = findRuntime(SHELL);
     if (runtime === null) throw noRuntimeError(SHELL);
-    const project = projectOf(argv, cwd);
     const r = await runProcess([runtime, "-c", command], {
       cwd,
       env: buildChildEnv(env, { ...PLAIN_OUTPUT_ENV }),

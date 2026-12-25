@@ -3,7 +3,7 @@
 // never a command), E1 (unquoted LF/CR is an op ";", backslash+LF joins lines). DEVIATIONS D-M3-E1-1..4.
 // The lexer never throws: an unterminated quote, heredoc or a nesting deeper than MAX_NEST_DEPTH only sets
 // Scan.end; parse.ts turns that into the ParseError code (impl/08 §2.3 step 2a).
-import { MAX_NEST_DEPTH } from "../contracts/constants.ts";
+import { ANSI_CTRL_MASK, ANSI_HEX_DIGITS, ANSI_OCTAL_DIGITS, BYTE_MASK, HEX_RADIX, MAX_CODE_POINT, MAX_NEST_DEPTH, OCTAL_RADIX } from "../contracts/constants.ts";
 import type { Token, TokenKind } from "../contracts/types.ts";
 
 export type LexEnd = "complete" | "unterminated-quote" | "unterminated-heredoc" | "too-deep";
@@ -331,6 +331,37 @@ export function lex(cmd: string): Token[] {
   return scan(cmd).tokens;
 }
 
+// D-SEC-SHELL-1 (M2): the escapes bash decodes inside $'...' (bash(1) QUOTING), so `$'\x72m'` reads as the word the
+// shell runs: `rm`. Single-letter escapes, \xHH, \NNN (octal), \uHHHH, \UHHHHHHHH and \cX.
+const ANSI_LETTERS: Readonly<Record<string, string>> = Object.freeze({
+  a: "\u0007", b: "\b", e: "\u001b", E: "\u001b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", "\\": "\\", "'": "'", "\"": "\"", "?": "?",
+});
+const HEX_DIGITS = "0123456789abcdefABCDEF";
+const OCTAL_DIGITS = "01234567";
+
+function digitsAt(word: string, from: number, max: number, set: string): string {
+  let k = from;
+  while (k < word.length && k - from < max && set.includes(word.charAt(k))) k++;
+  return word.slice(from, k);
+}
+
+/** One escape at `j` (a backslash) inside $'...': its text and the offset past it. */
+function ansiEscape(word: string, j: number): { text: string; end: number } {
+  const e = word.charAt(j + 1);
+  if (Object.hasOwn(ANSI_LETTERS, e)) return { text: ANSI_LETTERS[e], end: j + ESCAPED };
+  const hex = (max: number): { text: string; end: number } | null => {
+    const d = digitsAt(word, j + ESCAPED, max, HEX_DIGITS);
+    if (d === "") return null;
+    const cp = Number.parseInt(d, HEX_RADIX);
+    return { text: cp <= MAX_CODE_POINT ? String.fromCodePoint(cp) : "", end: j + ESCAPED + d.length };
+  };
+  if (Object.hasOwn(ANSI_HEX_DIGITS, e)) return hex(ANSI_HEX_DIGITS[e]) ?? { text: "\\" + e, end: j + ESCAPED };
+  if (e === "c" && j + ESCAPED < word.length) return { text: String.fromCharCode(word.charCodeAt(j + ESCAPED) & ANSI_CTRL_MASK), end: j + ESCAPED + 1 };
+  const oct = digitsAt(word, j + 1, ANSI_OCTAL_DIGITS, OCTAL_DIGITS);
+  if (oct !== "") return { text: String.fromCharCode(Number.parseInt(oct, OCTAL_RADIX) & BYTE_MASK), end: j + 1 + oct.length };
+  return { text: "\\" + e, end: j + ESCAPED }; // an unknown escape stays as written, backslash kept (bash)
+}
+
 /** Strip quote characters and escapes the way the shell does; nothing is expanded. */
 export function dequote(word: string): string {
   let out = "";
@@ -349,7 +380,12 @@ export function dequote(word: string): string {
     if (c === "$" && word.charAt(i + 1) === "'") {
       let j = i + ANSI_QUOTE.length;
       while (j < n && word.charAt(j) !== "'") {
-        if (word.charAt(j) === "\\") { out += word.charAt(j + 1); j += ESCAPED; continue; }
+        if (word.charAt(j) === "\\") {
+          const e = ansiEscape(word, j);
+          out += e.text;
+          j = e.end;
+          continue;
+        }
         out += word.charAt(j);
         j++;
       }

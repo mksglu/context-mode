@@ -181,6 +181,7 @@ export interface SimpleCommand {
   insideConstruct?: string;    // DECISIONS-r9 P1: "case", or the function's name
   wrappedBy?: string[];        // impl/08 §3.1: unwrapped wrappers, outermost first
   wrapperLevels?: string[];    // D-SEC-WRAP-1: the words at each peeled wrapper, outermost first (set only when peeled)
+  readsStdin?: true;           // D-SEC-SHELL-1: a shell or interpreter that runs a script it reads from stdin (set only when true)
 }
 
 // DECISIONS-r9 P2: the only six ParseError codes.
