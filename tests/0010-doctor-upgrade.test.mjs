@@ -3234,6 +3234,26 @@ createInterface({ input: process.stdin }).on("line", (l) => {
     assert.ok(d4.detail.includes("old context-mode data dir"), d4.detail);
   });
 
+  // #1654 D-1654-D3-OTHER-BUNDLE-1 (Codex 0.144 on Windows): ctx_doctor answered from another context-mode bundle
+  // (~/.dsh/context-mode) while ~/.codex/config.toml named the npm global server.mjs, as setup wrote it. D3 said "wrong: MCP
+  // entry" with the fix "context-mode setup --agents codex", which writes that same entry again. The hook entries were
+  // already read by shape (any <dir>/hook.mjs); the MCP entry now takes the server.mjs it names when that file exists.
+  test("[#1654] D-1654-D3-OTHER-BUNDLE-1: a codex entry setup wrote for one install passes D3 when another bundle serves the doctor; a missing server file is still wrong", async (t) => {
+    const s = sandbox(t);
+    mkdirSync(s.tmp, { recursive: true });
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["codex"], runId: "r1" });
+    assert.equal(res.exitCode, 0, JSON.stringify(res.agents));
+    const other = path.join(s.root, "dsh", "context-mode");
+    cpSync(s.pkgDir, other, { recursive: true });
+    const row = getAdapter("codex");
+    const d3 = await asServer(other, () => checkHostConfig(row, s.env, s.home));
+    assert.deepEqual([d3.status, d3.detail], ["PASS", "ok"]);
+    rmSync(path.join(s.pkgDir, "server.mjs"));
+    const gone = await asServer(other, () => checkHostConfig(row, s.env, s.home));
+    assert.equal(gone.status, "FAIL", gone.detail);
+    assert.deepEqual(d3Parts(gone), ["MCP entry"]);
+  });
+
   // The real v1 1.0.169 file (package/configs/codex/config.toml) and its tool tables (Codex adapter removes
   // mcp_servers.context-mode and mcp_servers.context-mode.tools.*).
   const V1_TOML = '[features]\nhooks = true\n\n[mcp_servers.context-mode]\ncommand = "context-mode"\n\n[mcp_servers.context-mode.tools.ctx_execute]\napproval_mode = "approve"\n';
