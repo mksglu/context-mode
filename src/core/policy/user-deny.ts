@@ -1,10 +1,13 @@
 // impl/08 §4 (module enforcement): the user's own deny rules. DECISIONS-r9 E2 (fail-closed signal), V17
 // (Read glob anchors). DEVIATIONS D-M3-E2-1..4. No regex: patterns are walked by a hand-written glob matcher.
 // D-CI-PERF-3: node:fs through getBuiltinModule; a static ESM import of node:fs also loads fs/promises, readline and streams.
-const { lstatSync, readFileSync, readlinkSync, realpathSync } = process.getBuiltinModule("node:fs") as typeof import("node:fs");
+const { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } = process.getBuiltinModule("node:fs") as typeof import("node:fs");
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { AgentId } from "../contracts/agents.ts";
-import { CLAUDE_CONFIG_DIR_ENV } from "../contracts/constants.ts";
+import type { ProjectContext } from "../contracts/types.ts";
+import {
+  CLAUDE_CONFIG_DIR_ENV, MANAGED_SETTINGS_DIR_ENV, MANAGED_SETTINGS_DIRS, MANAGED_SETTINGS_DROPIN_DIR, MANAGED_SETTINGS_FILE, REQUIRE_SECURITY_ENV,
+} from "../contracts/constants.ts";
 import { claudeDirOf, homeDirOf } from "../project/config-dir.ts";
 import { hostText } from "../ops/host-text.ts";
 
@@ -32,15 +35,62 @@ const WHITESPACE = " \t\n\r";
 export interface DenySubject { tool: string; projectDir?: string; projectDirs?: readonly string[]; userDir?: string; platform?: NodeJS.Platform; }
 const BASH_SUBJECT: DenySubject = Object.freeze({ tool: BASH_TOOL });
 
-/** Deny-config files for an agent, project first, then user. Only claude-code documents one (D-M3-E2-1). */
-function denyFiles(projectDir: string, agent: AgentId, env: NodeJS.ProcessEnv): string[] {
+/** D-SEC-RULE-FILES-1 (H1): the OS dir of Claude Code's managed settings. */
+export function managedSettingsDir(platform: NodeJS.Platform = process.platform): string {
+  return platform === "darwin" || platform === "win32" ? MANAGED_SETTINGS_DIRS[platform] : MANAGED_SETTINGS_DIRS.linux;
+}
+
+/** One settings file to read; `managed` files fail closed when present and bad. A listing that cannot be read is `bad`. */
+interface RuleFile { file: string; managed: boolean; bad?: true }
+
+const JSON_EXT = ".json";
+const FLAG_ON = "1";
+
+/** managed-settings.json, then every *.json of managed-settings.d in name order, for each managed dir. */
+function managedFiles(env: NodeJS.ProcessEnv): RuleFile[] {
+  const dirs = [managedSettingsDir()];
+  const extra = env[MANAGED_SETTINGS_DIR_ENV];
+  if (extra !== undefined && extra !== "" && !dirs.includes(extra)) dirs.push(extra);
+  const out: RuleFile[] = [];
+  for (const dir of dirs) {
+    // One stat that does not throw: most machines have no managed dir, and a thrown ENOENT costs more than the read.
+    try {
+      if (statSync(dir, { throwIfNoEntry: false }) === undefined) continue;
+    } catch {
+      out.push({ file: dir, managed: true, bad: true });
+      continue;
+    }
+    out.push({ file: join(dir, MANAGED_SETTINGS_FILE), managed: true });
+    const dropin = join(dir, MANAGED_SETTINGS_DROPIN_DIR);
+    let names: string[];
+    try {
+      names = readdirSync(dropin);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT" && (err as NodeJS.ErrnoException).code !== "ENOTDIR") out.push({ file: dropin, managed: true, bad: true });
+      continue;
+    }
+    for (const n of names.filter((x) => x.endsWith(JSON_EXT)).sort()) out.push({ file: join(dropin, n), managed: true });
+  }
+  return out;
+}
+
+/**
+ * Deny-config files for an agent: managed first (D-SEC-RULE-FILES-1, H1), then each project dir (local, then shared),
+ * then the user. Only claude-code documents them (D-M3-E2-1).
+ */
+function denyFiles(projectDirs: readonly string[], agent: AgentId, env: NodeJS.ProcessEnv): RuleFile[] {
   if (agent !== "claude-code") return [];
-  // D-M3-F-8: the homeDirOf rule (D-M1-T3-1, D-WIN-HOME-2: USERPROFILE first on win32, HOME first on POSIX).
-  const home = homeDirOf(env);
-  const cfg = env[CLAUDE_CONFIG_DIR_ENV];
-  const userDir = cfg !== undefined && cfg !== "" ? cfg : home === null ? null : claudeDirOf(env, home);
-  const project = [join(projectDir, CLAUDE_DIR, LOCAL_SETTINGS), join(projectDir, CLAUDE_DIR, SETTINGS)];
-  return userDir === null ? project : [...project, join(userDir, SETTINGS)];
+  const userDir = userRulesDir(env);
+  const project = projectDirs.flatMap((d) => [join(d, CLAUDE_DIR, LOCAL_SETTINGS), join(d, CLAUDE_DIR, SETTINGS)]);
+  const files = [...project, ...(userDir === null ? [] : [join(userDir, SETTINGS)])];
+  return [...managedFiles(env), ...files.filter((f, i) => files.indexOf(f) === i).map((file) => ({ file, managed: false }))];
+}
+
+/** D-SEC-RULE-FILES-1 (H2): the dirs a project's settings are read from: the folder the session started in, then the
+ *  worktree (git root), once each. Claude Code reads the started folder; the git root's rules applied before and stay. */
+export function ruleDirsOf(project: Pick<ProjectContext, "worktree" | "startDir">): string[] {
+  const start = project.startDir;
+  return start === undefined || start === project.worktree ? [project.worktree] : [start, project.worktree];
 }
 
 type FileDeny = { kind: "absent" } | { kind: "bad" } | { kind: "ok"; deny: string[]; ask: string[] };
@@ -52,6 +102,8 @@ function isObject(v: unknown): v is Record<string, unknown> {
 function readOne(file: string): FileDeny {
   let text: string;
   try {
+    // A missing file is the common case: a stat that does not throw is cheaper than a thrown ENOENT.
+    if (statSync(file, { throwIfNoEntry: false }) === undefined) return { kind: "absent" };
     text = hostText(readFileSync(file, "utf8"));
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === "ENOENT" ? { kind: "absent" } : { kind: "bad" };
@@ -78,46 +130,61 @@ function ruleList(v: unknown): string[] | null {
 }
 
 /**
- * impl/08 §4.1. Raw deny patterns, project files first, then the user file, unchanged.
+ * impl/08 §4.1. Raw deny patterns, managed files first, then project files, then the user file, unchanged.
  * [] when no deny-config file exists; null when files are present and none can be read or parsed (E2: decide.ts
  * denies every PreToolUse under REQUIRE_SECURITY_ENV="1", else treats null as []). A file that does not parse while
- * another one does is skipped (D-1470-SETTINGS-SKIP-1).
+ * another one does is skipped (D-1470-SETTINGS-SKIP-1). `closed` rules (a bad managed file) give null too.
  */
-export function readUserDeny(projectDir: string, agent: AgentId, env: NodeJS.ProcessEnv = process.env): string[] | null {
-  return readUserRules(projectDir, agent, env)?.deny ?? null;
+export function readUserDeny(projectDir: string | readonly string[], agent: AgentId, env: NodeJS.ProcessEnv = process.env): string[] | null {
+  const r = readUserRules(projectDir, agent, env);
+  return r === null || r.closed === true ? null : r.deny;
 }
 
-/** D-1465-CC-ASK-1: permissions.deny and permissions.ask in one read, same files, same order; null as readUserDeny. */
-export function readUserRules(projectDir: string, agent: AgentId, env: NodeJS.ProcessEnv = process.env): { deny: string[]; ask: string[] } | null {
-  const all = readAll(projectDir, agent, env);
-  return all.bad.length > 0 && !all.read ? null : { deny: all.deny, ask: all.ask };
+/**
+ * D-1465-CC-ASK-1: permissions.deny and permissions.ask in one read, same files, same order.
+ * null: present files and none parsed (E2), or, under REQUIRE_SECURITY_ENV="1", any present file that does not
+ * (D-SEC-RULE-FILES-1, L2). `closed: true`: a present managed file did not parse; the policy fails closed with or
+ * without the flag (H1). `projectDir`: one dir, or the dirs of ruleDirsOf.
+ */
+export function readUserRules(projectDir: string | readonly string[], agent: AgentId, env: NodeJS.ProcessEnv = process.env): UserRules | null {
+  const all = readAll(typeof projectDir === "string" ? [projectDir] : projectDir, agent, env);
+  if (all.managedBad) return { deny: all.deny, ask: all.ask, closed: true };
+  if (all.bad.length > 0 && (!all.read || env[REQUIRE_SECURITY_ENV] === FLAG_ON)) return null;
+  return { deny: all.deny, ask: all.ask };
 }
+
+/** The user's rules; `closed` only when a managed settings file is present and bad (D-SEC-RULE-FILES-1). */
+export interface UserRules { deny: string[]; ask: string[]; closed?: true }
 
 /**
  * D-1470-SETTINGS-SKIP-1: each settings file on its own, as Claude Code reads them. A present file that does not parse
  * (or has the wrong shape) is skipped and named in `bad`; the rules of the files that parse still apply. `read`: at
- * least one present file parsed.
+ * least one present file parsed. `managedBad`: a bad one is a managed file (D-SEC-RULE-FILES-1).
  */
-function readAll(projectDir: string, agent: AgentId, env: NodeJS.ProcessEnv): { deny: string[]; ask: string[]; bad: string[]; read: boolean } {
+function readAll(projectDirs: readonly string[], agent: AgentId, env: NodeJS.ProcessEnv): { deny: string[]; ask: string[]; bad: string[]; read: boolean; managedBad: boolean } {
   const deny: string[] = [];
   const ask: string[] = [];
   const bad: string[] = [];
   let read = false;
-  for (const file of denyFiles(projectDir, agent, env)) {
-    const r = readOne(file);
-    if (r.kind === "bad") bad.push(file);
+  let managedBad = false;
+  for (const f of denyFiles(projectDirs, agent, env)) {
+    const r: FileDeny = f.bad === true ? { kind: "bad" } : readOne(f.file);
+    if (r.kind === "bad") {
+      bad.push(f.file);
+      if (f.managed) managedBad = true;
+    }
     if (r.kind === "ok") {
       read = true;
       deny.push(...r.deny);
       ask.push(...r.ask);
     }
   }
-  return { deny, ask, bad, read };
+  return { deny, ask, bad, read, managedBad };
 }
 
 /** D-1470-SETTINGS-SKIP-1, for ctx_doctor D10: the present settings files whose rules are skipped, and whether another file parsed. */
-export function skippedRuleFiles(projectDir: string, agent: AgentId, env: NodeJS.ProcessEnv): { bad: string[]; othersApply: boolean } {
-  const all = readAll(projectDir, agent, env);
+export function skippedRuleFiles(projectDir: string | readonly string[], agent: AgentId, env: NodeJS.ProcessEnv): { bad: string[]; othersApply: boolean } {
+  const all = readAll(typeof projectDir === "string" ? [projectDir] : projectDir, agent, env);
   return { bad: all.bad, othersApply: all.read };
 }
 

@@ -22,7 +22,7 @@ import { substitutions } from "../policy/lexer.ts";
 import { parseShell } from "../policy/parse.ts";
 import { isOwnFile } from "../policy/own-file.ts";
 import { isScriptCall, isSubagentCall, pickSubagentCase, toolSetForAgentType, type ToolSetSources } from "../policy/subagent.ts";
-import { readUserRules } from "../policy/user-deny.ts";
+import { readUserRules, ruleDirsOf } from "../policy/user-deny.ts";
 import { resolveProject } from "../project/resolve.ts";
 import { claudeDirOf, homeDirOf } from "../project/config-dir.ts";
 import { isInside } from "../project/contain.ts";
@@ -406,7 +406,9 @@ function toolSetSources(ev: CanonicalHookEvent, project: ProjectContext, env: No
 // ---------- §4.5 PreToolUse ----------
 
 async function preToolUse(ev: CanonicalHookEvent, row: AdapterRow, project: ProjectContext, env: NodeJS.ProcessEnv): Promise<Decision> {
-  const rules = readUserRules(project.worktree, ev.agent, env);
+  const rules = readUserRules(ruleDirsOf(project), ev.agent, env);
+  // D-SEC-RULE-FILES-1 (H1): a managed settings file that does not parse fails closed, flag or not.
+  if (rules !== null && rules.closed === true) return { kind: "deny", reason: prefixToolNames(POLICY_UNREADABLE_LINE, row.toolNamePrefix) };
   const userDeny = rules === null ? null : rules.deny;
   const decision0 = decide(ev, row, userDeny, project, rules === null ? [] : rules.ask);
   let decision = decision0;

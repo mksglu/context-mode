@@ -1107,6 +1107,14 @@ export const SETTINGS_FILE = "settings.json"; // claude-code, gemini, qwen; pi u
 export const CLAUDE_USER_CONFIG_FILE = ".claude.json"; // $HOME/.claude.json
 export const HOOKS_JSON_FILE = "hooks.json"; // codex, zcode cli/
 export const CLAUDE_CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR"; // D-WF-CC-CONFIG-1: Claude Code user dir override (default ~/.claude)
+// D-SEC-RULE-FILES-1 (H1): Claude Code managed settings, per OS (code.claude.com/docs/en/settings "Settings files"): the
+// file, then every *.json of the drop-in dir in name order, read before every other settings file. Host facts, not tunables.
+export const MANAGED_SETTINGS_DIRS: Readonly<Record<"darwin" | "win32" | "linux", string>> = Object.freeze({
+  darwin: "/Library/Application Support/ClaudeCode", win32: "C:\\Program Files\\ClaudeCode", linux: "/etc/claude-code",
+});
+export const MANAGED_SETTINGS_FILE = "managed-settings.json";
+export const MANAGED_SETTINGS_DROPIN_DIR = "managed-settings.d";
+export const MANAGED_SETTINGS_DIR_ENV = "CM_MANAGED_SETTINGS_DIR"; // test seam: one more managed dir, read after the OS one; it can only add rules
 export const SETUP_BACKUP_DIR_NAME = "backups"; // <data root>/backups/<run id>/manifest.json: one setup run (setup/engine.ts Run)
 export const SETUP_MANIFEST_FILE = "manifest.json"; // #1327 D-1327-CODEX-ENV-1: the doctor reads which Codex config.toml setup wrote
 export const CODEX_HOME_ENV = "CODEX_HOME"; // D-N6-CODEX-HOME-2: Codex reads config.toml and hooks.json from here (default ~/.codex)

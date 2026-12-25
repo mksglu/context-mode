@@ -19,7 +19,7 @@ import { indexText, storeText, type ChunkKind } from "../index/text.ts";
 import { chunkText, hasMdStructure } from "../index/chunk.ts";
 import { htmlToReadable } from "../index/html-text.ts";
 import { RAW_LABEL_SUFFIX } from "../store/fts.ts";
-import { matchesAnyDenyPattern, readUserRules } from "../policy/user-deny.ts";
+import { matchesAnyDenyPattern, readUserRules, ruleDirsOf } from "../policy/user-deny.ts";
 
 export type { CtxIndexInput } from "../contracts/types.ts";
 export { indexText };
@@ -83,7 +83,7 @@ interface ReadRules { deny: string[]; ask: string[]; projectDir: string }
 const READ_TOOL = "Read";
 function readRulesOf(ctx: ToolContext): ReadRules {
   const projectDir = ctx.project.worktree;
-  const r = ctx.agent === undefined ? null : readUserRules(projectDir, ctx.agent);
+  const r = ctx.agent === undefined ? null : readUserRules(ruleDirsOf(ctx.project), ctx.agent);
   return { deny: r?.deny ?? [], ask: r?.ask ?? [], projectDir };
 }
 /** The first rule of `rules` that covers the file, by the path as given or the path it resolves to (a symlink), or null. */

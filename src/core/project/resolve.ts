@@ -201,6 +201,7 @@ export function resolveProjectFrom(source: ProjectSourceKind, agent: AgentId, sr
       return join(this.projectDir, DB_FILE_NAME);
     },
     worktree,
+    startDir: repo.start, // D-SEC-RULE-FILES-1 (H2): the started folder's realpath, where Claude Code reads project settings
     get containmentRoot(): string {
       root ??= plain ?? containmentRootOf(worktree, commonDir);
       return root;
