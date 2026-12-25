@@ -11,7 +11,7 @@ import { parseShell } from "../src/core/policy/parse.ts";
 import { MAX_NEST_DEPTH, OUTPUT_CAP, PARSE_ERROR_DENY_LINE, POLICY_UNREADABLE_LINE, READ_DENY_FIXED_CAP, REQUIRE_SECURITY_ENV, USER_DENY_REASON_PREFIX, prefixToolNames } from "../src/core/contracts/constants.ts";
 import { unwrap } from "../src/core/policy/unwrap.ts";
 import { psDump, psWords } from "../src/core/policy/powershell.ts";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { READ_DENY_MESSAGE, READ_DENY_RANGE_MESSAGE, READ_DENY_RANGE_TEMPLATE, READ_DENY_TEMPLATE } from "../src/core/policy/read-deny.ts";
 import { lintHookText } from "../build/prompt-lint.mjs";
 import { buildMatcher } from "../build/manifests.ts";
@@ -2204,6 +2204,154 @@ describe("ADR-0008 user deny rules from settings", () => {
     assert.equal(decide(ev(wrap("rm -rf /tmp/x")), CC, [], process.cwd(), RM).kind, "ask");
     assert.equal(decide(ev(wrap("ls -la")), CC, RM, process.cwd(), RM).kind, "allow");
     assert.equal(decide(ev("node run.mjs notbase64!"), CC, RM, process.cwd(), RM).kind, "allow");
+  });
+
+
+  // ---- the tools apply the rules too (D-SEC-TOOL-RULES-1) ----
+
+  function toolCtx(p, extra = {}) {
+    const projectDir = join(p, ".cm", "projects", "f".repeat(16));
+    return {
+      project: { projectKey: "f".repeat(16), projectDir, dbPath: join(projectDir, "context.db"), worktree: p, containmentRoot: p, agent: "claude-code", source: "env:CLAUDE_PROJECT_DIR" },
+      agent: "claude-code", sessionId: "s-tools", turn: 1, signal: new AbortController().signal, protocolVersion: "2025-06-18", ...extra,
+    };
+  }
+
+  // S0 (tools) + L4: a folder walk kept the link's own path for a file under a linked folder (`aliasdir/key.txt` ->
+  // secret/key.txt), so a Read rule on secret/** never saw it, and ctx_execute(file) checked no Read rule at all. The walk
+  // now names the real path of each file and the tool checks both names; the file it reads is the one it checked.
+  test("[D-SEC-TOOL-RULES-1] S0: ctx_index skips a denied file reached through a linked folder; ctx_execute(file) applies the Read rules", { skip: process.platform === "win32" ? "symlinks need a privilege on Windows" : false }, async () => {
+    const { h, p } = fresh("tools-s0");
+    writeSettings(h, "settings.json", { permissions: { deny: ["Read(./secret/**)"] } });
+    mkdirSync(join(p, "secret"), { recursive: true });
+    writeFileSync(join(p, "secret", "key.txt"), "TOOLSZEROKEY\n");
+    writeFileSync(join(p, "open.txt"), "TOOLSZEROOPEN\n");
+    symlinkSync("secret", join(p, "aliasdir"));
+    symlinkSync(join("secret", "key.txt"), join(p, "keylink"));
+    const ctx = toolCtx(p);
+    const r = await ctxIndex.handler({ path: "." }, ctx);
+    assert.notEqual(r.isError, true, r.text);
+    assert.ok(r.text.includes("3 files"), "secret/key.txt, aliasdir/key.txt and keylink are skipped: " + r.text);
+    const text = async (q) => (await ctxSearch.handler({ queries: [q] }, ctx)).text;
+    assert.ok(!(await text("TOOLSZEROKEY")).includes("TOOLSZEROKEY"), "the denied file was stored");
+    assert.ok((await text("TOOLSZEROOPEN")).includes("TOOLSZEROOPEN"));
+    for (const path of ["aliasdir/key.txt", "keylink"]) {
+      const one = await ctxIndex.handler({ path }, ctx);
+      assert.equal(one.isError, true, path + ": " + one.text);
+      assert.ok(one.text.startsWith(USER_DENY_REASON_PREFIX), one.text);
+    }
+    const { ctxExecute } = await import("../src/core/tools/execute.ts");
+    const ex = await ctxExecute.handler({ language: "shell", code: 'cat "$CTX_FILE"', file: "aliasdir/key.txt" }, ctx);
+    assert.equal(ex.isError, true, ex.text);
+    assert.ok(ex.text.startsWith(USER_DENY_REASON_PREFIX + "Read(./secret/**)"), ex.text);
+    assert.ok(!ex.text.includes("TOOLSZEROKEY"));
+  });
+
+  // L4: the walk checked a file, then read it later by name; a swap of that name for a link between the two read the
+  // link's target. The read now opens the checked real path without following a link and checks it is the same file.
+  test("[D-SEC-TOOL-RULES-1] L4: a file swapped for a link after the walk checked it is not read", { skip: process.platform === "win32" ? "symlinks need a privilege on Windows" : false }, async () => {
+    const { p } = fresh("tools-l4");
+    mkdirSync(join(p, "secret"), { recursive: true });
+    writeFileSync(join(p, "secret", "key.txt"), "TOCTOUKEY\n");
+    writeFileSync(join(p, "a.txt"), "plain\n");
+    const { walkDir, readWalked } = await import("../src/core/index/walk.ts");
+    const files = walkDir(p, p);
+    const a = files.find((f) => f.relPath === "a.txt");
+    assert.equal(readWalked(a)?.toString("utf8"), "plain\n");
+    rmSync(join(p, "a.txt"));
+    symlinkSync(join(p, "secret", "key.txt"), join(p, "a.txt"));
+    assert.equal(readWalked(a), undefined, "the swapped name is not read");
+  });
+
+  // M1: the tools checked no Bash rule and no ask rule: a host that runs no hook, or a hook that failed (its fallback lets
+  // the own ctx_* tools through), ran a denied command. ctx_execute, ctx_batch and ctx_index now apply the deny rules
+  // themselves, and an ask rule unless the hook asked the user about this very call (a grant by the host's call id).
+  test("[D-SEC-TOOL-RULES-1] M1: ctx_execute and ctx_batch refuse a denied command; an ask rule needs the hook's prompt for this call", async () => {
+    const { h, p } = fresh("tools-m1");
+    writeSettings(h, "settings.json", { permissions: { deny: ["Bash(touch:*)"], ask: ["Bash(mkdir:*)"] } });
+    const { ctxExecute } = await import("../src/core/tools/execute.ts");
+    const { ctxBatch } = await import("../src/core/tools/batch.ts");
+    const ctx = toolCtx(p);
+    const ex = await ctxExecute.handler({ language: "shell", code: "touch m1" }, ctx);
+    assert.equal(ex.isError, true, ex.text);
+    assert.ok(ex.text.startsWith(USER_DENY_REASON_PREFIX + "Bash(touch:*)"), ex.text);
+    const py = await ctxExecute.handler({ language: "python", code: "import os\nos.system('touch m1')" }, ctx);
+    assert.equal(py.isError, true, py.text);
+    const b = await ctxBatch.handler({ commands: ["echo hi", "touch m1"], queries: ["hi"] }, ctx);
+    assert.equal(b.isError, true, b.text);
+    assert.ok(b.text.startsWith(USER_DENY_REASON_PREFIX + "Bash(touch:*)"), b.text);
+    assert.equal(existsSync(join(p, "m1")), false, "no denied command ran");
+    const ask = await ctxExecute.handler({ language: "shell", code: "mkdir d1" }, ctx);
+    assert.equal(ask.isError, true, ask.text);
+    assert.ok(ask.text.includes("Bash(mkdir:*)"), ask.text);
+    assert.equal(existsSync(join(p, "d1")), false);
+    // The hook asked about call toolu_m1, the user said yes: the tool runs that call once.
+    const MCP = "mcp__plugin_context-mode_context-mode__";
+    const env = { HOME: h, USERPROFILE: h, PATH: process.env.PATH, CLAUDE_PROJECT_DIR: p };
+    const input = { language: "shell", code: "mkdir d1" };
+    const hook = await handleHook("claude-code", { hook_event_name: "PreToolUse", session_id: "s-m1", cwd: p, tool_name: MCP + "ctx_execute", tool_input: input, tool_use_id: "toolu_m1" }, env);
+    assert.equal(JSON.parse(hook.stdout).hookSpecificOutput?.permissionDecision, "ask");
+    const project = resolveProject("claude-code", { env, argv: [], cwd: p });
+    const granted = await ctxExecute.handler(input, { ...toolCtx(p), project, callId: "toolu_m1" });
+    assert.equal(granted.isError, false, granted.text);
+    assert.equal(existsSync(join(p, "d1")), true);
+    const again = await ctxExecute.handler({ language: "shell", code: "mkdir d2" }, { ...toolCtx(p), project, callId: "toolu_m1" });
+    assert.equal(again.isError, true, "a grant is for one call: " + again.text);
+    const other = await ctxExecute.handler({ language: "shell", code: "mkdir d3" }, { ...toolCtx(p), project, callId: "toolu_other" });
+    assert.equal(other.isError, true, other.text);
+    const fine = await ctxExecute.handler({ language: "shell", code: "echo fine" }, ctx);
+    assert.equal(fine.isError, false, fine.text);
+  });
+
+  // M1: under CONTEXT_MODE_REQUIRE_SECURITY=1 rules that cannot be read fail closed in the tools too (ctx_index read them
+  // as []), and the hook's failure fallback denies ctx_execute, ctx_batch and ctx_index instead of letting them through.
+  test("[D-SEC-TOOL-RULES-1] M1: REQUIRE_SECURITY=1 fails closed in the tools and in the hook's failure fallback", async () => {
+    const { h, p } = fresh("tools-m1-strict");
+    writeSettings(h, "settings.json", "not json");
+    writeFileSync(join(p, "a.md"), "# a\n");
+    const saved = process.env[REQUIRE_SECURITY_ENV];
+    process.env[REQUIRE_SECURITY_ENV] = "1";
+    try {
+      const ctx = toolCtx(p);
+      const r = await ctxIndex.handler({ path: "a.md" }, ctx);
+      assert.equal(r.isError, true, r.text);
+      assert.equal(r.text, prefixToolNames(POLICY_UNREADABLE_LINE, ""), r.text);
+      const { ctxExecute } = await import("../src/core/tools/execute.ts");
+      assert.equal((await ctxExecute.handler({ language: "shell", code: "echo x" }, ctx)).isError, true);
+      const MCP = "mcp__plugin_context-mode_context-mode__";
+      for (const tool of ["ctx_execute", "ctx_batch", "ctx_index"]) {
+        const out = failureOutput("claude-code", { hook_event_name: "PreToolUse", tool_name: MCP + tool, tool_input: {}, cwd: p }, new Error("boom"));
+        assert.equal(JSON.parse(out.stdout).hookSpecificOutput?.permissionDecision, "deny", tool);
+      }
+      const search = failureOutput("claude-code", { hook_event_name: "PreToolUse", tool_name: MCP + "ctx_search", tool_input: {}, cwd: p }, new Error("boom"));
+      assert.equal(search.stdout, "", "ctx_search reads no file and runs nothing: allowed");
+      delete process.env[REQUIRE_SECURITY_ENV];
+      const open = failureOutput("claude-code", { hook_event_name: "PreToolUse", tool_name: MCP + "ctx_execute", tool_input: {}, cwd: p }, new Error("boom"));
+      assert.equal(open.stdout, "", "without the flag the fallback keeps the own tools reachable");
+    } finally {
+      if (saved === undefined) delete process.env[REQUIRE_SECURITY_ENV]; else process.env[REQUIRE_SECURITY_ENV] = saved;
+    }
+  });
+
+  // M3: the hook resolved ctx_index(path) from its cwd and the tool from the worktree, so a rule on the worktree path
+  // missed when the session's cwd was a subfolder. Both resolve from the worktree now, and the tool checks the path it
+  // reads.
+  test("[D-SEC-TOOL-RULES-1] M3: hook and tool resolve ctx_index(path) and ctx_execute(file) from the same dir", async () => {
+    const { h, p } = fresh("tools-m3");
+    mkdirSync(join(p, "sub"), { recursive: true });
+    writeFileSync(join(p, "k.txt"), "M3KEY\n");
+    writeFileSync(join(p, "sub", "k.txt"), "sub\n");
+    writeSettings(h, "settings.json", { permissions: { deny: ["Read(//" + join(p, "k.txt").replace(/^\//, "") + ")"] } });
+    const MCP = "mcp__plugin_context-mode_context-mode__";
+    const env = { HOME: h, USERPROFILE: h, PATH: process.env.PATH, CLAUDE_PROJECT_DIR: p };
+    const hook = async (tool, tool_input) => {
+      const out = await handleHook("claude-code", { hook_event_name: "PreToolUse", session_id: "s-m3", cwd: join(p, "sub"), tool_name: MCP + tool, tool_input }, env);
+      return out.stdout === "" ? "allow" : JSON.parse(out.stdout).hookSpecificOutput?.permissionDecision;
+    };
+    assert.equal(await hook("ctx_index", { path: "k.txt" }), "deny", "the hook reads the path the tool reads");
+    assert.equal(await hook("ctx_execute", { language: "python", code: "print(1)", file: "k.txt" }), "deny");
+    const r = await ctxIndex.handler({ path: "k.txt" }, toolCtx(p));
+    assert.equal(r.isError, true, r.text);
   });
 
 });
