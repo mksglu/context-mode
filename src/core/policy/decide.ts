@@ -4,9 +4,9 @@
 // Never returns "replace" (PostToolUse only). Subagent case B/C is applied by hooks/dispatch.ts (D-M3-E4-1).
 // D-CI-PERF-3: node:fs through getBuiltinModule; a static ESM import of node:fs also loads fs/promises, readline and streams.
 const { statSync } = process.getBuiltinModule("node:fs") as typeof import("node:fs");
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import {
-  BUILD_COMMANDS, CURL_COMMANDS, CURL_DUMP_HEADER_FLAG, CURL_SILENT_FLAGS, CURL_VERBOSE_FLAGS,
+  AGENT_FILE_EXT, BUILD_COMMANDS, CURL_COMMANDS, CURL_DUMP_HEADER_FLAG, CURL_SILENT_FLAGS, CURL_VERBOSE_FLAGS,
   DENY_EXEC_TOOL, DENY_INTENT_DEFAULT, DENY_PREFIX, DENY_RUN_HERE_LINE, DENY_TOOL_LABEL, DENY_WEBFETCH_JOIN,
   DENY_WEBFETCH_TOOLS, DENY_WHAT, DENY_WHAT_SUFFIX, DUMP_BYTE_FLAGS, DUMP_COUNT_COMMANDS, DUMP_COUNT_FLAGS, FETCH_CALL, FETCH_QUOTES,
   HTTP_SCHEME, INLINE_HTTP_CALLS, JQ_COMMAND, JQ_WHITELIST, NEVER_DENY_HOSTS,
@@ -14,6 +14,7 @@ import {
   READ_PATH_KEYS, READ_PATH_LIST_KEY, REQUIRE_SECURITY_ENV, SED_COMMAND, SED_QUIET_FLAGS, SHELL_DUMP_COMMANDS, SHELL_FAMILY,
   USER_ASK_REASON_PREFIX, USER_DENY_REASON_PREFIX,
 } from "../contracts/constants.ts";
+import type { AgentId } from "../contracts/agents.ts";
 import type { AdapterRow, CanonicalHookEvent, Decision, DenyKind, SimpleCommand, ProjectContext } from "../contracts/types.ts";
 import { dumpRunsThenReplaces, hasReplace } from "../../adapters/table.ts";
 import { parseShell, toolName } from "./parse.ts";
@@ -23,6 +24,8 @@ import { unwrap } from "./unwrap.ts";
 import { codeTextHit, denyPatternFromAny, matchesAnyDenyPattern } from "./user-deny.ts";
 import { READ_DENY_MESSAGE, READ_DENY_PATH_RANGE_MESSAGE, READ_DENY_RANGE_MESSAGE } from "./read-deny.ts";
 import { isOwnFile } from "./own-file.ts";
+import { substitutions } from "./lexer.ts";
+import { homeDirOf } from "../project/config-dir.ts";
 import { isInsideAny } from "../project/contain.ts";
 import { isMediaRead } from "./read-media.ts";
 
@@ -394,6 +397,36 @@ function shellDump(ev: CanonicalHookEvent, cmds: SimpleCommand[], row: AdapterRo
     if (big !== null) return big;
   }
   return verdict;
+}
+
+const HOME_MARK = "~";
+/** `~` and `~/x` as an unquoted shell word reads them: under the home dir. Any other word stays as written. */
+function homeWord(word: string, env: NodeJS.ProcessEnv): string {
+  if (word !== HOME_MARK && !word.startsWith(HOME_MARK + "/")) return word;
+  const home = homeDirOf(env);
+  return home === null ? word : join(home, word.slice(HOME_MARK.length));
+}
+
+/** D-1648-OWN-CAT-1 (#1648): the whole output of this shell command is one of the agent's own instruction files
+ *  (D-R48-OWN-FILE-1): one dump command with one file (dumpTarget), only `cd <dir>` steps before it, no pipe, no file
+ *  redirect, no substitution. The PostToolUse replace lets it through whole, as it does a Read of the same file. */
+export function ownFileDump(agent: AgentId, cwd: string, command: string, env: NodeJS.ProcessEnv): boolean {
+  // Only a Markdown file is an own file (isOwnFile): a command with no ".md" in it skips the parse (a big `npm test`).
+  if (!command.toLowerCase().includes(AGENT_FILE_EXT) || substitutions(command).length > 0) return false;
+  const parsed = parseShell(command);
+  if (!parsed.ok) return false;
+  let dir = cwd;
+  let file: string | undefined;
+  for (const c of unwrap(parsed.commands)) {
+    if (file !== undefined || c.redirectsToFile || c.endsInBoundedSink || c.pipesOut === true || c.insideConstruct !== undefined) return false;
+    const name = toolName(c.argv0);
+    if (name === CD_COMMAND && c.args.length === 1) { dir = resolve(dir, homeWord(c.args[0], env)); continue; }
+    if (!has(SHELL_DUMP_COMMANDS, name)) return false;
+    const d = dumpTarget(name, c.args);
+    if (d === null) return false;
+    file = homeWord(d.file, env);
+  }
+  return file !== undefined && isOwnFile(agent, dir, file, env);
 }
 
 /** D-PWSH-DUMP-1: 6a for PowerShell (Codex on Windows, Copilot CLI powershell, VS Code). Its own word reader keeps

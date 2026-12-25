@@ -17,7 +17,7 @@ import type {
   AdapterRow, CanonicalHookEvent, Decision, DbHandle, EventKind, HookOutput, ProjectContext, ToolCall, ToolResultInfo,
 } from "../contracts/types.ts";
 import { getAdapter, hasRecall, hasReplace } from "../../adapters/table.ts";
-import { decide } from "../policy/decide.ts";
+import { decide, ownFileDump } from "../policy/decide.ts";
 import { substitutions } from "../policy/lexer.ts";
 import { parseShell } from "../policy/parse.ts";
 import { isOwnFile } from "../policy/own-file.ts";
@@ -546,8 +546,10 @@ async function postToolUse(ev: CanonicalHookEvent, row: AdapterRow, project: Pro
   return decision;
 }
 
-/** D-R48-OWN-FILE-1 (#1326): a read-like tool whose target is one of the agent's own instruction or skill files. */
+/** D-R48-OWN-FILE-1 (#1326): a read-like tool whose target is one of the agent's own instruction or skill files.
+ *  D-1648-OWN-CAT-1 (#1648): also a shell call whose whole output is one such file (`cat ~/.claude/skills/x/SKILL.md`). */
 function ownRead(ev: CanonicalHookEvent, tool: ToolCall, env: NodeJS.ProcessEnv): boolean {
+  if (tool.canonicalName === SHELL_TOOL) return ownFileDump(ev.agent, ev.cwd, str(tool.input.command), env);
   if (!RANGE_READ_TOOLS.includes(tool.canonicalName)) return false;
   const p = READ_PATH_KEYS.map((k) => tool.input[k]).find((v): v is string => typeof v === "string" && v !== "");
   return p !== undefined && isOwnFile(ev.agent, ev.cwd, p, env);
