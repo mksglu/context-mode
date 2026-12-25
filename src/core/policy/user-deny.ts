@@ -695,6 +695,36 @@ export function matchesAnyDenyPattern(text: string, patterns: string[], subject:
   return null;
 }
 
+const WEBFETCH_TOOL = "WebFetch";
+const DOMAIN_PREFIX = "domain:";
+const SUBDOMAIN_MARK = "*.";
+
+/**
+ * D-SEC-WEBFETCH-1 (H4): the first `WebFetch(...)` rule of `patterns` that covers `url`, or null. `domain:host` is the host
+ * and every subdomain (`domain:*.host` too), any letter case; any other glob is matched against the URL as written; the
+ * bare name is every fetch. A URL that does not parse meets the globs only.
+ */
+export function webFetchRuleHit(url: string, patterns: readonly string[]): string | null {
+  let host: string | null = null;
+  try {
+    host = new URL(url).hostname.toLowerCase();
+  } catch {
+    host = null;
+  }
+  for (const pattern of patterns) {
+    const p = parsePattern(pattern);
+    if (p === null || p.tool !== WEBFETCH_TOOL) continue;
+    if (p.glob.startsWith(DOMAIN_PREFIX)) {
+      let want = p.glob.slice(DOMAIN_PREFIX.length).toLowerCase();
+      if (want.startsWith(SUBDOMAIN_MARK)) want = want.slice(SUBDOMAIN_MARK.length);
+      if (host !== null && want !== "" && (host === want || host.endsWith("." + want))) return pattern;
+      continue;
+    }
+    if (matchCommand(p.glob, url)) return pattern;
+  }
+  return null;
+}
+
 /** The text with its first word (up to the first whitespace) in lower case. */
 function lowerHead(text: string): string {
   let k = 0;

@@ -5,7 +5,7 @@
 import { existsSync, statSync } from "node:fs";
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { z } from "zod/v4";
-import { DECISION_SOURCE, DECISION_USER_LABEL, ECHO_MAX_BYTES, EXEC_TIMEOUT_MS, OUTPUT_CAP, USER_DENY_REASON_PREFIX } from "../contracts/constants.ts";
+import { DECISION_SOURCE, DECISION_USER_LABEL, ECHO_MAX_BYTES, EXEC_TIMEOUT_MS, OUTPUT_CAP, USER_ASK_REASON_PREFIX, USER_ASK_REFUSED_SUFFIX, USER_DENY_REASON_PREFIX } from "../contracts/constants.ts";
 import { CtxError } from "../contracts/errors.ts";
 import type { CtxIndexInput, DbHandle, ProjectContext, SourceKind, ToolContext, ToolReply } from "../contracts/types.ts";
 import { readWalked, walkDir, walkedFile } from "../index/walk.ts";
@@ -19,7 +19,7 @@ import { indexText, storeText, type ChunkKind } from "../index/text.ts";
 import { chunkText, hasMdStructure } from "../index/chunk.ts";
 import { htmlToReadable } from "../index/html-text.ts";
 import { RAW_LABEL_SUFFIX } from "../store/fts.ts";
-import { readRuleHit, ruleDirsOf, type UserRules } from "../policy/user-deny.ts";
+import { readRuleHit, ruleDirsOf, webFetchRuleHit, type UserRules } from "../policy/user-deny.ts";
 import { isRefusal, ruleRefusal, toolRules } from "./user-rules.ts";
 
 export type { CtxIndexInput } from "../contracts/types.ts";
@@ -143,7 +143,18 @@ async function itemsOf(input: CtxIndexInput, ctx: ToolContext, rules: UserRules,
   // url: safeFetch owns proxy env and the per-hop SSRF check; its CtxError is the reply (P1, one path).
   // 00 §5.2 step 3 / Q8: the handler runs under cancel and EXEC_TIMEOUT_MS, so a server that never
   // answers ends as FETCH_FAILED, not a hung call. AbortSignal.timeout does not hold the event loop.
-  const res = await safeFetch(input.url ?? "", AbortSignal.any([ctx.signal, AbortSignal.timeout(EXEC_TIMEOUT_MS)]));
+  // D-SEC-WEBFETCH-1 (H4): the user's WebFetch rules on every redirect target, before it is fetched (checkCall took the
+  // URL itself). An ask rule cannot be asked about mid-call: a hop it covers is refused, unless it is the rule the user
+  // was already asked about for this call.
+  const granted = webFetchRuleHit(input.url ?? "", rules.ask);
+  const onHop = (u: URL, hop: number): void => {
+    if (hop === 0) return;
+    const denied = webFetchRuleHit(u.href, rules.deny);
+    if (denied !== null) throw new UserDenied(USER_DENY_REASON_PREFIX + denied);
+    const asked = webFetchRuleHit(u.href, rules.ask);
+    if (asked !== null && asked !== granted) throw new UserDenied(USER_ASK_REASON_PREFIX + asked + USER_ASK_REFUSED_SUFFIX);
+  };
+  const res = await safeFetch(input.url ?? "", AbortSignal.any([ctx.signal, AbortSignal.timeout(EXEC_TIMEOUT_MS)]), onHop);
   const kind = kindOfType(res.contentType);
   const text = bodyText(res.body, res.contentType, kind === "html"); // #1602: by its declared charset
   const label = res.finalUrl;

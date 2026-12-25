@@ -21,7 +21,7 @@ import { baseName, parseShell, toolName } from "./parse.ts";
 import { psDumpFiles } from "./powershell.ts";
 import { isScriptCall, isSubagentCall } from "./subagent.ts";
 import { unwrap } from "./unwrap.ts";
-import { codeTextHit, denyPatternFromAny, matchesAnyDenyPattern, readRuleHit } from "./user-deny.ts";
+import { codeTextHit, denyPatternFromAny, matchesAnyDenyPattern, readRuleHit, webFetchRuleHit } from "./user-deny.ts";
 import { READ_DENY_MESSAGE, READ_DENY_PATH_RANGE_MESSAGE, READ_DENY_RANGE_MESSAGE } from "./read-deny.ts";
 import { isOwnFile } from "./own-file.ts";
 import { dequote, isAssignment, lex, substitutions } from "./lexer.ts";
@@ -190,7 +190,11 @@ export function userDenyHit(canonical: string, input: Record<string, unknown>, c
   }
   // D-SEC-READ-RULES-1 (v1 #442 parity): ctx_index(path) reads that file or folder into the store, so the Read rules
   // apply to the path; the files of a folder are checked by the tool as it walks (D-SEC-INDEX-WALK-1).
+  // D-SEC-WEBFETCH-1 (H4): ctx_index(url) fetches that page, so the WebFetch rules apply to the URL (each redirect hop is
+  // checked by the tool as it fetches).
   if (canonical === CTX_INDEX) {
+    const url = str(input.url);
+    if (url !== undefined && url !== "") return webFetchRuleHit(url, rules);
     const path = str(input.path);
     return path === undefined || path === "" ? null : readRule(path, worktreeOf(root));
   }

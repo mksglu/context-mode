@@ -425,10 +425,15 @@ function readBody(res: http.IncomingMessage): Promise<Buffer> {
   });
 }
 
-export async function safeFetch(url: string, signal: AbortSignal): Promise<{ body: Buffer; contentType: string; finalUrl: string }> {
+/**
+ * `onHop` (D-SEC-WEBFETCH-1, H4) sees each URL before it is fetched, the first one and every redirect target (hop 0, 1, ...);
+ * it throws to stop the fetch (the user's WebFetch rules), and its error is the caller's.
+ */
+export async function safeFetch(url: string, signal: AbortSignal, onHop?: (url: URL, hop: number) => void): Promise<{ body: Buffer; contentType: string; finalUrl: string }> {
   let current = parseUrl(url);
   for (let hop = 0; ; hop += 1) {
     if (signal.aborted) throw fail("ABORT_ERR");
+    onHop?.(current, hop);
     const proxy = pickProxy(current);
     // D-1403-PROXY-NOT-TARGET-1: the target is checked on every hop; a private proxy from env (a Docker sandbox, a
     // corporate proxy) is where the socket goes and carries public targets only.
