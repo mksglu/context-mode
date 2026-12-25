@@ -3,10 +3,12 @@
 // lets the own tools through), reached a denied command. An ask rule needs the hook's prompt for this very call (a grant by
 // the host's call id, ask-grant.ts). Under CONTEXT_MODE_REQUIRE_SECURITY=1, rules that cannot be read refuse the call.
 import { POLICY_UNREADABLE_LINE, REQUIRE_SECURITY_ENV, USER_ASK_REASON_PREFIX, USER_ASK_REFUSED_SUFFIX, USER_DENY_REASON_PREFIX, prefixToolNames } from "../contracts/constants.ts";
-import type { ToolContext, ToolReply } from "../contracts/types.ts";
+import { resolve } from "node:path";
+import type { DbHandle, ToolContext, ToolReply } from "../contracts/types.ts";
+import { pathSources, RAW_LABEL_SUFFIX, readMaxSourceId } from "../store/fts.ts";
 import { takeAskGrant } from "../policy/ask-grant.ts";
 import { userDenyHit } from "../policy/decide.ts";
-import { readUserRules, ruleDirsOf, type UserRules } from "../policy/user-deny.ts";
+import { hasRuleFor, matchesAnyDenyPattern, readUserRules, ruleDirsOf, type UserRules } from "../policy/user-deny.ts";
 
 const FLAG_ON = "1";
 
@@ -43,3 +45,39 @@ export function checkCall(tool: OwnTool, input: Record<string, unknown>, ctx: To
 function refuse(text: string): ToolReply {
   return { text, isError: true, sandboxBytes: 0 };
 }
+
+const READ_TOOL = "Read";
+
+/** A stored source a Read deny rule covers now: the rule, and the label a search may name it by. */
+export interface HiddenSource { rule: string; label: string }
+
+/**
+ * D-SEC-SEARCH-RULES-1 (L5): the stored path sources (ctx_index path or folder) that a Read deny rule covers now, by id, or
+ * null when there are none. A file indexed before the rule was written stays in the store but is left out of every
+ * ctx_search and ctx_resume reply. The label is matched as the path it was indexed by (relative to its worktree), with no
+ * file system call. A source's label never changes, so the answer is kept per store and rule set, and a later call checks
+ * only the sources stored since (ids grow): a call with no Read deny rule pays the settings read only.
+ */
+export function hiddenSources(db: DbHandle, ctx: ToolContext, env: NodeJS.ProcessEnv = process.env): ReadonlyMap<number, HiddenSource> | null {
+  if (ctx.agent === undefined) return null;
+  const dirs = ruleDirsOf(ctx.project);
+  const r = readUserRules(dirs, ctx.agent, env);
+  if (r === null || !hasRuleFor(r.deny, READ_TOOL)) return null;
+  const key = [...r.deny, "", ...dirs].join("\n");
+  let seen = checked.get(ctx.project.dbPath);
+  // A store made again (its file removed) numbers its sources from 1: what was checked no longer holds.
+  if (seen === undefined || seen.key !== key || readMaxSourceId(db) < seen.upTo) {
+    seen = { key, upTo: 0, hidden: new Map() };
+    checked.set(ctx.project.dbPath, seen);
+  }
+  for (const s of pathSources(db, seen.upTo)) {
+    const path = s.label.endsWith(RAW_LABEL_SUFFIX) ? s.label.slice(0, s.label.length - RAW_LABEL_SUFFIX.length) : s.label;
+    const rule = matchesAnyDenyPattern(resolve(s.worktree, path), r.deny, { tool: READ_TOOL, projectDirs: [s.worktree, ...dirs] });
+    if (rule !== null) seen.hidden.set(s.id, { rule, label: s.label });
+    seen.upTo = s.id;
+  }
+  return seen.hidden.size === 0 ? null : seen.hidden;
+}
+
+// Per store (db path): the rule set the hidden ids were found with, and the last source id checked.
+const checked = new Map<string, { key: string; upTo: number; hidden: Map<number, HiddenSource> }>();

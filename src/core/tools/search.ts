@@ -3,7 +3,7 @@
 // ctx_search: relevance (ContentStore, BM25 / RRF for scope "project", session first) or timeline
 // (ContentStore + SessionDB + auto-memory, oldest first, epoch-ms `after` cursor).
 import { z } from "zod/v4";
-import { DECISION_SOURCE, LABEL_PAGE_BYTES, OUTPUT_CAP, SEARCH_PAGE_SIZE, SEARCH_REPLY_HITS, SNIPPET_MAX_BYTES } from "../contracts/constants.ts";
+import { DECISION_SOURCE, LABEL_PAGE_BYTES, OUTPUT_CAP, SEARCH_PAGE_SIZE, SEARCH_REPLY_HITS, SNIPPET_MAX_BYTES, USER_DENY_REASON_PREFIX } from "../contracts/constants.ts";
 import { formatError } from "../contracts/errors.ts";
 import type { CtxSearchInput, DbHandle, Hit, SearchScope, TimelineRow, ToolContext, ToolReply } from "../contracts/types.ts";
 import { capBytes } from "../sandbox/cap.ts";
@@ -13,6 +13,7 @@ import { pageEnd, pageStart, sourceText } from "../store/ordered-read.ts";
 import { collisionLine, ftsListSource, ftsQuery, ftsQueryTimeline, groupDigits, isLongLabel, labelPage, pickSource, rankTexts, shownLabel, sourceCardRow, sourceChunkRows, sourceHandle, type SourcePick } from "../store/fts.ts";
 import { memoryChunks, memoryFileNamed, memoryHits, readAutoMemory } from "../index/auto-memory.ts";
 import { fitRow, jsonRows, namedKeys } from "../index/shape.ts";
+import { hiddenSources, type HiddenSource } from "./user-rules.ts";
 
 // DECISIONS-r9 V23, M23: six keys, strict (unknown key -> the SDK's isError); offset/after are
 // non-negative integers; an empty `queries` array is valid input. impl/05 §6 error table, D-M2-arch-3:
@@ -109,7 +110,8 @@ function unknownSource(db: DbHandle, scope: SearchScope, ctx: ToolContext, given
 // here and another source's handle.
 // `pick` is the stored source the value named (null = no source, or source:"decision").
 // `lost` is the lost bet an ordered read found (D-0027-LOSTBET-1); the handler writes it after its read-only pass.
-interface Named { arg: string | undefined; note: string | null; pick: SourcePick | null; lost: LostBet | null }
+// hidden: the stored sources a Read deny rule covers now, left out of every reply (D-SEC-SEARCH-RULES-1).
+interface Named { arg: string | undefined; note: string | null; pick: SourcePick | null; lost: LostBet | null; hidden?: ReadonlyMap<number, HiddenSource> | null }
 interface LostBet { sessionId: string; key: string; source: string }
 
 // D-HANDLE-SCOPE-1 (#1489): a handle names one stored source, so the ranked path filters by its id; a label keeps
@@ -291,14 +293,15 @@ function relevance(db: DbHandle, given: CtxSearchInput, scope: SearchScope, ctx:
   const h9 = { n: 0, list: false };
   const ids = handleIds(nm.pick);
   const listed: number[] = []; // queries on the H9 path, listed by position below unless the source is read in order
+  const visible = (hits: Hit[]): Hit[] => (nm.hidden === null || nm.hidden === undefined ? hits : hits.filter((h) => !(nm.hidden as ReadonlyMap<number, HiddenSource>).has(h.sourceId)));
   const fetched: Hit[][] = input.queries.map((q, qi) => {
     if (ms.named) {
       const want = offset + size + 1;
-      const content = indexed ? ftsQuery(db, q, scope, ctx.project, ctx.sessionId, want, 0, input.source, ids) : [];
+      const content = indexed ? visible(ftsQuery(db, q, scope, ctx.project, ctx.sessionId, want, 0, input.source, ids)) : [];
       return mergeMemory(content, memoryHits(mem, q, want)).slice(offset, want);
     }
     const before = h9.n;
-    const content = page(db, q, input, scope, ctx, offset, 1, h9, ids);
+    const content = visible(page(db, q, input, scope, ctx, offset, 1, h9, ids));
     if (h9.n > before) listed.push(qi);
     return mem.length === 0 ? content : mergeMemory(content, memoryHits(mem, q, MEMORY_HITS));
   });
@@ -308,7 +311,7 @@ function relevance(db: DbHandle, given: CtxSearchInput, scope: SearchScope, ctx:
     if (ordered !== null) return ordered;
   }
   for (const qi of listed) {
-    const content = ftsListSource(db, input.source as string, scope, ctx.project, ctx.sessionId, size + 1, offset, ids);
+    const content = visible(ftsListSource(db, input.source as string, scope, ctx.project, ctx.sessionId, size + 1, offset, ids));
     fetched[qi] = mem.length === 0 ? content : mergeMemory(content, memoryHits(mem, input.queries[qi], MEMORY_HITS));
   }
   const take: number[] = fetched.map((h) => replyHits(h, size));
@@ -433,7 +436,9 @@ function timelineLine(r: TimelineRow): string {
 // a group that does not fit ends the page there, so the `after` cursor never skips a row (M18).
 function timeline(db: DbHandle, input: CtxSearchInput, scope: SearchScope, ctx: ToolContext, nm: Named, ms: MemorySide): ToolReply {
   // D-M2-T9-1: memory files belong to the worktree, not to a session (ms.rows is empty for scope "session").
-  const page = ftsQueryTimeline(db, scope, ctx.project, ctx.sessionId, SEARCH_PAGE_SIZE, input.after ?? null, input.source, ms.rows, handleIds(nm.pick));
+  const all = ftsQueryTimeline(db, scope, ctx.project, ctx.sessionId, SEARCH_PAGE_SIZE, input.after ?? null, input.source, ms.rows, handleIds(nm.pick));
+  const hidden = nm.hidden;
+  const page = hidden === null || hidden === undefined ? all : { ...all, rows: all.rows.filter((r) => r.sourceId === null || !hidden.has(r.sourceId)) };
   if (page.rows.length === 0) return zeroHits(db, scope, ctx, input.source, ms, nm, input.queries);
 
   const moreLine = (ts: number): string =>
@@ -501,8 +506,13 @@ async function handler(input: CtxSearchInput, ctx: ToolContext): Promise<ToolRep
     const given = input.source;
     const within = { scope, sessionId: ctx.sessionId, worktree: ctx.project.worktree };
     const pick = given !== undefined && given !== DECISION_SOURCE ? pickSource(db, given, true, within) : null;
+    // D-SEC-SEARCH-RULES-1 (L5): a source a Read deny rule covers now is not searched; one the call names is refused.
+    const hidden = hiddenSources(db, ctx);
+    const refused = hidden === null || pick === null ? undefined : [...hidden].find(([id, h]) => (pick.id !== null ? id === pick.id : h.label === pick.label));
+    if (refused !== undefined) return reply(USER_DENY_REASON_PREFIX + refused[1].rule, true);
     if (pick !== null) input = { ...input, source: pick.label };
     const nm = named(given, pick);
+    nm.hidden = hidden;
     const indexed = pick !== null && pick.id !== null;
     // D-MEMORY-SOURCE-1: a source that is a memory file's label, or its label as a hit shows it ("memory AGENTS.md").
     const files = scope !== "session" || given !== undefined ? readAutoMemory(ctx.project) : [];

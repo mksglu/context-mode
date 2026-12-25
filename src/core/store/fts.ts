@@ -1019,6 +1019,13 @@ export function sourceCardRow(db: DbHandle, id: number): { label: string; bytes:
 }
 
 /** D-CR3-RESUME-1: this session's stored sources, newest first (id, label, bytes). */
+/** D-SEC-SEARCH-RULES-1 (L5): the stored sources a path names (ctx_index path or folder) past `afterId`, in id order, with
+ *  the worktree each label is relative to. */
+export function pathSources(db: DbHandle, afterId = 0): Array<{ id: number; worktree: string; label: string }> {
+  const rows = stmt(db.raw, "SELECT id, worktree, label FROM sources WHERE id > ? AND kind = 'path' ORDER BY id").all(afterId) as Array<{ id: number; worktree: string; label: string }>;
+  return rows.map((r) => ({ id: Number(r.id), worktree: r.worktree, label: r.label }));
+}
+
 export function listSessionSources(db: DbHandle, sessionId: string, limit: number): Array<{ id: number; label: string; bytes: number }> {
   const rows = stmt(db.raw, "SELECT id, label, bytes_total FROM sources WHERE session_id = ? ORDER BY id DESC LIMIT ?").all(sessionId, limit) as Array<{ id: number; label: string; bytes_total: number }>;
   return rows.map((r) => ({ id: Number(r.id), label: r.label, bytes: Number(r.bytes_total) }));
