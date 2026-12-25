@@ -2,7 +2,7 @@
 // One shared containment predicate for every tool. Never a string-prefix check.
 // D-CI-PERF-3: node:fs through getBuiltinModule; a static ESM import of node:fs also loads fs/promises, readline and streams.
 const { lstatSync, realpathSync } = process.getBuiltinModule("node:fs") as typeof import("node:fs");
-import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 // D-M1-T3-4: a path that cannot be realpath'd (missing, no access) cannot be proven inside: false.
 function real(p: string): string | undefined {
@@ -33,11 +33,17 @@ export function isInside(root: string, p: string): boolean {
   return true;
 }
 
-/** D-1398-HOST-ROOTS-1 (#1398): the allowed root that holds `p`: the project's containment root first, then a folder the
- *  host granted this call (Claude Code roots, Codex write entries). undefined when none holds it. */
-export function allowedRootOf(containmentRoot: string, hostRoots: readonly string[] | undefined, p: string): string | undefined {
-  if (isInside(containmentRoot, p)) return containmentRoot;
-  return hostRoots?.find((r) => isInside(r, p));
+/** D-1398-HOST-ROOTS-1 (#1398): the allowed root that holds `p`: the project's containment roots first (D-SEC-CONTAIN-1:
+ *  this worktree, then the registered worktrees), then a folder the host granted this call (Claude Code roots, Codex write
+ *  entries). undefined when none holds it. */
+export function allowedRootOf(containmentRoots: string | readonly string[], hostRoots: readonly string[] | undefined, p: string): string | undefined {
+  const own = typeof containmentRoots === "string" ? [containmentRoots] : containmentRoots;
+  return own.find((r) => isInside(r, p)) ?? hostRoots?.find((r) => isInside(r, p));
+}
+
+/** D-SEC-CONTAIN-1: the roots a project's tool paths may be in; a context built without the list has its one root. */
+export function rootsOf(project: { containmentRoot: string; containmentRoots?: readonly string[] }): readonly string[] {
+  return project.containmentRoots ?? [project.containmentRoot];
 }
 
 // D-R48-OWN-FILE-1 (#1326): the realpath of a fixed dir (project root, agent config dir) is asked on every Read the
@@ -98,39 +104,6 @@ export function isLexicallyInsideAny(roots: readonly string[], p: string): boole
     const rc = lexicalRoot(root);
     return qc.length >= rc.length && rc.every((c, i) => c === qc[i]);
   });
-}
-
-/**
- * D-M2-R7-1 (#954): the deepest dir that holds every path, by realpath components.
- * A path that cannot be realpath'd holds no files and is left out.
- */
-export function commonRoot(paths: string[]): string {
-  const reals = paths.map(real).filter((r): r is string => r !== undefined);
-  if (reals.length === 0) throw new RangeError("commonRoot needs at least one existing path");
-  return sharedRoot(reals);
-}
-
-/** The path calls sharedRoot uses: node:path on this OS, path.win32 or path.posix in a test. */
-export type RootPath = Pick<typeof import("node:path"), "sep" | "dirname" | "parse">;
-
-/** The deepest dir that holds every one of `reals` (realpaths, at least one), by components of `p`'s separator.
- *  #1625 D-1625-CROSS-DRIVE-ROOT-1: a path on another volume than the first (a Windows drive or UNC share; POSIX has
- *  one, "/") shares no dir with it and is left out, so the root never climbs to a whole drive that misses the first. */
-export function sharedRoot(reals: readonly string[], p: RootPath = { sep, dirname, parse }): string {
-  const parts = (s: string): string[] => s.split(p.sep).filter((c) => c !== "");
-  const volume = (s: string): string => p.parse(s).root.toLowerCase();
-  const first = reals[0];
-  const fc = parts(first);
-  let n = fc.length;
-  for (const r of reals.filter((x) => volume(x) === volume(first))) {
-    const rc = parts(r);
-    let i = 0;
-    while (i < n && i < rc.length && rc[i] === fc[i]) i += 1;
-    n = i;
-  }
-  let q = first;
-  while (parts(q).length > n && p.dirname(q) !== q) q = p.dirname(q);
-  return q;
 }
 
 /** D-SEC-V1-LINK-1: true when `p` sits lexically under `root` and some step below `root` on the way to `p` is a

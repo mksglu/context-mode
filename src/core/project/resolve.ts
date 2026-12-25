@@ -4,16 +4,15 @@
 // then the hook payload cwd, then process.cwd(). Every other host: its one source; missing -> NO_PROJECT.
 // D-CI-PERF-3: node:fs through getBuiltinModule; a static ESM import of node:fs also loads fs/promises, readline and streams.
 const { existsSync, readFileSync, realpathSync, statSync } = process.getBuiltinModule("node:fs") as typeof import("node:fs");
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { AgentId } from "../contracts/agents.ts";
 import {
-  DB_FILE_NAME, GIT_COMMONDIR_FILE, GIT_DIR_NAME, GIT_HEAD_FILE, GIT_WORKTREE_LINE_PREFIX, GITDIR_FILE_PREFIX,
+  DB_FILE_NAME, GIT_COMMONDIR_FILE, GIT_DIR_NAME, GIT_HEAD_FILE, GIT_WORKTREE_LINE_PREFIX, GIT_BARE_LINE, GITDIR_FILE_PREFIX,
   PROJECTS_DIR_NAME, PROJECT_KEY_HEX_LEN, WORKSPACE_FOLDER_FLAG,
 } from "../contracts/constants.ts";
 import { CtxError } from "../contracts/errors.ts";
 import type { ProjectContext, ProjectSourceKind } from "../contracts/types.ts";
 import { resolveConfigDir } from "./config-dir.ts";
-import { commonRoot } from "./contain.ts";
 import { sha256Hex } from "./sha256.ts";
 
 export interface ProjectSourceInput {
@@ -145,19 +144,28 @@ function git(dir: string, args: string[]): string[] {
   return r.stdout.split("\n").filter((l) => l !== "");
 }
 
-// D-M1-T3-3: the dir that holds the repo, so every sibling worktree is inside (#954).
-// <repo>/.git -> parent of <repo>; a bare <repo>.git -> its own parent.
-// D-M2-R7-1: a registered worktree outside that dir (git worktree add /elsewhere) is inside too:
-// the root is the deepest dir holding the repo's parent and every registered worktree, so
-// ctx_execute_file accepts what ctx_batch runs in, from every session of the project.
-function containmentRootOf(dir: string, commonDir: string): string {
-  const repoDir = basename(commonDir) === GIT_DIR_NAME ? dirname(commonDir) : commonDir;
-  const worktrees = git(dir, ["worktree", "list", "--porcelain"])
-    .filter((l) => l.startsWith(GIT_WORKTREE_LINE_PREFIX))
-    .map((l) => l.slice(GIT_WORKTREE_LINE_PREFIX.length));
-  // #1625 D-1625-CROSS-DRIVE-ROOT-1: this session's own worktree first, so a repo or worktree on another drive never
-  // takes the root off the drive that holds it.
-  return commonRoot([dir, dirname(repoDir), ...worktrees]);
+// D-SEC-CONTAIN-1 (M4, #954): the dirs a tool path may be in: this session's worktree first, then every worktree git has
+// registered for the repo (a bare repo's own dir is not a worktree). The repo's parent dir is no longer a root: it held
+// every folder next to the repo (D-M1-T3-3, D-M2-R7-1). A git that fails leaves the session's own worktree.
+function containmentRootsOf(dir: string): string[] {
+  let lines: string[];
+  try {
+    lines = git(dir, ["worktree", "list", "--porcelain"]);
+  } catch {
+    return [dir];
+  }
+  const out = [dir];
+  let last: string | undefined;
+  for (const l of lines) {
+    if (l.startsWith(GIT_WORKTREE_LINE_PREFIX)) {
+      last = l.slice(GIT_WORKTREE_LINE_PREFIX.length);
+      if (!out.includes(last)) out.push(last);
+    } else if (l === GIT_BARE_LINE && last !== undefined && last !== dir) {
+      out.splice(out.indexOf(last), 1);
+      last = undefined;
+    }
+  }
+  return out;
 }
 
 /** impl/00 §4: resolve the project of this call from the agent's one named project source. */
@@ -183,9 +191,9 @@ export function resolveProjectFrom(source: ProjectSourceKind, agent: AgentId, sr
   // mkdir with recursive, on every tool call). A missing HOME now throws NO_HOME at the first read, not here.
   let key: string | undefined;
   let pdir: string | undefined;
-  // D-M3-F-3 (GS6): `git worktree list` runs on the first read of containmentRoot, not here. Only the
+  // D-M3-F-3 (GS6): `git worktree list` runs on the first read of containmentRoots, not here. Only the
   // tools that check a path read it; the hook never does, so a hook call spawns git once, not twice.
-  let root: string | undefined;
+  let roots: string[] | undefined;
   return {
     get projectKey(): string {
       // D-M7-HP-2 (GS6): plain-JS SHA-256, so the hook never loads node:crypto (~3 ms of process start).
@@ -202,9 +210,11 @@ export function resolveProjectFrom(source: ProjectSourceKind, agent: AgentId, sr
     },
     worktree,
     startDir: repo.start, // D-SEC-RULE-FILES-1 (H2): the started folder's realpath, where Claude Code reads project settings
-    get containmentRoot(): string {
-      root ??= plain ?? containmentRootOf(worktree, commonDir);
-      return root;
+    // D-SEC-CONTAIN-1: the session's own worktree (messages name it); containmentRoots holds every root.
+    containmentRoot: worktree,
+    get containmentRoots(): readonly string[] {
+      roots ??= plain !== undefined ? [plain] : containmentRootsOf(worktree);
+      return roots;
     },
     agent,
     source,

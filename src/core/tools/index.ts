@@ -9,7 +9,7 @@ import { DECISION_SOURCE, DECISION_USER_LABEL, ECHO_MAX_BYTES, EXEC_TIMEOUT_MS, 
 import { CtxError } from "../contracts/errors.ts";
 import type { CtxIndexInput, DbHandle, ProjectContext, SourceKind, ToolContext, ToolReply } from "../contracts/types.ts";
 import { readWalked, walkDir, walkedFile } from "../index/walk.ts";
-import { allowedRootOf } from "../project/contain.ts";
+import { allowedRootOf, rootsOf } from "../project/contain.ts";
 import { capBytes } from "../sandbox/cap.ts";
 import { bodyText, safeFetch } from "../sandbox/fetch.ts";
 import { unknownField } from "./search.ts";
@@ -73,11 +73,11 @@ function decodeUtf8(bytes: Buffer | undefined): string | undefined {
 // isInside is false for a path that does not exist (D-M1-T3-4). A missing path whose nearest existing
 // parent is inside the project is a bad argument, not an escape; anything else is OUTSIDE_ROOT, so the
 // reply never tells whether a path outside the project exists.
-function missingOrOutside(given: string, abs: string, root: string, hostRoots: readonly string[] | undefined): CtxError {
+function missingOrOutside(given: string, abs: string, roots: readonly string[], hostRoots: readonly string[] | undefined): CtxError {
   let dir = abs;
   while (!existsSync(dir) && dirname(dir) !== dir) dir = dirname(dir);
-  if (dir !== abs && allowedRootOf(root, hostRoots, dir) !== undefined) return new CtxError("INVALID_ARGS", { field: "path", action: "pass an existing file or folder" });
-  return new CtxError("OUTSIDE_ROOT", { p: given, root });
+  if (dir !== abs && allowedRootOf(roots, hostRoots, dir) !== undefined) return new CtxError("INVALID_ARGS", { field: "path", action: "pass an existing file or folder" });
+  return new CtxError("OUTSIDE_ROOT", { p: given, root: roots[0] });
 }
 
 // D-SEC-INDEX-WALK-1: the user's rules (Claude Code settings, the files the hook reads), deny and ask apart.
@@ -100,8 +100,9 @@ class UserDenied extends Error {}
 
 function pathItems(input: CtxIndexInput & { path: string }, project: ProjectContext, hostRoots: readonly string[] | undefined, rules: UserRules, skipped: { n: number }): Item[] {
   const abs = resolve(project.worktree, input.path);
-  const allowed = allowedRootOf(project.containmentRoot, hostRoots, abs);
-  if (allowed === undefined) throw missingOrOutside(input.path, abs, project.containmentRoot, hostRoots);
+  const roots = rootsOf(project);
+  const allowed = allowedRootOf(roots, hostRoots, abs);
+  if (allowed === undefined) throw missingOrOutside(input.path, abs, roots, hostRoots);
   const base = relative(project.worktree, abs);
   if (statSync(abs).isDirectory()) {
     // D-SEC-INDEX-WALK-1: a file a deny or ask rule covers is never read (no prompt can be shown here).

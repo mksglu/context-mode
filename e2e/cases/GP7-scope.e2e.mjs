@@ -167,9 +167,8 @@ test("[M2] GP7/workspace-folder-remote-wsl: a file inside --workspace-folder is 
 // escapes containment is skipped. The shared `isInside` decides this on the real path, never a
 // string prefix test.
 test("[M2] GP7/symlink-dot-prefix-containment: a dot-prefixed-name symlink is indexed, an escaping one is not", async (t) => {
-  // containmentRoot is the repo's own PARENT dir (D-M1-T3-3, so a sibling worktree is inside too),
-  // so `main` must sit one level under its own temp dir and `outsideDir` must be a sibling of that
-  // outer temp dir, strictly outside containment, not merely outside `main` itself.
+  // The containment roots are the registered worktrees (D-SEC-CONTAIN-1; the repo's parent dir before), so
+  // `outsideDir`, a sibling of the outer temp dir, is strictly outside containment either way.
   const outer = mkdtempSync(path.join(tmpdir(), "cm-gp7-outer-"));
   const main = path.join(outer, "repo");
   mkdirSync(main);
@@ -245,6 +244,38 @@ test("[M2] GP7/worktree-containment-consistent: an external worktree is inside c
     "worktree-containment-consistent",
     normalize({ execReply, batchReply }, { home, proj: realpathSync(wt) }),
   );
+});
+
+// D-SEC-CONTAIN-1 (M4, #954): the roots are this worktree and the registered worktrees, not the dir that holds the repo:
+// a folder beside the repo is outside for ctx_execute(file) and ctx_index(path); the main worktree stays inside from a
+// session in a linked worktree.
+test("[M6] GP7/sibling-folder-outside: a folder beside the repo is outside containment; every worktree is inside", async (t) => {
+  const { main, wt } = initRepoWithWorktree();
+  const sibling = path.join(main, "..", path.basename(main) + "-sibling");
+  mkdirSync(sibling);
+  writeFileSync(path.join(sibling, "secret.txt"), "sibling body\n", "utf8");
+  writeFileSync(path.join(main, "main.txt"), "main body\n", "utf8");
+  const home = mkdtempSync(path.join(tmpdir(), "cm-gp7-home-"));
+  t.after(() => {
+    rmSync(main, { recursive: true, force: true });
+    rmSync(wt, { recursive: true, force: true });
+    rmSync(sibling, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  });
+  const client = spawnBundle(SERVER_BUNDLE, { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_PROJECT_DIR: wt });
+  t.after(() => client.kill());
+  await client.request("initialize", INIT);
+  const call = (name, args) => client.request("tools/call", { name, arguments: args });
+  const exec = await call("ctx_execute", { language: "shell", code: 'cat "$CTX_FILE"', file: path.join(sibling, "secret.txt") });
+  const index = await call("ctx_index", { path: sibling });
+  const mainFile = await call("ctx_execute", { language: "shell", code: 'cat "$CTX_FILE"', file: path.join(main, "main.txt") });
+  await client.close();
+  const text = (r) => r.content.map((c) => c.text).join("");
+  assert.equal(exec.isError, true, text(exec));
+  assert.ok(!text(exec).includes("sibling body"), text(exec));
+  assert.equal(index.isError, true, text(index));
+  assert.equal(mainFile.isError, false, text(mainFile));
+  assert.ok(text(mainFile).includes("main body"), text(mainFile));
 });
 
 // impl/14a #1185: scope "project" fuses 2 worktrees of the same repo (ADR-0009 §8.3 RRF); the

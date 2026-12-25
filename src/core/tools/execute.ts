@@ -14,7 +14,7 @@ import { CtxError, formatError } from "../contracts/errors.ts";
 import type { ExecuteInput, JournalFacts, ToolContext, ToolReply } from "../contracts/types.ts";
 import { moreLine, selectChunks } from "../index/select.ts";
 import { canonicalKey } from "../journal/append.ts";
-import { allowedRootOf } from "../project/contain.ts";
+import { allowedRootOf, rootsOf } from "../project/contain.ts";
 import { capBytes } from "../sandbox/cap.ts";
 import { buildChildEnv } from "../sandbox/env.ts";
 import { rewriteWindowsBuildTools } from "../sandbox/win-build.ts";
@@ -96,10 +96,11 @@ function schemaLine(issue: z.core.$ZodIssue): string {
 // cannot be a symlink, so the nearest existing ancestor decides containment. A file that does not exist
 // yet inside the project still runs (GP4/deleted-cwd-no-ansi); the code sees CTX_FILE and decides.
 // D-1398-HOST-ROOTS-1: a folder the host granted this call counts as inside.
-function fileError(given: string, abs: string, root: string, hostRoots: readonly string[] | undefined): ToolReply | null {
+function fileError(given: string, abs: string, roots: readonly string[], hostRoots: readonly string[] | undefined): ToolReply | null {
   let dir = abs;
   while (!existsSync(dir) && dirname(dir) !== dir) dir = dirname(dir);
-  if (allowedRootOf(root, hostRoots, dir) !== undefined) return null;
+  if (allowedRootOf(roots, hostRoots, dir) !== undefined) return null;
+  const root = roots[0];
   return { ...fail(new CtxError("OUTSIDE_ROOT", { p: given, root }).toLine()), outsideRoot: true };
 }
 
@@ -190,7 +191,7 @@ async function handler(raw: ExecuteInput, ctx: ToolContext): Promise<ToolReply> 
   const extra: Record<string, string> = { ...PLAIN_OUTPUT_ENV };
   if (input.file !== undefined) {
     const abs = resolve(cwd, input.file);
-    const bad = fileError(input.file, abs, ctx.project.containmentRoot, ctx.hostRoots);
+    const bad = fileError(input.file, abs, rootsOf(ctx.project), ctx.hostRoots);
     if (bad !== null) return bad;
     extra.CTX_FILE = abs;
   }

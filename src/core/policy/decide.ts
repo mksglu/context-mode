@@ -482,7 +482,7 @@ function executeCanOpen(root: DenyRoot, abs: string): boolean {
   if (typeof root === "string") return isInsideAny([root], abs);
   if (isInsideAny([root.worktree], abs)) return true;
   try {
-    return isInsideAny([root.containmentRoot], abs);
+    return isInsideAny(root.containmentRoots ?? [root.containmentRoot], abs); // D-SEC-CONTAIN-1: every registered worktree
   } catch {
     return false;
   }
