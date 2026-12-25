@@ -1978,16 +1978,17 @@ describe("ADR-0008 user deny rules from settings", () => {
   test("[D-SEC-READ-MATCH-1] H3: real hook: a project Read(/path) rule denies ctx_index and ctx_execute(file) of that project file", async () => {
     const MCP = "mcp__plugin_context-mode_context-mode__";
     const { h, p } = fresh("h3-hook");
-    writeSettings(p, "settings.json", { permissions: { deny: ["Read(/private/**)"] } });
-    mkdirSync(join(p, "private"), { recursive: true });
-    writeFileSync(join(p, "private", "k.txt"), "x");
+    // Not "private": a /path rule also keeps its filesystem meaning, and macOS keeps the temp dir under /private.
+    writeSettings(p, "settings.json", { permissions: { deny: ["Read(/vault/**)"] } });
+    mkdirSync(join(p, "vault"), { recursive: true });
+    writeFileSync(join(p, "vault", "k.txt"), "x");
     const env = { HOME: h, USERPROFILE: h, PATH: process.env.PATH, CLAUDE_PROJECT_DIR: p };
     const call = async (tool, tool_input) => {
       const out = await handleHook("claude-code", { hook_event_name: "PreToolUse", session_id: "s-h3", cwd: p, tool_name: MCP + tool, tool_input }, env);
       return out.stdout === "" ? "allow" : JSON.parse(out.stdout).hookSpecificOutput?.permissionDecision;
     };
-    assert.equal(await call("ctx_index", { path: "private/k.txt" }), "deny");
-    assert.equal(await call("ctx_execute", { language: "python", code: "print(1)", file: "private/k.txt" }), "deny");
+    assert.equal(await call("ctx_index", { path: "vault/k.txt" }), "deny");
+    assert.equal(await call("ctx_execute", { language: "python", code: "print(1)", file: "vault/k.txt" }), "deny");
     assert.equal(await call("ctx_index", { path: "README.md" }), "allow");
   });
 
@@ -2361,7 +2362,10 @@ describe("ADR-0008 user deny rules from settings", () => {
     mkdirSync(join(p, "sub"), { recursive: true });
     writeFileSync(join(p, "k.txt"), "M3KEY\n");
     writeFileSync(join(p, "sub", "k.txt"), "sub\n");
-    writeSettings(h, "settings.json", { permissions: { deny: ["Read(//" + join(p, "k.txt").replace(/^\//, "") + ")"] } });
+    // `//` + the real path (the hook resolves the worktree's real path); Windows writes the drive as `//c/...`.
+    const real = realpathSync.native(join(p, "k.txt")).split("\\").join("/");
+    const abs = process.platform === "win32" ? real[0].toLowerCase() + real.slice("C:".length) : real.slice("/".length);
+    writeSettings(h, "settings.json", { permissions: { deny: ["Read(//" + abs + ")"] } });
     const MCP = "mcp__plugin_context-mode_context-mode__";
     const env = { HOME: h, USERPROFILE: h, PATH: process.env.PATH, CLAUDE_PROJECT_DIR: p };
     const hook = async (tool, tool_input) => {

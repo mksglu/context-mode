@@ -3880,7 +3880,9 @@ describe("PRD-v2 section 8 / ctx_index", () => {
     writeFileSync(join(proj, "secret", "key.txt"), "lfivesecretword here\n");
     writeFileSync(join(proj, "open.txt"), "lfiveopenword here\n");
     const savedHome = process.env.HOME;
+    const savedProfile = process.env.USERPROFILE;
     process.env.HOME = home;
+    process.env.USERPROFILE = home; // Windows reads the home dir from USERPROFILE
     try {
       const k = "5".repeat(16);
       const ctx = { project: { projectKey: k, projectDir: join(root, "projects", k), dbPath: join(root, "projects", k, "context.db"), worktree: proj, containmentRoot: proj, agent: "claude-code", source: "env:CLAUDE_PROJECT_DIR" }, agent: "claude-code", sessionId: "s-l5", turn: 1, signal: new AbortController().signal };
@@ -3907,6 +3909,7 @@ describe("PRD-v2 section 8 / ctx_index", () => {
       assert.ok(resume.text.includes("open.txt"), resume.text);
     } finally {
       if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome;
+      if (savedProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = savedProfile;
       rmSync(root, { recursive: true, force: true });
     }
   });
@@ -3927,7 +3930,9 @@ describe("PRD-v2 section 8 / ctx_index", () => {
       return false;
     });
     const savedHome = process.env.HOME;
+    const savedProfile = process.env.USERPROFILE;
     process.env.HOME = home;
+    process.env.USERPROFILE = home; // Windows reads the home dir from USERPROFILE
     try {
       const ctx = { ...ctxFor(root), agent: "claude-code" };
       const dnsMap = { "blocked.parity.test": "203.0.113.8", "sub.blocked.parity.test": "203.0.113.9", "asked.parity.test": "203.0.113.10" };
@@ -3949,6 +3954,7 @@ describe("PRD-v2 section 8 / ctx_index", () => {
       assert.equal(fine.isError, false, fine.text);
     } finally {
       if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome;
+      if (savedProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = savedProfile;
       await p.close();
       rmSync(root, { recursive: true, force: true });
     }

@@ -147,6 +147,14 @@ function git(dir: string, args: string[]): string[] {
 // D-SEC-CONTAIN-1 (M4, #954): the dirs a tool path may be in: this session's worktree first, then every worktree git has
 // registered for the repo (a bare repo's own dir is not a worktree). The repo's parent dir is no longer a root: it held
 // every folder next to the repo (D-M1-T3-3, D-M2-R7-1). A git that fails leaves the session's own worktree.
+function realOrUndefined(p: string): string | undefined {
+  try {
+    return realpathSync.native(p);
+  } catch {
+    return undefined;
+  }
+}
+
 function containmentRootsOf(dir: string): string[] {
   let lines: string[];
   try {
@@ -154,12 +162,14 @@ function containmentRootsOf(dir: string): string[] {
   } catch {
     return [dir];
   }
+  // git prints "/" separators on Windows and the path as registered: each root is kept by its realpath (as `dir` is),
+  // once; a worktree dir that is gone holds no file and is left out.
   const out = [dir];
   let last: string | undefined;
   for (const l of lines) {
     if (l.startsWith(GIT_WORKTREE_LINE_PREFIX)) {
-      last = l.slice(GIT_WORKTREE_LINE_PREFIX.length);
-      if (!out.includes(last)) out.push(last);
+      last = realOrUndefined(l.slice(GIT_WORKTREE_LINE_PREFIX.length));
+      if (last !== undefined && !out.includes(last)) out.push(last);
     } else if (l === GIT_BARE_LINE && last !== undefined && last !== dir) {
       out.splice(out.indexOf(last), 1);
       last = undefined;
