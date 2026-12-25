@@ -1766,6 +1766,30 @@ exit 127`);
     });
   }
 
+  // #1653 D-1653-HOST-EXIT-127-1: a terminal's agent shim on PATH (~/.cmuxterm/cmux-cli-shims/<id>/pi) with no Pi behind it
+  // answered every command with "Configured agent is unavailable. Install it or check the command configuration." and exit
+  // 127, the shell's "command not found". Setup ran `pi install`, then reported "FAIL (rolled back)". Exit 127 from the host
+  // command is a missing host, as the VS Code copilot launcher (#1360): SKIPPED with the host's own line, nothing written,
+  // no install run, run exit 0, doctor SKIPPED too. A host that exits 1 keeps its normal reason.
+  test("[#1653] D-1653-HOST-EXIT-127-1: a pi on PATH that exits 127 is a missing host: SKIPPED with its line, no pi install, nothing written, run exit 0", { skip: process.platform === "win32" && "fake agent binaries are sh scripts" }, async (t) => {
+    const s = sandbox(t);
+    const log = path.join(s.root, "pi.log");
+    fakeBin(s.root, "pi", `echo "$@" >> "${log}"
+echo "Configured agent is unavailable. Install it or check the command configuration." >&2
+exit 127`);
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["pi"], runId: "r" });
+    const a = res.agents[0];
+    assert.equal(a.status, "SKIPPED", JSON.stringify(a, null, 2));
+    assert.equal(a.rolledBack, undefined);
+    assert.ok(a.reason.startsWith("pi not installed: "), a.reason);
+    assert.ok(a.reason.includes("exited 127") && a.reason.includes("Configured agent is unavailable"), a.reason);
+    assert.equal(res.exitCode, 0);
+    assert.equal(readFileSync(log, "utf8").includes("install"), false, readFileSync(log, "utf8"));
+    assert.equal(existsSync(path.join(s.home, ".pi")), false, "nothing written for a missing host");
+    const doc = await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["pi"] });
+    assert.equal(doc.agents[0].status, "SKIPPED", JSON.stringify(doc.agents[0], null, 2));
+  });
+
   // #1467: "qwen extensions link <pkg> exited 1: " with no text after it. The install reason read stderr only, so a host
   // that exits 1 with its text on stdout, or with no text, gave a reason with no cause. The reason carries the host's own
   // stdout line (or says it printed nothing) and names the host binary and its version, as codexGetCheck does.
