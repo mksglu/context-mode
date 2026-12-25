@@ -206,6 +206,51 @@ describe("ADR-0007: resolveProject picks the project dir per host", { concurrenc
     }
   });
 
+  // D-SEC-CONTAIN-1 (M4, #954 archaeology): the containment root was the dir that holds the repo (D-M1-T3-3), widened to
+  // hold every registered worktree (D-M2-R7-1), so every folder next to the repo (another repo, a key folder) was inside:
+  // ctx_execute(file) and ctx_index(path) read it. #954 asks only that every worktree of the project is inside. The tools
+  // now contain to this worktree and the registered worktrees (plus the folders the host granted, D-1398-HOST-ROOTS-1).
+  test("[D-SEC-CONTAIN-1] M4: a folder next to the repo is outside; every registered worktree is inside, from either session", async () => {
+    const base = realpathSync.native(mkdtempSync(join(tmpdir(), "cm-m4-")));
+    const repo = join(base, "repo");
+    const wt = join(base, "wt");
+    const extBase = realpathSync.native(mkdtempSync(join(tmpdir(), "cm-m4-ext-")));
+    const ext = join(extBase, "far", "wt2");
+    try {
+      mkdirSync(repo, { recursive: true });
+      mkdirSync(join(base, "sibling"), { recursive: true });
+      writeFileSync(join(base, "sibling", "secret.txt"), "M4SIBLING\n");
+      execFileSync("git", ["init", "-q"], { cwd: repo });
+      execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "--allow-empty", "-m", "i", "-q"], { cwd: repo });
+      execFileSync("git", ["worktree", "add", "-q", wt, "-b", "m4a"], { cwd: repo });
+      mkdirSync(join(extBase, "far"), { recursive: true });
+      execFileSync("git", ["worktree", "add", "-q", ext, "-b", "m4b"], { cwd: repo });
+      writeFileSync(join(wt, "w.txt"), "M4WT\n");
+      writeFileSync(join(ext, "e.txt"), "M4EXT\n");
+      const { ctxExecute } = await import("../src/core/tools/execute.ts");
+      const { ctxIndex } = await import("../src/core/tools/index.ts");
+      for (const cwd of [repo, wt, ext]) {
+        const project = resolveProject("codex", { env: {}, argv: [], cwd });
+        const ctx = { project, agent: "codex", sessionId: "s-m4", turn: 1, signal: new AbortController().signal, protocolVersion: "2025-06-18" };
+        const out = await ctxExecute.handler({ language: "shell", code: 'cat "$CTX_FILE"', file: join(base, "sibling", "secret.txt") }, ctx);
+        assert.equal(out.isError, true, cwd + ": " + out.text);
+        assert.ok(out.text.includes("outside"), out.text);
+        assert.ok(!out.text.includes("M4SIBLING"));
+        const ix = await ctxIndex.handler({ path: join(base, "sibling") }, ctx);
+        assert.equal(ix.isError, true, cwd + ": " + ix.text);
+        for (const [f, word] of [[join(wt, "w.txt"), "M4WT"], [join(ext, "e.txt"), "M4EXT"]]) {
+          const r = await ctxExecute.handler({ language: "shell", code: 'cat "$CTX_FILE"', file: f }, ctx);
+          assert.equal(r.isError, false, cwd + " -> " + f + ": " + r.text);
+          assert.ok(r.text.includes(word), r.text);
+        }
+      }
+    } finally {
+      try { execFileSync("git", ["worktree", "remove", "--force", ext], { cwd: repo }); } catch { /* the dirs go below */ }
+      rmSync(base, { recursive: true, force: true });
+      rmSync(extBase, { recursive: true, force: true });
+    }
+  });
+
   // #1625 (Windows, Codex 0.179.0, 2.2.22): main repo D:/src/demo, registered worktree C:/work/demo-feature, Codex started
   // in the worktree with Full Access: ctx_index(path) refused C:/work/demo-feature/README.md (OUTSIDE_ROOT). Paths on
   // two drives share no component, so the deepest shared dir was the first path's drive root (D:\), which never holds
