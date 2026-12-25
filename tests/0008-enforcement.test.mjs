@@ -25,7 +25,10 @@ import { decode as decodeKiro } from "../src/adapters/kiro.ts";
 import { decode as decodeGemini } from "../src/adapters/gemini.ts";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
+import * as userDenyModule from "../src/core/policy/user-deny.ts";
 import { matchesAnyDenyPattern, readUserDeny, readUserRules } from "../src/core/policy/user-deny.ts";
+import { resolveProject } from "../src/core/project/resolve.ts";
+import { execFileSync } from "node:child_process";
 import { AGENT_IDS } from "../src/core/contracts/agents.ts";
 import { handleHook } from "../src/core/hooks/dispatch.ts";
 import { ctxIndex } from "../src/core/tools/index.ts";
@@ -2034,6 +2037,89 @@ describe("ADR-0008 user deny rules from settings", () => {
     assert.ok(m("/a/k[.pem", "**/k[.pem"), "an unclosed [ is a literal");
     assert.ok(!m("/a/k/x", "**/k[/]x"), "a class never matches /");
     assert.ok(m(join(proj, "cfg", "Secret1.json"), "cfg/Secret[0-9].json"));
+  });
+
+
+  // ---- which settings files hold the rules (D-SEC-RULE-FILES-1) ----
+
+  // H1: Claude Code reads managed settings (managed-settings.json, then managed-settings.d/*.json in name order) from an
+  // OS dir before every other file, and an organization's rules there cannot be dropped. They were never read. A managed
+  // file that is present but cannot be read or parsed now fails closed: every PreToolUse is denied, flag or not.
+  test("[D-SEC-RULE-FILES-1] H1: managed settings are read first; a bad managed file fails closed", async () => {
+    const { h, p } = fresh("h1-managed");
+    const m = join(root, "h1-managed", "managed");
+    mkdirSync(join(m, "managed-settings.d"), { recursive: true });
+    writeFileSync(join(m, "managed-settings.json"), JSON.stringify({ permissions: { deny: ["Bash(sudo:*)"], ask: ["Bash(git push:*)"] } }));
+    writeFileSync(join(m, "managed-settings.d", "20-b.json"), JSON.stringify({ permissions: { deny: ["Read(./b/**)"] } }));
+    writeFileSync(join(m, "managed-settings.d", "10-a.json"), JSON.stringify({ permissions: { deny: ["Read(./a/**)"] } }));
+    writeFileSync(join(m, "managed-settings.d", "notes.txt"), "not json");
+    writeSettings(p, "settings.json", { permissions: { deny: ["Bash(rm:*)"] } });
+    const env = { HOME: h, USERPROFILE: h, PATH: process.env.PATH, CLAUDE_PROJECT_DIR: p, CM_MANAGED_SETTINGS_DIR: m };
+    assert.deepEqual(readUserRules(p, "claude-code", env), { deny: ["Bash(sudo:*)", "Read(./a/**)", "Read(./b/**)", "Bash(rm:*)"], ask: ["Bash(git push:*)"] });
+    const managedSettingsDir = (pl) => userDenyModule.managedSettingsDir?.(pl);
+    assert.equal(managedSettingsDir("darwin"), "/Library/Application Support/ClaudeCode");
+    assert.equal(managedSettingsDir("linux"), "/etc/claude-code");
+    assert.equal(managedSettingsDir("win32"), "C:\\Program Files\\ClaudeCode");
+    const MCP = "mcp__plugin_context-mode_context-mode__";
+    const call = async (tool_name, tool_input) => {
+      const out = await handleHook("claude-code", { hook_event_name: "PreToolUse", session_id: "s-h1", cwd: p, tool_name, tool_input }, env);
+      return out.stdout === "" ? { decision: "allow" } : { decision: JSON.parse(out.stdout).hookSpecificOutput?.permissionDecision, reason: JSON.parse(out.stdout).hookSpecificOutput?.permissionDecisionReason };
+    };
+    assert.equal((await call(MCP + "ctx_execute", { language: "shell", code: "sudo id" })).decision, "deny", "a managed deny rule applies");
+    assert.equal((await call(MCP + "ctx_execute", { language: "shell", code: "git push origin x" })).decision, "ask", "a managed ask rule applies");
+    writeFileSync(join(m, "managed-settings.d", "30-bad.json"), "{,}");
+    assert.equal(readUserRules(p, "claude-code", env)?.closed, true, "a bad managed file closes the policy");
+    for (const [tool, input] of [[MCP + "ctx_execute", { language: "shell", code: "ls" }], ["Bash", { command: "ls" }], ["Read", { file_path: join(p, "x") }]]) {
+      const got = await call(tool, input);
+      assert.deepEqual(got, { decision: "deny", reason: prefixToolNames(POLICY_UNREADABLE_LINE, "mcp__plugin_context-mode_context-mode__") }, tool);
+    }
+  });
+
+  // H2: Claude Code reads project settings from the folder the session started in (CLAUDE_PROJECT_DIR). The hook and
+  // ctx_index read them from the git root only, so in a monorepo package the package's own rules were never read. Both
+  // are read now: the started folder's first, then the git root's (no rule that applied before is dropped).
+  test("[D-SEC-RULE-FILES-1] H2: the started folder's project rules apply in the hook and ctx_index, with the git root's", async () => {
+    const { h, p } = fresh("h2-subdir");
+    execFileSync("git", ["init", "-q", p]);
+    const pkg = join(p, "packages", "app");
+    mkdirSync(pkg, { recursive: true });
+    writeSettings(pkg, "settings.json", { permissions: { deny: ["Bash(sudo:*)", "Read(.env)"] } });
+    writeSettings(p, "settings.json", { permissions: { deny: ["Bash(rm:*)"] } });
+    writeFileSync(join(pkg, ".env"), "H2SECRET=1\n");
+    const env = { HOME: h, USERPROFILE: h, PATH: process.env.PATH, CLAUDE_PROJECT_DIR: pkg };
+    const MCP = "mcp__plugin_context-mode_context-mode__";
+    const call = async (tool, tool_input) => {
+      const out = await handleHook("claude-code", { hook_event_name: "PreToolUse", session_id: "s-h2", cwd: pkg, tool_name: MCP + tool, tool_input }, env);
+      return out.stdout === "" ? "allow" : JSON.parse(out.stdout).hookSpecificOutput?.permissionDecision;
+    };
+    assert.equal(await call("ctx_execute", { language: "shell", code: "sudo id" }), "deny", "the started folder's rule");
+    assert.equal(await call("ctx_execute", { language: "shell", code: "rm -rf x" }), "deny", "the git root's rule");
+    assert.equal(await call("ctx_execute", { language: "shell", code: "ls" }), "allow");
+    const saved = process.env.CLAUDE_PROJECT_DIR;
+    process.env.CLAUDE_PROJECT_DIR = pkg;
+    try {
+      const project = resolveProject("claude-code", { env, argv: [], cwd: pkg });
+      assert.equal(project.worktree, realpathSync.native(p));
+      assert.equal(project.startDir, realpathSync.native(pkg));
+      const ctx = { project, agent: "claude-code", sessionId: "s-h2", turn: 1, signal: new AbortController().signal, protocolVersion: "2025-06-18" };
+      const r = await ctxIndex.handler({ path: "packages/app/.env" }, ctx);
+      assert.equal(r.isError, true, r.text);
+      assert.ok(r.text.startsWith(USER_DENY_REASON_PREFIX + "Read(.env)"), r.text);
+    } finally {
+      if (saved === undefined) delete process.env.CLAUDE_PROJECT_DIR; else process.env.CLAUDE_PROJECT_DIR = saved;
+    }
+  });
+
+  // L2: CONTEXT_MODE_REQUIRE_SECURITY=1 asks for fail-closed rules. One bad settings file next to a good one was skipped
+  // (#1470), so its rules were silently lost under the flag too. Under the flag any present file that cannot be read or
+  // parsed now fails closed; without the flag it is skipped as before.
+  test("[D-SEC-RULE-FILES-1] L2: under CONTEXT_MODE_REQUIRE_SECURITY=1 one bad settings file fails closed", () => {
+    const { h, p } = fresh("l2-strict");
+    writeSettings(p, "settings.local.json", "{,}");
+    writeSettings(h, "settings.json", { permissions: { deny: ["Bash(rm:*)"] } });
+    const env = { HOME: h, USERPROFILE: h };
+    assert.deepEqual(readUserRules(p, "claude-code", env), { deny: ["Bash(rm:*)"], ask: [] }, "no flag: the bad file is skipped (#1470)");
+    assert.equal(readUserRules(p, "claude-code", { ...env, CONTEXT_MODE_REQUIRE_SECURITY: "1" }), null, "flag: fail closed");
   });
 
 });
