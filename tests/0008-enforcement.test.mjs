@@ -1650,7 +1650,8 @@ describe("ADR-0008 user deny rules from settings", () => {
   });
 
   test("[M3] matchesAnyDenyPattern: other tools' patterns and non-pattern entries are skipped", () => {
-    const pats = ["Read(//etc/**)", "WebFetch", "Bash", "garbage(", "Bash(curl *)"];
+    // A bare tool name is a rule for every call of that tool (D-SEC-READ-MATCH-1 L1); another tool's bare name is skipped.
+    const pats = ["Read(//etc/**)", "WebFetch", "Read", "garbage(", "Bash(curl *)"];
     assert.equal(matchesAnyDenyPattern("curl -s x", pats, BASH), "Bash(curl *)");
     assert.equal(matchesAnyDenyPattern("/etc/hosts", ["Bash(/etc/*)"], { tool: "Read", projectDir: "/p" }), null);
   });

@@ -21,7 +21,7 @@ import { parseShell, toolName } from "./parse.ts";
 import { psDumpFiles } from "./powershell.ts";
 import { isScriptCall, isSubagentCall } from "./subagent.ts";
 import { unwrap } from "./unwrap.ts";
-import { codeTextHit, denyPatternFromAny, matchesAnyDenyPattern } from "./user-deny.ts";
+import { codeTextHit, denyPatternFromAny, matchesAnyDenyPattern, readRuleHit } from "./user-deny.ts";
 import { READ_DENY_MESSAGE, READ_DENY_PATH_RANGE_MESSAGE, READ_DENY_RANGE_MESSAGE } from "./read-deny.ts";
 import { isOwnFile } from "./own-file.ts";
 import { substitutions } from "./lexer.ts";
@@ -66,7 +66,7 @@ const has = (list: readonly string[], v: string): boolean => list.includes(v);
 /** impl/08 §6.1. `userDeny === null`: a present policy file could not be read (DECISIONS-r9 E2). */
 /** D-R48-DENY-ROUTE-1: the folders ctx_execute(file=) may read. `containmentRoot` is read only for a path outside
  *  `worktree` (on a ProjectContext it is a lazy getter that spawns git), so a PreToolUse call spawns nothing. */
-export type DenyRoot = string | Pick<ProjectContext, "worktree" | "containmentRoot">;
+export type DenyRoot = string | Pick<ProjectContext, "worktree" | "containmentRoot" | "containmentRoots" | "startDir">;
 
 /** `root`: the project of this call (D-R48-DENY-ROUTE-1); defaults to ev.cwd. */
 export function decide(ev: CanonicalHookEvent, row: AdapterRow, userDeny: string[] | null, root: DenyRoot = ev.cwd, userAsk: string[] = []): Decision {
@@ -82,12 +82,12 @@ export function decide(ev: CanonicalHookEvent, row: AdapterRow, userDeny: string
     process.stderr.write(POLICY_UNREADABLE_WARNING + "\n");
     rules = [];
   } else rules = userDeny;
-  const hit = userDenyHit(canonical, input, ev.cwd, rules);
+  const hit = userDenyHit(canonical, input, ev.cwd, rules, root);
   if (hit !== null) return deny(USER_DENY_REASON_PREFIX + hit);
   // D-1465-CC-ASK-1: ask rules after deny, same matcher; our tools only (the host asks for its own tools).
   // D-SEC-READ-RULES-1: ctx_index(path) too.
   if (canonical === CTX_EXECUTE || canonical === CTX_BATCH || canonical === CTX_INDEX) {
-    const askHit = userDenyHit(canonical, input, ev.cwd, userAsk);
+    const askHit = userDenyHit(canonical, input, ev.cwd, userAsk, root);
     if (askHit !== null) return { kind: "ask", reason: USER_ASK_REASON_PREFIX + askHit };
   }
 
@@ -130,23 +130,45 @@ function readPaths(input: Record<string, unknown>): string[] {
   return one === undefined ? many : [one, ...many];
 }
 
-function userDenyHit(canonical: string, input: Record<string, unknown>, cwd: string, rules: string[]): string | null {
+/** The worktree of a deny root: the dir the tools resolve a relative `path` / `file` from (D-SEC-READ-MATCH-1, M3). */
+function worktreeOf(root: DenyRoot): string {
+  return typeof root === "string" ? root : root.worktree;
+}
+
+/** D-SEC-READ-MATCH-1: the dirs a relative Read rule is read from: the hook's cwd, the folder the session started in and
+ *  the worktree (the tools resolve from the worktree, so the hook reads both). */
+function ruleBases(cwd: string, root: DenyRoot): string[] {
+  const out = [cwd];
+  const wt = worktreeOf(root);
+  if (!out.includes(wt)) out.push(wt);
+  const start = typeof root === "string" ? undefined : root.startDir;
+  if (start !== undefined && !out.includes(start)) out.push(start);
+  return out;
+}
+
+/**
+ * The first user rule of `rules` this call matches, or null. A native Read resolves its path from the hook's cwd, as the
+ * host does; ctx_execute(file) and ctx_index(path) from the worktree, as the tools do (D-SEC-READ-MATCH-1, M3). Every
+ * Read check follows links (readRuleHit, S0).
+ */
+export function userDenyHit(canonical: string, input: Record<string, unknown>, cwd: string, rules: string[], root: DenyRoot = cwd): string | null {
   if (rules.length === 0) return null;
-  const readRule = (p: string): string | null => matchesAnyDenyPattern(resolve(cwd, p), rules, { tool: READ, projectDir: cwd });
+  const bases = ruleBases(cwd, root);
+  const readRule = (p: string, from: string): string | null => readRuleHit(resolve(from, p), rules, { projectDirs: bases });
   if (canonical === BASH) {
     const cmd = str(input.command);
     return cmd === undefined ? null : matchesAnyDenyPattern(cmd, rules);
   }
   if (canonical === READ) {
     for (const p of readPaths(input)) {
-      const h = readRule(p);
+      const h = readRule(p, cwd);
       if (h !== null) return h;
     }
     return null;
   }
   if (canonical === CTX_EXECUTE) {
     const file = str(input.file);
-    const byFile = file === undefined || file === "" ? null : readRule(file);
+    const byFile = file === undefined || file === "" ? null : readRule(file, worktreeOf(root));
     if (byFile !== null) return byFile;
     const code = str(input.code);
     if (code === undefined) return null;
@@ -158,7 +180,7 @@ function userDenyHit(canonical: string, input: Record<string, unknown>, cwd: str
   // apply to the path; the files of a folder are checked by the tool as it walks (D-SEC-INDEX-WALK-1).
   if (canonical === CTX_INDEX) {
     const path = str(input.path);
-    return path === undefined || path === "" ? null : readRule(path);
+    return path === undefined || path === "" ? null : readRule(path, worktreeOf(root));
   }
   if (canonical === CTX_BATCH && Array.isArray(input.commands)) {
     for (const c of input.commands) {
