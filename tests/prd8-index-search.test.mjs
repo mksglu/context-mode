@@ -3868,6 +3868,49 @@ describe("PRD-v2 section 8 / ctx_index", () => {
     }
   });
 
+  // D-SEC-SEARCH-RULES-1 (L5): a file indexed before a Read deny rule covered it stayed searchable: ctx_search returned its
+  // text, named it by source, listed it on the timeline, and ctx_resume listed it. The stored path sources a Read deny rule
+  // covers now are left out of every search and resume reply, and a search that names one is refused.
+  test("[D-SEC-SEARCH-RULES-1] L5: a path source a Read deny rule covers now is out of ctx_search and ctx_resume", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "cm-l5-")));
+    const home = join(root, "home");
+    const proj = join(root, "proj");
+    mkdirSync(join(home, ".claude"), { recursive: true });
+    mkdirSync(join(proj, "secret"), { recursive: true });
+    writeFileSync(join(proj, "secret", "key.txt"), "lfivesecretword here\n");
+    writeFileSync(join(proj, "open.txt"), "lfiveopenword here\n");
+    const savedHome = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      const k = "5".repeat(16);
+      const ctx = { project: { projectKey: k, projectDir: join(root, "projects", k), dbPath: join(root, "projects", k, "context.db"), worktree: proj, containmentRoot: proj, agent: "claude-code", source: "env:CLAUDE_PROJECT_DIR" }, agent: "claude-code", sessionId: "s-l5", turn: 1, signal: new AbortController().signal };
+      assert.equal((await ctxIndex.handler({ path: "." }, ctx)).isError, false);
+      const db = await openDb(ctx.project);
+      try {
+        appendEvent(db, { session_id: "s-l5", worktree: proj, agent: "claude-code", kind: "prompt", tool: null, key: null, path: null, ok: 1, exit_code: null, bytes: 0, body: "lfivesecretword lfiveopenword", turn: 1, sandbox_bytes: 0, returned_bytes: 0 });
+      } finally { closeDb(db); }
+      const search = (input) => ctxSearch.handler(input, ctx);
+      const { ctxResume } = await import("../src/core/tools/resume.ts");
+      assert.ok((await search({ queries: ["lfivesecretword"] })).text.includes("lfivesecretword here"), "no rule yet: found");
+      writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ permissions: { deny: ["Read(./secret/**)"] } }));
+      const hit = await search({ queries: ["lfivesecretword"] });
+      assert.ok(!hit.text.includes("lfivesecretword here"), hit.text);
+      assert.ok((await search({ queries: ["lfiveopenword"] })).text.includes("lfiveopenword here"));
+      const named = await search({ queries: ["here"], source: "secret/key.txt" });
+      assert.equal(named.isError, true, named.text);
+      assert.equal(named.text, C.USER_DENY_REASON_PREFIX + "Read(./secret/**)");
+      const timeline = await search({ queries: [], sort: "timeline" });
+      assert.ok(!timeline.text.includes("secret/key.txt"), timeline.text);
+      assert.ok(timeline.text.includes("open.txt"), timeline.text);
+      const resume = await ctxResume.handler({}, ctx);
+      assert.ok(!resume.text.includes("secret/key.txt"), resume.text);
+      assert.ok(resume.text.includes("open.txt"), resume.text);
+    } finally {
+      if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   // D-SEC-WEBFETCH-1 (H4): the user's WebFetch rules (`WebFetch(domain:host)`, a URL glob, the bare name) never reached
   // ctx_index(url), and a redirect went to any host. The deny and ask rules now apply to the URL and to every redirect hop,
   // before the hop is fetched.
