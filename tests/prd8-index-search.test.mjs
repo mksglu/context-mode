@@ -3868,6 +3868,49 @@ describe("PRD-v2 section 8 / ctx_index", () => {
     }
   });
 
+  // D-SEC-WEBFETCH-1 (H4): the user's WebFetch rules (`WebFetch(domain:host)`, a URL glob, the bare name) never reached
+  // ctx_index(url), and a redirect went to any host. The deny and ask rules now apply to the URL and to every redirect hop,
+  // before the hop is fetched.
+  test("[D-SEC-WEBFETCH-1] H4: WebFetch deny and ask rules apply to ctx_index(url) and to every redirect hop", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "cm-h4-")));
+    const home = join(root, "home");
+    mkdirSync(join(home, ".claude"), { recursive: true });
+    writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ permissions: {
+      deny: ["WebFetch(domain:blocked.parity.test)", "WebFetch(http://docs.parity.test/private/*)"], ask: ["WebFetch(domain:asked.parity.test)"],
+    } }));
+    const p = await recordingProxy((req, res) => {
+      if (req.url.endsWith("/hop")) { res.writeHead(302, { location: "http://sub.blocked.parity.test/secret" }); res.end(); return true; }
+      if (req.url.endsWith("/hop-ask")) { res.writeHead(302, { location: "http://asked.parity.test/page" }); res.end(); return true; }
+      return false;
+    });
+    const savedHome = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      const ctx = { ...ctxFor(root), agent: "claude-code" };
+      const dnsMap = { "blocked.parity.test": "203.0.113.8", "sub.blocked.parity.test": "203.0.113.9", "asked.parity.test": "203.0.113.10" };
+      const index = (url) => withDns(dnsMap, () => withProxyEnv({ HTTP_PROXY: `http://127.0.0.1:${p.port}` }, () => ctxIndex.handler({ url }, ctx)));
+      const denied = await index("http://blocked.parity.test/page");
+      assert.equal(denied.isError, true, denied.text);
+      assert.equal(denied.text, C.USER_DENY_REASON_PREFIX + "WebFetch(domain:blocked.parity.test)");
+      assert.equal((await index("http://sub.blocked.parity.test/page")).isError, true, "a subdomain is the domain's");
+      assert.equal((await index("http://docs.parity.test/private/x")).text, C.USER_DENY_REASON_PREFIX + "WebFetch(http://docs.parity.test/private/*)");
+      const hop = await index("http://docs.parity.test/hop");
+      assert.equal(hop.text, C.USER_DENY_REASON_PREFIX + "WebFetch(domain:blocked.parity.test)", "the redirect target is checked: " + hop.text);
+      const asked = await index("http://asked.parity.test/page");
+      assert.equal(asked.isError, true, asked.text);
+      assert.ok(asked.text.startsWith(C.USER_ASK_REASON_PREFIX + "WebFetch(domain:asked.parity.test)"), asked.text);
+      const hopAsk = await index("http://docs.parity.test/hop-ask");
+      assert.ok(hopAsk.text.startsWith(C.USER_ASK_REASON_PREFIX + "WebFetch(domain:asked.parity.test)"), hopAsk.text);
+      assert.deepEqual(p.seen.map((x) => x.url), ["http://docs.parity.test/hop", "http://docs.parity.test/hop-ask"], "no denied or asked host was fetched");
+      const fine = await index("http://docs.parity.test/page");
+      assert.equal(fine.isError, false, fine.text);
+    } finally {
+      if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome;
+      await p.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   // #1602 D-1602-FETCH-CHARSET-1: a page in a legacy charset is decoded by the charset it declares (the content-type
   // parameter, else an HTML <meta charset> or http-equiv in the first 1024 bytes); UTF-8 or no charset stays as before.
   test("[#1595] D-1595-REINDEX-SUPERSEDE-1: ctx_index url again replaces the page's old text; an unchanged page is stored once", async () => {

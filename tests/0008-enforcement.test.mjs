@@ -2207,6 +2207,25 @@ describe("ADR-0008 user deny rules from settings", () => {
   });
 
 
+  // D-SEC-WEBFETCH-1 (H4): the hook checked no WebFetch rule on ctx_index(url): `WebFetch(domain:x)` let the page in.
+  test("[D-SEC-WEBFETCH-1] H4: the hook applies WebFetch deny and ask rules (domain:, a URL glob, the bare name) to ctx_index(url)", () => {
+    const ix = (url) => ({ event: "PreToolUse", agent: "claude-code", sessionId: "s", cwd: process.cwd(), tool: { name: "ctx_index", canonicalName: "ctx_index", input: { url } } });
+    const deny = ["WebFetch(domain:example.com)", "WebFetch(https://docs.test/private/*)"];
+    const CC = getAdapter("claude-code");
+    const hit = (url, rules = deny, ask = []) => decide(ix(url), CC, rules, process.cwd(), ask);
+    assert.equal(hit("https://example.com/a").reason, USER_DENY_REASON_PREFIX + "WebFetch(domain:example.com)");
+    assert.equal(hit("https://API.Example.com:8443/a").kind, "deny", "a subdomain, any letter case and port");
+    assert.equal(hit("https://notexample.com/a").kind, "allow");
+    assert.equal(hit("https://example.com.evil.test/a").kind, "allow");
+    assert.equal(hit("https://docs.test/private/key").reason, USER_DENY_REASON_PREFIX + "WebFetch(https://docs.test/private/*)");
+    assert.equal(hit("https://docs.test/public").kind, "allow");
+    assert.equal(hit("https://any.test/", ["WebFetch"]).kind, "deny", "the bare name is every fetch");
+    const asked = hit("https://ask.test/x", [], ["WebFetch(domain:ask.test)"]);
+    assert.equal(asked.kind, "ask");
+    assert.ok(asked.reason.includes("WebFetch(domain:ask.test)"), asked.reason);
+    assert.equal(hit("https://ok.test/", ["Bash(curl:*)"]).kind, "allow", "a Bash rule is not a WebFetch rule");
+  });
+
   // ---- the tools apply the rules too (D-SEC-TOOL-RULES-1) ----
 
   function toolCtx(p, extra = {}) {
