@@ -1915,6 +1915,126 @@ describe("ADR-0008 user deny rules from settings", () => {
     ];
     assert.deepEqual(rows.map((r) => r[0] + " " + kinds(r[0], r[1])), rows.map((r) => r[0] + " " + r[2]));
   });
+
+  // ---- Read rules: links, case, anchors, bare names, classes (D-SEC-READ-MATCH-1) ----
+
+  // S0: a Read rule matched the path as written only, so a link to a denied file (relative, absolute, a chain, or a
+  // link to a denied folder) read the file under another name. A rule now matches the path as written, each link hop
+  // and the path the link resolves to. A dangling link resolves to nothing and only its own name is matched.
+  test("[D-SEC-READ-MATCH-1] S0: a Read rule covers a file reached through a link (relative, absolute, chain, folder link)", { skip: process.platform === "win32" ? "symlinks need a privilege on Windows" : false }, () => {
+    const { p } = fresh("s0-links");
+    mkdirSync(join(p, "secret"), { recursive: true });
+    writeFileSync(join(p, "secret", "key.txt"), "S0KEY\n");
+    writeFileSync(join(p, "open.txt"), "open\n");
+    symlinkSync(join("secret", "key.txt"), join(p, "rel"));
+    symlinkSync(join(p, "secret", "key.txt"), join(p, "abs"));
+    symlinkSync("chain2", join(p, "chain1"));
+    symlinkSync(join("secret", "key.txt"), join(p, "chain2"));
+    symlinkSync("secret", join(p, "aliasdir"));
+    symlinkSync(join(p, "missing"), join(p, "dangling"));
+    const CC = getAdapter("claude-code");
+    const ev = (name, input) => ({ event: "PreToolUse", agent: "claude-code", sessionId: "s", cwd: p, tool: { name, canonicalName: name, input } });
+    const kinds = (path, rules) => [
+      decide(ev("Read", { file_path: path }), CC, rules, p).kind,
+      decide(ev("ctx_index", { path }), CC, rules, p).kind,
+      decide(ev("ctx_execute", { language: "python", code: "print(1)", file: path }), CC, rules, p).kind,
+    ].join("/");
+    const D = "deny/deny/deny";
+    const A = "allow/allow/allow";
+    const rows = [
+      ["secret/key.txt", ["Read(./secret/**)"], D],
+      ["rel", ["Read(./secret/**)"], D],
+      ["abs", ["Read(./secret/**)"], D],
+      ["chain1", ["Read(./secret/**)"], D],
+      ["aliasdir/key.txt", ["Read(./secret/**)"], D],
+      ["aliasdir/key.txt", ["Read(secret/**)"], D],
+      [join(p, "rel"), ["Read(" + "/" + join(p, "secret").replace(/^\//, "/") + "/**)"], D],
+      ["rel", ["Read(**/key.txt)"], D],
+      ["open.txt", ["Read(./secret/**)"], A],
+      ["dangling", ["Read(./secret/**)"], A],
+    ];
+    assert.deepEqual(rows.map((r) => r[0] + " " + kinds(r[0], r[1])), rows.map((r) => r[0] + " " + r[2]));
+  });
+
+  // H3: Claude Code reads `Read(/path)` from the settings root (the project dir, or the user's config dir for a user
+  // rule) and `Read(//path)` from the filesystem root. A single-slash rule matched only the filesystem root, so
+  // `Read(/secrets/**)` never covered <project>/secrets. It now matches under the project dir and the user's config dir
+  // too (and still the filesystem path, the reading it had before).
+  test("[D-SEC-READ-MATCH-1] H3: Read(/path) is relative to the settings root; Read(//path) is the filesystem path only", () => {
+    const cfg = join(root, "h3-cfg");
+    const r = { tool: "Read", projectDir: proj, userDir: cfg };
+    assert.equal(matchesAnyDenyPattern(join(proj, "secrets", "a.txt"), ["Read(/secrets/**)"], r), "Read(/secrets/**)");
+    assert.equal(matchesAnyDenyPattern(join(cfg, "notes", "a.md"), ["Read(/notes/**)"], r), "Read(/notes/**)");
+    assert.equal(matchesAnyDenyPattern("/secrets/a.txt", ["Read(/secrets/**)"], r), "Read(/secrets/**)", "the filesystem path keeps matching");
+    assert.equal(matchesAnyDenyPattern(join(proj, "secrets", "a.txt"), ["Read(//secrets/**)"], r), null, "// is the filesystem root only");
+    assert.equal(matchesAnyDenyPattern("/secrets/a.txt", ["Read(//secrets/**)"], r), "Read(//secrets/**)");
+    assert.equal(matchesAnyDenyPattern(join(proj, "src", "a.ts"), ["Read(/secrets/**)"], r), null);
+  });
+
+  test("[D-SEC-READ-MATCH-1] H3: real hook: a project Read(/path) rule denies ctx_index and ctx_execute(file) of that project file", async () => {
+    const MCP = "mcp__plugin_context-mode_context-mode__";
+    const { h, p } = fresh("h3-hook");
+    writeSettings(p, "settings.json", { permissions: { deny: ["Read(/private/**)"] } });
+    mkdirSync(join(p, "private"), { recursive: true });
+    writeFileSync(join(p, "private", "k.txt"), "x");
+    const env = { HOME: h, USERPROFILE: h, PATH: process.env.PATH, CLAUDE_PROJECT_DIR: p };
+    const call = async (tool, tool_input) => {
+      const out = await handleHook("claude-code", { hook_event_name: "PreToolUse", session_id: "s-h3", cwd: p, tool_name: MCP + tool, tool_input }, env);
+      return out.stdout === "" ? "allow" : JSON.parse(out.stdout).hookSpecificOutput?.permissionDecision;
+    };
+    assert.equal(await call("ctx_index", { path: "private/k.txt" }), "deny");
+    assert.equal(await call("ctx_execute", { language: "python", code: "print(1)", file: "private/k.txt" }), "deny");
+    assert.equal(await call("ctx_index", { path: "README.md" }), "allow");
+  });
+
+  // M6: macOS and Windows file systems ignore letter case, so `Read(./Secret/**)` covers `secret/x` there; Windows
+  // also writes a drive as `//c/Users/...` in a rule and its letter in either case.
+  test("[D-SEC-READ-MATCH-1] M6: Read rules ignore letter case on darwin and win32; //c/... and the drive letter case on Windows", () => {
+    const rule = ["Read(//Users/Me/Secret/**)"];
+    assert.equal(matchesAnyDenyPattern("/users/me/secret/a", rule, { tool: "Read", platform: "darwin" }), rule[0]);
+    assert.equal(matchesAnyDenyPattern("/users/me/secret/a", rule, { tool: "Read", platform: "linux" }), null, "linux keeps case");
+    assert.equal(matchesAnyDenyPattern("/USERS/ME/SECRET/a", rule, { tool: "Read", platform: "win32" }), rule[0]);
+    const win = { tool: "Read", platform: "win32" };
+    assert.equal(matchesAnyDenyPattern("C:/Users/me/.ssh/id_rsa", ["Read(//c/Users/me/.ssh/**)"], win), "Read(//c/Users/me/.ssh/**)");
+    assert.equal(matchesAnyDenyPattern("c:/Users/me/.ssh/id_rsa", ["Read(//C/Users/me/.ssh/**)"], win), "Read(//C/Users/me/.ssh/**)");
+    assert.equal(matchesAnyDenyPattern("C:/Users/me/.ssh/id_rsa", ["Read(C:/Users/me/.ssh/**)"], win), "Read(C:/Users/me/.ssh/**)");
+    assert.equal(matchesAnyDenyPattern("D:/Users/me/.ssh/id_rsa", ["Read(//c/Users/me/.ssh/**)"], win), null, "another drive");
+    const proj2 = "C:/work/app";
+    assert.equal(matchesAnyDenyPattern("c:/work/app/.ENV", ["Read(.env)"], { tool: "Read", platform: "win32", projectDir: proj2 }), "Read(.env)");
+  });
+
+  // L1: a bare tool name (`Bash`, `Read`, `WebFetch`, `PowerShell`) in Claude Code matches every call of that tool.
+  test("[D-SEC-READ-MATCH-1] L1: a bare tool rule matches every call of the tool", () => {
+    assert.equal(matchesAnyDenyPattern("ls -la", ["Read", "Bash"], { tool: "Bash" }), "Bash");
+    assert.equal(matchesAnyDenyPattern("/etc/hosts", ["Bash", "Read"], { tool: "Read", projectDir: proj }), "Read");
+    assert.equal(matchesAnyDenyPattern("ls", ["Bash()"], { tool: "Bash" }), null, "an empty glob stays no rule");
+    const CC = getAdapter("claude-code");
+    const ev = (name, input) => ({ event: "PreToolUse", agent: "claude-code", sessionId: "s", cwd: proj, tool: { name, canonicalName: name, input } });
+    assert.equal(decide(ev("ctx_execute", { language: "shell", code: "ls" }), CC, ["Bash"], proj).kind, "deny");
+    assert.equal(decide(ev("ctx_batch", { commands: ["ls"] }), CC, ["Bash"], proj).kind, "deny");
+    assert.equal(decide(ev("ctx_index", { path: "a.md" }), CC, ["Read"], proj).kind, "deny");
+    assert.equal(decide(ev("ctx_index", { path: "a.md" }), CC, [], proj, ["Read"]).kind, "ask");
+    assert.equal(decide(ev("ctx_index", { content: "x" }), CC, ["Read"], proj).kind, "allow", "inline content reads no file");
+  });
+
+  // L3: gitignore character classes in a Read rule: `[0-9]`, `[abc]`, `[!x]` / `[^x]`, never a "/".
+  test("[D-SEC-READ-MATCH-1] L3: Read rules read gitignore [...] character classes", () => {
+    const r = { tool: "Read", projectDir: proj };
+    const m = (path, glob) => matchesAnyDenyPattern(path, ["Read(" + glob + ")"], r) !== null;
+    assert.ok(m("/a/key1.pem", "**/key[0-9].pem"));
+    assert.ok(!m("/a/key10.pem", "**/key[0-9].pem"));
+    assert.ok(!m("/a/keyx.pem", "**/key[0-9].pem"));
+    assert.ok(m("/a/keyx.pem", "**/key[!0-9].pem"));
+    assert.ok(m("/a/keyx.pem", "**/key[^0-9].pem"));
+    assert.ok(!m("/a/key1.pem", "**/key[!0-9].pem"));
+    assert.ok(m("/a/b.env", "**/[ab].env"));
+    assert.ok(!m("/a/c.env", "**/[ab].env"));
+    assert.ok(m("/a/]x", "**/[]]x"), "a ] first in the class is a literal");
+    assert.ok(m("/a/k[.pem", "**/k[.pem"), "an unclosed [ is a literal");
+    assert.ok(!m("/a/k/x", "**/k[/]x"), "a class never matches /");
+    assert.ok(m(join(proj, "cfg", "Secret1.json"), "cfg/Secret[0-9].json"));
+  });
+
 });
 
 describe("ADR-0001 PreToolUse routing (ported from v1)", () => {
