@@ -390,6 +390,26 @@ describe("ADR-0007 call shape on every host", () => {
     assert.match(text, /Correct call: ctx_execute\(\{language:"[a-z]+",code:"echo repro-1438"\}\)$/);
   });
 
+  // #1649 D-1649-PI-SCHEMA-DIALECT-1 (gandalf2014, gsd-pi 3.0.0): a Pi fork whose pi-ai checks tool arguments with
+  // `new Ajv({ allErrors: true, strict: false, coerceTypes: true }).compile(tool.parameters)` (packages/pi-ai/dist/utils/
+  // validation.js, the draft-07 Ajv default) threw `no schema with key or ref "https://json-schema.org/draft/2020-12/schema"`
+  // on the first call of each session; Ajv then holds the schema, so the retry passed. The parameters use only keywords
+  // that read the same in draft-07 and 2020-12, so they name no dialect: each validator reads them in its own.
+  test("[#1649] D-1649-PI-SCHEMA-DIALECT-1: Pi tool parameters name no JSON Schema dialect, so a draft-07 Ajv takes the first call", async () => {
+    const { default: Ajv } = await import("ajv");
+    const { default: Ajv2020 } = await import("ajv/dist/2020.js");
+    const pi = await fakePi();
+    assert.ok(pi.size >= 9, String(pi.size));
+    for (const [name, tool] of pi) {
+      assert.equal(tool.parameters.$schema, undefined, name);
+      assert.doesNotThrow(() => new Ajv({ allErrors: true, strict: false, coerceTypes: true }).compile(tool.parameters), name);
+      assert.doesNotThrow(() => new Ajv2020({ allErrors: true, strict: false }).compile(tool.parameters), name);
+    }
+    const first = new Ajv({ allErrors: true, strict: false, coerceTypes: true }).compile(pi.get("ctx_execute").parameters);
+    assert.equal(first({ language: "shell", code: "echo hi" }), true, "the first ctx_execute call of a session is valid");
+    assert.equal(first({ code: "echo hi" }), false, "a call with no language is still refused");
+  });
+
   // #1472 (Pi on win32, Bun host): the language schema is anyOf[enum, string] (A9), so Pi's own check passes any
   // string and the value reaches execute. An unknown value that is no program on PATH gets one line that names it
   // and the five supported ids, never the NO_RUNTIME text of a missing supported runtime.
