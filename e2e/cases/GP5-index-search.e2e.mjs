@@ -739,7 +739,9 @@ test("[M6] GP5/search-hides-linked-source: a file indexed by a link name is out 
       assert.equal(named.isError, true, text(named));
       assert.equal(text(named), "Blocked by security policy: matches deny pattern Read(.env)");
       const timeline = text(await call("ctx_search", { queries: [], sort: "timeline" }));
-      assert.ok(!timeline.includes("gpfivelinkword") && !timeline.includes("alias.txt "), timeline);
+      // the source row is gone; "cmd" rows are the journal of earlier calls (their first line, the query as typed)
+      assert.ok(!timeline.includes("API_TOKEN=gpfivelinkword") && !timeline.includes("] alias.txt "), timeline);
+      assert.ok(timeline.includes("] open.txt gpfivelinkopen"), timeline);
       const resume = text(await call("ctx_resume", {}));
       assert.ok(!resume.includes("alias.txt"), resume);
     });

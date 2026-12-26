@@ -3940,6 +3940,10 @@ describe("PRD-v2 section 8 / ctx_index", () => {
       for (const path of ["alias.txt", "chain.txt", "aliasdir/key.txt", "open.txt"]) {
         assert.equal((await ctxIndex.handler({ path }, ctx)).isError, false, path);
       }
+      const db = await openDb(ctx.project);
+      try {
+        appendEvent(db, { session_id: "s-l5-link", worktree: proj, agent: "claude-code", kind: "prompt", tool: null, key: null, path: null, ok: 1, exit_code: null, bytes: 0, body: "lfivelinkopenword", turn: 1, sandbox_bytes: 0, returned_bytes: 0 });
+      } finally { closeDb(db); }
       const search = (input) => ctxSearch.handler(input, ctx);
       const { ctxResume } = await import("../src/core/tools/resume.ts");
       assert.ok((await search({ queries: ["lfivelinkenvword"] })).text.includes("lfivelinkenvword"), "no rule yet: found");
@@ -3960,6 +3964,16 @@ describe("PRD-v2 section 8 / ctx_index", () => {
       const resume = await ctxResume.handler({}, ctx);
       for (const label of ["alias.txt", "chain.txt", "aliasdir/key.txt"]) assert.ok(!resume.text.includes(label), resume.text);
       assert.ok(resume.text.includes("open.txt"), resume.text);
+      // The targets removed since (.env and secret/ gone, the links left dangling): readlink still names them, so the
+      // stored text stays out. A new rule set checks every source again, as a new server does.
+      rmSync(join(proj, ".env"));
+      rmSync(join(proj, "secret"), { recursive: true });
+      writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ permissions: { deny: ["Read(.env)", "Read(./secret/**)", "Bash(rm:*)"] } }));
+      for (const word of ["lfivelinkenvword", "lfivelinkdirword"]) {
+        const hit = await search({ queries: [word] });
+        assert.ok(!hit.text.includes(word), "dangling link: " + hit.text);
+      }
+      assert.ok((await search({ queries: ["lfivelinkopenword"] })).text.includes("lfivelinkopenword here"));
     } finally {
       if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome;
       if (savedProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = savedProfile;
