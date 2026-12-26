@@ -271,7 +271,10 @@ async function remove(ui: Ui): Promise<number> {
   if (ui.f.dryRun) { out(`Would restore every file recorded under ${path.join(dataRootOf(ui.ctx.env, ui.ctx.home), "backups")}`); return EXIT_OK; }
   const r = runRemove({ home: ui.ctx.home, env: ui.ctx.env });
   if (ui.f.json) out(JSON.stringify(r));
-  else out(`Restored ${r.restored} file(s).`);
+  else {
+    out(`Restored ${r.restored} file(s).`);
+    for (const k of r.kept) out(k.line); // #1655 D-1655-REMOVE-KEPT-1
+  }
   if (r.error) err(r.error.startsWith(LOCK_HELD) ? `remove: ${r.error}` : `FAIL remove: ${r.error}. Fix: context-mode setup --remove --yes`);
   return r.exitCode;
 }

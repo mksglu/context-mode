@@ -72,7 +72,13 @@ codex plugin remove context-mode@context-mode
 context-mode setup --remove --agents codex
 ```
 
-It puts each touched file back. To remove the package too, see [Uninstall](./README.md#uninstall).
+It puts each touched file back. A setting you changed after setup stays as you have it, and the run names it. If you edited the `[mcp_servers.context-mode]` table, for example with per-tool approvals, the run prints the command that unregisters it:
+
+```sh
+codex mcp remove context-mode
+```
+
+To remove the package too, see [Uninstall](./README.md#uninstall).
 
 ## Known limits
 

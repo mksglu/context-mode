@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { claudeDirOf, codexDirOf, codexPluginHomeOf, copilotDirOf, dataRootOf, geminiDirOf, kiroDirOf, opencodeCacheDirOf, opencodeDirOf, piAgentDirOf } from "../core/project/config-dir.ts";
-import { AGENT_HOME_DIR, HOST_PLUGINS_DIR_NAME, INSTALLED_PLUGINS_FILE, D2_NODE_DETAIL, D2_NODE_FIX, D2_SQLITE_DETAIL, D2_SQLITE_FIX, DB_FILE_NAME, MCP_ENV_FIELD, MCP_ENV_VARS_FIELD, MCP_TOOLS_FIELD, SETUP_MANIFEST_FILE, NATIVE_INSTALL, OPENCODE_CONFIG_FILES, OPENCODE_PLUGIN_KEY, OPENCODE_PLUGINS_KEY, OPENCODE_PLUGIN_PATH, PI_NPM_UPDATE_ARGS, PROJECTS_DIR_NAME, SERVER_KEY, HOST_SEP_TOKEN, TOOL_ORDER, UPGRADE_KEEP_ASIDE_REASONS, UPGRADE_REPORT_ONLY_REASONS, V1_REASON } from "../core/contracts/constants.ts";
+import { AGENT_HOME_DIR, HOST_PLUGINS_DIR_NAME, INSTALLED_PLUGINS_FILE, D2_NODE_DETAIL, D2_NODE_FIX, D2_SQLITE_DETAIL, D2_SQLITE_FIX, DB_FILE_NAME, MCP_ENV_FIELD, MCP_ENV_VARS_FIELD, MCP_TOOLS_FIELD, SETUP_MANIFEST_FILE, NATIVE_INSTALL, OPENCODE_CONFIG_FILES, OPENCODE_PLUGIN_KEY, OPENCODE_PLUGINS_KEY, OPENCODE_PLUGIN_PATH, PI_NPM_UPDATE_ARGS, PROJECTS_DIR_NAME, SERVER_KEY, HOST_SEP_TOKEN, HOST_MCP_REMOVE, OWN_MCP_ENTRY, REMOVE_KEPT_LINE, TOOL_ORDER, UPGRADE_KEEP_ASIDE_REASONS, UPGRADE_REPORT_ONLY_REASONS, V1_REASON } from "../core/contracts/constants.ts";
 import { CtxError, formatError } from "../core/contracts/errors.ts";
 import { nodeTooOld } from "../core/hooks/fallback.ts";
 import { ADAPTERS, getAdapter } from "../adapters/table.ts";
@@ -82,6 +82,13 @@ interface KeyEdit { path: string; before?: unknown; after?: unknown; }
  *  undo setup's own keys in a file someone changed after setup (D-OC2-REMOVE-1). */
 interface Entry { agent: AgentId; file?: string; existed?: boolean; backup?: string; wrote?: string; format?: HostConfigFormat; keys?: KeyEdit[]; undo?: { bin: string; args: string[] }; ran?: { bin: string; args: string[] }; }
 interface Manifest { runId: string; path: string; entries: Entry[]; }
+/** #1655 D-1655-REMOVE-KEPT-1: an own key --remove kept because it changed after setup, with the line that names it. */
+export interface KeptKey { agent: AgentId; file: string; key: string; line: string; }
+function keptKey(agent: AgentId, file: string, key: string): KeptKey {
+  const own = OWN_MCP_ENTRY[agent];
+  const remove = own !== undefined && own.key.join(".") === key ? HOST_MCP_REMOVE[agent] : undefined;
+  return { agent, file, key, line: REMOVE_KEPT_LINE(key, file, remove?.join(" ")) };
+}
 
 // ---------- small helpers ----------
 
@@ -1702,7 +1709,7 @@ class Run {
 
 /** #1476 D-1476-PI-UNDO-1: a host undo command (`pi remove`) resolves packages as its install does, so it gets the install
  *  budget; one that still does not finish is returned, so the result names it. */
-function undo(dir: string, entries: Entry[], env: SetupContext["env"]): string[] {
+function undo(dir: string, entries: Entry[], env: SetupContext["env"], kept: KeptKey[] = []): string[] {
   const left: string[] = [];
   for (const e of [...entries].reverse()) {
     if (e.undo) {
@@ -1713,7 +1720,7 @@ function undo(dir: string, entries: Entry[], env: SetupContext["env"]): string[]
     if (!e.file) continue;
     const base = e.existed && e.backup ? readFileSync(path.join(dir, e.backup), "utf8") : undefined;
     const now = e.keys !== undefined ? readRaw(e.file) : undefined;
-    if (now !== undefined && digest(now) !== e.wrote) { undoKeys(e, now, base); continue; } // D-OC2-REMOVE-1
+    if (now !== undefined && digest(now) !== e.wrote) { undoKeys(e, now, base, kept); continue; } // D-OC2-REMOVE-1
     if (base !== undefined) atomicWrite(e.file, base);
     else unlinkWithRetry(e.file); // D-WIN-ATOMIC-4
   }
@@ -1727,15 +1734,20 @@ const digest = (text: string): string => createHash("sha256").update(text).diges
  *  where they still hold setup's value; a list loses only the items setup added. Every other key, and a key someone
  *  changed since, stays as it is now. A parent object setup made goes too when it is empty; a file setup made goes when
  *  it is empty. A file that no longer parses stays as the user has it. */
-function undoKeys(e: Entry, now: string, base: string | undefined): void {
+function undoKeys(e: Entry, now: string, base: string | undefined, kept: KeptKey[]): void {
   const file = e.file!, format = e.format!, text = hostText(now);
+  const stays: string[] = [];
   let res;
   try {
     const doc = parseHostConfig(e.agent, file, text, format);
     const was = base === undefined ? {} : parseHostConfig(e.agent, file, hostText(base), format);
-    res = editHostConfigText(e.agent, file, text, format, keyUndos(doc, was, e.keys!));
+    res = editHostConfigText(e.agent, file, text, format, keyUndos(doc, was, e.keys!, stays));
     if (base === undefined && isEmptyDoc(parseHostConfig(e.agent, file, res.text, format))) { unlinkWithRetry(file); return; }
-  } catch { return; }
+  } catch {
+    stays.splice(0, stays.length, ...e.keys!.map((k) => k.path)); // a file that no longer parses keeps every own key
+    return void kept.push(...stays.map((key) => keptKey(e.agent, file, key)));
+  }
+  kept.push(...stays.map((key) => keptKey(e.agent, file, key)));
   if (!res.edits.length) return;
   // Setup appends each TOML table after a blank line (replaceToml); the drop keeps those lines, so the end of the file
   // goes back to the newlines it had before setup.
@@ -1754,19 +1766,22 @@ const isEmptyDoc = (v: unknown): boolean => isObj(v) && Object.keys(v).length ==
 /** The value a key setup set goes back to: setup's value gives the value before setup; in a list someone changed, only
  *  the items setup added go (a list setup made goes when nothing else is in it); in an object that was there before setup
  *  (a hooks map), each member setup changed goes back the same way; any other value stays. */
-function undoValue(cur: unknown, k: KeyEdit): unknown {
+function undoValue(cur: unknown, k: KeyEdit, stays: string[] = []): unknown {
   if (same(cur, k.after)) return k.before;
   if (isObj(cur) && isObj(k.after) && isObj(k.before)) {
     const out: Json = { ...cur };
     for (const [m, after] of Object.entries(k.after)) {
       if (same(k.before[m], after) || !(m in out)) continue;
-      const next = undoValue(out[m], { path: m, before: k.before[m], after });
+      const next = undoValue(out[m], { path: k.path + "." + m, before: k.before[m], after }, stays);
       if (next === undefined) delete out[m];
       else out[m] = next;
     }
     return out;
   }
-  if (!Array.isArray(cur) || !Array.isArray(k.after)) return cur;
+  if (!Array.isArray(cur) || !Array.isArray(k.after)) {
+    if (!same(cur, k.before)) stays.push(k.path); // #1655 D-1655-REMOVE-KEPT-1: changed since setup, kept and named
+    return cur;
+  }
   const had = Array.isArray(k.before) ? k.before : [];
   const added = k.after.filter((x) => !had.some((b) => same(b, x)));
   const keep = cur.filter((x) => !added.some((a) => same(a, x)));
@@ -1774,7 +1789,7 @@ function undoValue(cur: unknown, k: KeyEdit): unknown {
 }
 
 /** The key edits that undo `keys` in `doc` (a parsed host config), with the empty parents setup made (absent in `was`). */
-function keyUndos(doc: unknown, was: unknown, keys: readonly KeyEdit[]): [string[], unknown][] {
+function keyUndos(doc: unknown, was: unknown, keys: readonly KeyEdit[], stays: string[] = []): [string[], unknown][] {
   const out: [string[], unknown][] = [];
   const after = structuredClone(doc) as Json;
   const walk = (node: unknown, at: string[]): void => {
@@ -1783,7 +1798,7 @@ function keyUndos(doc: unknown, was: unknown, keys: readonly KeyEdit[]): [string
       const key = [...at, k], joined = key.join(".");
       const own = keys.find((x) => x.path === joined);
       if (own === undefined) { if (keys.some((x) => x.path.startsWith(joined + "."))) walk(v, key); continue; }
-      const next = undoValue(v, own);
+      const next = undoValue(v, own, stays);
       if (same(next, v)) continue;
       out.push([key, next]);
       setAt(after, key, next);
@@ -2200,23 +2215,24 @@ function isTrust(row: CheckRow, c: Change): boolean {
 
 /** setup --remove: undo every recorded run, newest first. A touched file nobody changed since setup gets its pre-setup bytes
  *  back; in one the host or the user changed, only setup's own keys are undone (D-OC2-REMOVE-1). */
-export function runRemove(opts: { home: string; env?: SetupContext["env"] }): { exitCode: number; restored: number; error?: string } {
+export function runRemove(opts: { home: string; env?: SetupContext["env"] }): { exitCode: number; restored: number; kept: KeptKey[]; error?: string } {
   const env = opts.env ?? process.env;
   const root = dataRootOf(env, opts.home); // #1318 D-DATA-DIR-ENV-1
   const base = path.join(root, BACKUP_DIR);
-  if (!existsSync(base)) return { exitCode: 0, restored: 0 };
+  const kept: KeptKey[] = [];
+  if (!existsSync(base)) return { exitCode: 0, restored: 0, kept };
   const held = takeLock(root, "remove", "context-mode setup --remove --yes again");
-  if (held) return { exitCode: 1, restored: 0, error: held };
+  if (held) return { exitCode: 1, restored: 0, kept, error: held };
   let restored = 0;
   try {
     const runs = readdirSync(base).map((r) => path.join(base, r)).filter((d) => existsSync(path.join(d, MANIFEST)))
       .sort().reverse();
     for (const dir of runs) {
       const m = JSON.parse(readFileSync(path.join(dir, MANIFEST), "utf8")) as Manifest;
-      undo(dir, m.entries, env);
+      undo(dir, m.entries, env, kept);
       restored += m.entries.length;
       renameWithRetry(path.join(dir, MANIFEST), path.join(dir, MANIFEST_DONE));
     }
   } finally { dropLock(root, "remove"); }
-  return { exitCode: 0, restored };
+  return { exitCode: 0, restored, kept };
 }
