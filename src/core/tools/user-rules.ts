@@ -8,7 +8,7 @@ import type { DbHandle, ToolContext, ToolReply } from "../contracts/types.ts";
 import { pathSources, RAW_LABEL_SUFFIX, readMaxSourceId } from "../store/fts.ts";
 import { takeAskGrant } from "../policy/ask-grant.ts";
 import { userDenyHit } from "../policy/decide.ts";
-import { hasRuleFor, matchesAnyDenyPattern, readUserRules, ruleDirsOf, type UserRules } from "../policy/user-deny.ts";
+import { hasRuleFor, readUserRules, ruleDirsOf, storedRuleScan, type UserRules } from "../policy/user-deny.ts";
 
 const FLAG_ON = "1";
 
@@ -54,9 +54,12 @@ export interface HiddenSource { rule: string; label: string }
 /**
  * D-SEC-SEARCH-RULES-1 (L5): the stored path sources (ctx_index path or folder) that a Read deny rule covers now, by id, or
  * null when there are none. A file indexed before the rule was written stays in the store but is left out of every
- * ctx_search and ctx_resume reply. The label is matched as the path it was indexed by (relative to its worktree), with no
- * file system call. A source's label never changes, so the answer is kept per store and rule set, and a later call checks
- * only the sources stored since (ids grow): a call with no Read deny rule pays the settings read only.
+ * ctx_search and ctx_resume reply. D-SEC-SEARCH-LINK-1: the label is read as the path it was indexed by (relative to its
+ * worktree) through storedRuleScan, by the names readRuleHit (the S0 check of ctx_index(path) and Read) reads: the
+ * path as written, each link hop, its real path, and a dangling link's target. So a file indexed by a link name
+ * (alias.txt -> .env) is covered by a rule on its target, rows an older build stored too. The answer is kept per store and
+ * rule set, and a later call checks only the sources stored since (ids grow): a call with no Read deny rule pays the
+ * settings read only, and a covered source stays covered while the rules hold.
  */
 export function hiddenSources(db: DbHandle, ctx: ToolContext, env: NodeJS.ProcessEnv = process.env): ReadonlyMap<number, HiddenSource> | null {
   if (ctx.agent === undefined) return null;
@@ -70,9 +73,10 @@ export function hiddenSources(db: DbHandle, ctx: ToolContext, env: NodeJS.Proces
     seen = { key, upTo: 0, hidden: new Map() };
     checked.set(ctx.project.dbPath, seen);
   }
+  const scan = storedRuleScan(r.deny); // D-SEC-SEARCH-LINK-1: one subject and folder real path per scan
   for (const s of pathSources(db, seen.upTo)) {
     const path = s.label.endsWith(RAW_LABEL_SUFFIX) ? s.label.slice(0, s.label.length - RAW_LABEL_SUFFIX.length) : s.label;
-    const rule = matchesAnyDenyPattern(resolve(s.worktree, path), r.deny, { tool: READ_TOOL, projectDirs: [s.worktree, ...dirs] });
+    const rule = scan === null ? null : scan(resolve(s.worktree, path), [s.worktree, ...dirs], s.worktree);
     if (rule !== null) seen.hidden.set(s.id, { rule, label: s.label });
     seen.upTo = s.id;
   }

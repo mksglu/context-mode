@@ -662,17 +662,103 @@ export function hasRuleFor(rules: readonly string[], tool: string): boolean {
  */
 export function readRuleHit(abs: string, rules: readonly string[], subject: Omit<DenySubject, "tool">): string | null {
   if (!hasRuleFor(rules, READ_TOOL)) return null;
-  const bases = basesOf({ tool: READ_TOOL, ...subject });
-  for (const b of [...bases]) {
-    const r = realDir(b);
-    if (r !== undefined && !bases.includes(r)) bases.push(r);
-  }
-  const s: DenySubject = { ...subject, tool: READ_TOOL, projectDirs: bases };
+  const s = readSubject(subject);
   for (const p of resolvedForms(abs)) {
     const hit = matchesAnyDenyPattern(p, rules as string[], s);
     if (hit !== null) return hit;
   }
   return null;
+}
+
+/** The Read subject readRuleHit matches with: each project dir and its real path. */
+function readSubject(subject: Omit<DenySubject, "tool">): DenySubject {
+  const bases = basesOf({ tool: READ_TOOL, ...subject });
+  for (const b of [...bases]) {
+    const r = realDir(b);
+    if (r !== undefined && !bases.includes(r)) bases.push(r);
+  }
+  return { ...subject, tool: READ_TOOL, projectDirs: bases };
+}
+
+/**
+ * D-SEC-SEARCH-LINK-1: readRuleHit for the paths a store holds text of (ctx_search and ctx_resume leave covered sources
+ * out), one scan over many paths; null when `rules` hold no Read rule. The names are the ones readRuleHit reads, at less
+ * cost per path: the subject (each project dir once, and its real path) is made once per dir list, a plain file is one
+ * lstat with its folder's real path read once per scan, and a link or a missing path gets resolvedForms. A missing path may
+ * sit under a link whose target was removed since the text was stored (alias.txt -> .env, then .env removed), and
+ * resolvedForms reads a dangling link by its own name only: readlink still names that target, so the nearest such link
+ * below `stopAt` is followed and the path under its target is checked the same way.
+ */
+export function storedRuleScan(rules: readonly string[]): ((abs: string, projectDirs: readonly string[], stopAt: string) => string | null) | null {
+  if (!hasRuleFor(rules, READ_TOOL)) return null;
+  const subjects = new Map<string, DenySubject>();
+  const dirReals = new Map<string, string | null>();
+  return (abs, projectDirs, stopAt) => {
+    const key = projectDirs.join("\n");
+    let s = subjects.get(key);
+    if (s === undefined) {
+      s = readSubject({ projectDirs: [...new Set(projectDirs)] });
+      subjects.set(key, s);
+    }
+    const paths = [abs];
+    for (let i = 0; i < paths.length && i < MAX_LINK_HOPS; i++) {
+      const p = paths[i] as string;
+      const st = lstatOrUndefined(p);
+      const link = st?.isSymbolicLink() === true;
+      const forms = st !== undefined && !link ? plainForms(p, dirReals) : resolvedForms(p);
+      for (const f of forms) {
+        const hit = matchesAnyDenyPattern(f, rules as string[], s);
+        if (hit !== null) return hit;
+      }
+      const next = st === undefined ? danglingTarget(p, stopAt) : link && forms.length === 1 ? linkTarget(p) : undefined;
+      if (next !== undefined && !paths.includes(next)) paths.push(next);
+    }
+    return null;
+  };
+}
+
+function lstatOrUndefined(p: string): import("node:fs").Stats | undefined {
+  try {
+    return lstatSync(p, { throwIfNoEntry: false });
+  } catch {
+    return undefined;
+  }
+}
+
+/** A path that is no link: as written, and under its folder's real path (a linked folder above it). */
+function plainForms(p: string, dirReals: Map<string, string | null>): string[] {
+  const dir = dirname(p);
+  let real = dirReals.get(dir);
+  if (real === undefined) {
+    try {
+      real = realpathSync.native(dir);
+    } catch {
+      real = null;
+    }
+    dirReals.set(dir, real);
+  }
+  const full = real === null ? p : join(real, basename(p));
+  return full === p ? [p] : [p, full];
+}
+
+/** The path under the target of the nearest link on a missing path, up to the first part that exists or `stopAt`. */
+function danglingTarget(p: string, stopAt: string): string | undefined {
+  for (let at = p; at !== stopAt && dirname(at) !== at; at = dirname(at)) {
+    const st = lstatOrUndefined(at);
+    if (st === undefined) continue;
+    if (!st.isSymbolicLink()) return undefined; // a part that exists: the rest is a plain missing path
+    const target = linkTarget(at);
+    return target === undefined ? undefined : join(target, relative(at, p));
+  }
+  return undefined;
+}
+
+function linkTarget(link: string): string | undefined {
+  try {
+    return resolve(dirname(link), readlinkSync(link));
+  } catch {
+    return undefined;
+  }
 }
 
 /**
