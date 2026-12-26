@@ -339,6 +339,29 @@ rl.on("line", (l) => {
     assert.equal(readFileSync(codexToml, "utf8"), `model = "o3"\napproval_policy = "never"\n`);
   });
 
+  // #1655 (2.2.25, Codex): the user added per-tool approval tables under setup's [mcp_servers.context-mode], so that
+  // table was changed after setup and --remove kept it (D-OC2-REMOVE-1), with the server still registered. The run
+  // still printed only "Restored 5 file(s)." and exited 0. The result now names each own key it kept, with the host's
+  // own command that unregisters it (codex-rs cli/src/mcp_cmd.rs: `codex mcp remove <NAME>`).
+  test("#1655 codex: setup --remove names the MCP entry it kept because the user changed it after setup, with the host's remove command", async (t) => {
+    const s = sandbox(t);
+    const codexToml = put(path.join(s.home, ".codex", "config.toml"), `# my comment\n`);
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["codex"], runId: "r1" });
+    assert.equal(res.exitCode, 0, JSON.stringify(res.agents, null, 2));
+    writeFileSync(codexToml, readFileSync(codexToml, "utf8") + `\n[mcp_servers.context-mode.tools.ctx_index]\napproval_mode = "approve"\n`);
+    const rm = runRemove({ home: s.home, env: s.env });
+    assert.equal(rm.exitCode, 0, JSON.stringify(rm));
+    assert.ok(readFileSync(codexToml, "utf8").includes("[mcp_servers.context-mode]"), "the changed entry stays as the user has it");
+    assert.deepEqual(rm.kept, [{
+      agent: "codex", file: codexToml, key: "mcp_servers.context-mode",
+      line: `Kept mcp_servers.context-mode in ${codexToml}: changed after setup, so it stays as it is. To remove it: codex mcp remove context-mode`,
+    }]);
+    const plain = sandbox(t);
+    put(path.join(plain.home, ".codex", "config.toml"), `# my comment\n`);
+    assert.equal((await runSetup({ home: plain.home, pkgDir: plain.pkgDir, env: plain.env, agents: ["codex"], runId: "r1" })).exitCode, 0);
+    assert.deepEqual(runRemove({ home: plain.home, env: plain.env }).kept, [], "nothing changed after setup: nothing kept");
+  });
+
   // D-R144-GW-KEEP-1 (r144 safety lane): the Private AI Gateway CLI keeps credentials.json, setup-state.json, install-id
   // and <file>.cm-setup-bak-<ts> in ~/.context-mode, and writes env.ANTHROPIC_BASE_URL, env.ANTHROPIC_CUSTOM_HEADERS,
   // env.ENABLE_TOOL_SEARCH and idleCompaction into ~/.claude/settings.json. A setup that dropped a v1 hook from that file
