@@ -1887,6 +1887,39 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
     }
   });
 
+  // #1656: a folder under projects/ with no context.db is not a store the sweep can judge (a folder made by hand, or a
+  // hook's pending/ spool before its first store open). The sweep opened it, which made an empty context.db whose last
+  // access is 0, so the whole folder and every file in it were deleted on the server's first call.
+  test("#1656: sweepDeadProjects keeps a folder with no context.db, makes no store there, and still deletes a dead store", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-sweep-nodb-"));
+    const configDir = join(root, "cm-config");
+    try {
+      const oldTs = Date.now() - (C.PROJECT_DEAD_IDLE_DAYS + 1) * C.MS_PER_DAY;
+      const handDir = join(configDir, "projects", "unrelated");
+      mkdirSync(handDir, { recursive: true });
+      writeFileSync(join(handDir, "sentinel.txt"), "synthetic");
+      const spoolDir = join(configDir, "projects", "e5".repeat(8), C.HOOK_SPOOL_DIR);
+      mkdirSync(spoolDir, { recursive: true });
+      writeFileSync(join(spoolDir, "w.json"), "{}");
+      ageFiles(join(handDir, "sentinel.txt"), oldTs);
+      ageFiles(join(spoolDir, "w.json"), oldTs);
+      const dead = fakeProjectUnderConfig(configDir, "f6".repeat(8));
+      const db = await openDb(dead);
+      insertSource(db, { session_id: "s1", accessed_ts: oldTs });
+      closeDb(db);
+      ageFiles(dead.dbPath, oldTs);
+
+      const deleted = sweepDeadProjects(configDir);
+      assert.deepEqual(deleted, [dead.projectKey], "only the dead store goes");
+      assert.equal(readFileSync(join(handDir, "sentinel.txt"), "utf8"), "synthetic");
+      assert.equal(readFileSync(join(spoolDir, "w.json"), "utf8"), "{}");
+      assert.ok(!existsSync(join(handDir, "context.db")), "the sweep makes no store in a folder it did not find one in");
+      assert.ok(!existsSync(join(configDir, "projects", "e5".repeat(8), "context.db")));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   // #1457 follow-up 4, reported by @Lcstyle: the first ctx_* call of the MCP server runs this sweep over every OTHER
   // project in the data folder. openForSweep ran every pending schema step, so each version-9 store got the v10 index
   // build (about 1.6 s per 113k-row store) inside that first call, and lastAccess read each whole file (MAX(created_at)
