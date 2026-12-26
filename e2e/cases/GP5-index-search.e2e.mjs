@@ -708,6 +708,47 @@ test("[M4] GP5/timeline-offset-relevance-after-invalid-args", async () => {
   golden("timeline-offset-relevance-after-invalid-args", out);
 });
 
+// D-SEC-SEARCH-LINK-1 (L5 x S0): ctx_index(alias.txt) with alias.txt -> .env and no rule yet stored the file under its link
+// name; after Read(.env) the real server still returned it from ctx_search, by name, on the timeline and in ctx_resume.
+test("[M6] GP5/search-hides-linked-source: a file indexed by a link name is out of ctx_search and ctx_resume once a Read deny rule covers its target", { skip: process.platform === "win32" ? "symlinks need a privilege on Windows" : false }, async () => {
+  const home = realpathSync(mkdtempSync(path.join(tmpdir(), "cm-gp5-link-home-")));
+  const proj = realpathSync(mkdtempSync(path.join(tmpdir(), "cm-gp5-link-proj-")));
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: proj });
+    mkdirSync(path.join(home, ".claude"));
+    writeFileSync(path.join(proj, ".env"), "API_TOKEN=gpfivelinkword\n");
+    writeFileSync(path.join(proj, "open.txt"), "gpfivelinkopen\n");
+    symlinkSync(".env", path.join(proj, "alias.txt"));
+    const env = { ...ENV, HOME: home, USERPROFILE: home, CLAUDE_PROJECT_DIR: proj };
+    const text = (r) => r.content?.[0]?.text ?? "";
+    const session = async (fn) => {
+      const client = spawnBundle(SERVER_BUNDLE, env);
+      await client.request("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "e2e", version: "0.0.0" } });
+      try { await fn((name, args) => client.request("tools/call", { name, arguments: args })); } finally { await client.close(); }
+    };
+    await session(async (call) => {
+      for (const p of ["alias.txt", "open.txt"]) assert.equal((await call("ctx_index", { path: p })).isError, false, p);
+      assert.ok(text(await call("ctx_search", { queries: ["gpfivelinkword"] })).includes("gpfivelinkword"), "no rule yet: found");
+    });
+    writeFileSync(path.join(home, ".claude", "settings.json"), JSON.stringify({ permissions: { deny: ["Read(.env)"] } }));
+    await session(async (call) => {
+      const hit = text(await call("ctx_search", { queries: ["gpfivelinkword"] }));
+      assert.ok(!hit.includes("gpfivelinkword"), hit);
+      assert.ok(text(await call("ctx_search", { queries: ["gpfivelinkopen"] })).includes("gpfivelinkopen"));
+      const named = await call("ctx_search", { queries: ["API_TOKEN"], source: "alias.txt" });
+      assert.equal(named.isError, true, text(named));
+      assert.equal(text(named), "Blocked by security policy: matches deny pattern Read(.env)");
+      const timeline = text(await call("ctx_search", { queries: [], sort: "timeline" }));
+      assert.ok(!timeline.includes("gpfivelinkword") && !timeline.includes("alias.txt "), timeline);
+      const resume = text(await call("ctx_resume", {}));
+      assert.ok(!resume.includes("alias.txt"), resume);
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(proj, { recursive: true, force: true });
+  }
+});
+
 // --- M5: in-process plugin GP5 case ---
 test("[M5] GP5/call-row-language-code-line: an OpenCode ctx_execute call row names the language on its own code line", async () => {
   const bundlePath = path.join(path.resolve(__dirname, "..", ".."), "release-out", "opencode", "plugin.js");
