@@ -301,6 +301,7 @@ Steps:
 Error cases:
 - `openDb` throws `ERR_DB_CORRUPT` for a project mid-sweep → skip that project (log, do not delete; a corrupt DB is `ctx_doctor`'s job, never cleanup's).
 - Any other project's sweep failure does not abort the loop for the remaining projects.
+- D-1656-SWEEP-NO-STORE-1: a `projectKey` directory with no `context.db`, `-wal` or `-shm` is not a store: it is kept, and the sweep makes no file in it (a folder made by hand, or a hook's `pending/` spool before the first store open).
 
 E2E: GP8 ("the live-PID check for the #1248-class cleanup runs inside the cleanup transaction, never as a separate pre-check with a race window"). `covers`: `src/core/store/cleanup.ts`.
 
