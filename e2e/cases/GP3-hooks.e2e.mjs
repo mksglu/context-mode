@@ -498,6 +498,39 @@ process.stdout.write(JSON.stringify({ loaded, out }));
     assert.equal(sameId(shown.stub), sameId(shown.plain), "OMP's notice is in view already: no second line");
   });
 
+  // The job ids omp 19 makes from the command (check-build-2), and the bg_1 of omp 18: a long id must not cost an output line.
+  test("[M7] GP3/omp-bash-status-keeps-lines: with real job ids every output line of the plain stub stays, the ERROR line too, and the state shows once (#1661)", (t) => {
+    const note19 = (id) => `[backgrounded as ${id}, deadline 300s total; result arrives as follow-up; never poll]`;
+    const note18 = (id) => `Backgrounded as job ${id} (no deadline); its output is injected into the conversation as a follow-up the moment it finishes. ` + "Do NOT poll for it. ".repeat(12);
+    const job = (jobId) => ({ async: { state: "running", jobId, type: "bash" } });
+    const NPM = Array.from({ length: 300 }, (_, i) => (i === 150 ? "npm ERR! build failed: cannot find module 'left-pad'" : `[${i}/300] Compiling module_${i} (build)`)).join("\n") + "\n";
+    const LONG = "cd /srv/app && " + "npm run lint:step -- --verbose && ".repeat(9) + "true";
+    const runs = [];
+    for (const [name, text, rare] of [["log", LOG, LOG_ERROR], ["npm", NPM, "npm ERR! build failed"], ["plain", PLAIN, "check build result"], ["wide", WIDE, ""]]) {
+      for (const [command, id19] of [["check build", "check-build-2"], ["npm test --silent", "npm-test"], ["ls", "ls-1"], ["check build", "demo-811"], [LONG, "npm-lint-step"]]) {
+        for (const [host, id, note] of [["omp 19", id19, note19(id19)], ["omp 18", "bg_1", note18("bg_1")]]) {
+          runs.push({ what: `${name}, ${command.slice(0, 20)}, ${host} ${id}`, rare, id, name, command, args: [text + "\n" + note, job(id), { input: { command } }] });
+        }
+      }
+      runs.push({ what: `${name}, incomplete`, rare, name, args: [text + "\n" + INCOMPLETE_NOTE, INCOMPLETE] });
+      runs.push({ what: `${name}, incomplete at the head`, rare, name, args: [INCOMPLETE_NOTE + "\n" + text, INCOMPLETE] });
+    }
+    ompStubs(t, runs.map((r) => r.args)).forEach(({ stub, plain }, i) => {
+      const { what, rare, id, name, command } = runs[i];
+      const shown = `${what}\n--- plain\n${plain}\n--- with the state\n${stub}`;
+      const lines = stub.split("\n");
+      for (const line of plain.split("\n").slice(0, -1)) {
+        if (line !== "" && !line.endsWith(" rare:")) assert.ok(lines.includes(line), `lost ${JSON.stringify(line)}: ${shown}`);
+      }
+      if (plain.includes(rare)) assert.ok(stub.includes(rare), shown);
+      assert.ok(Buffer.byteLength(stub) <= Buffer.byteLength(plain), "longer: " + shown);
+      const states = lines.filter((l) => (id === undefined ? l.includes("output incomplete") : l.includes(id) && (l.startsWith("running: job ") || l.includes("ackgrounded as "))));
+      if (name === "wide" && command === LONG) return assert.ok(states.length <= 1, shown); // no line fits and the query is not echoed: no bytes to give
+      assert.equal(states.length, 1, `the state shows ${states.length} times: ${shown}`);
+      assert.ok(lines.at(-1).startsWith("Cut, ") && lines.at(-1).includes("ctx_search({queries:["), shown);
+    });
+  });
+
   // The regression guard: these bytes are main's before #1661.
   const PLAIN_STUB = (bytes) => "check build result\ncheck build result\n\ncheck build result\ncheck build result\n"
     + `Cut, ${bytes} B. Call ctx_search({queries:["check build"], source:"s0"}) ([""] in order)`;
