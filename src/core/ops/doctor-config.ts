@@ -13,7 +13,7 @@ import {
   OPENCODE_BASE_CONFIG_FILE, OPENCODE_CONFIG_FILES, OPENCODE_GIT_SPEC, OPENCODE_NPM_SPEC_PREFIX, OPENCODE_MCP_COMMAND_FIELD, OPENCODE_PACKAGE_FIELD, OPENCODE_PLUGIN_KEY, OPENCODE_PLUGIN_PATH, OPENCODE_PLUGINS_KEY, OWN_MCP_ENTRY, OWN_TOOL_PREFIX, REGEX_ESCAPE,
   REGEX_SPECIAL_CHARS, SETTINGS_FILE, SHELL_QUOTE, TOOL_HOOK_EVENTS, V1_PATH_SEPS, VSCODE_CLAUDE_HOOKS_SETTING,
   VSCODE_DIR_NAME, VSCODE_SETTINGS_FILE, OMP_CONTENT_INFO, OMP_ENABLE_COMMAND, OMP_MARKET_INSTALL, OMP_FLOOR_INFO, OMP_IMPORT_INFO, OMP_MIN_VERSION, OMP_PRINT_MODE_INFO,
-  OMP_SCRIPTS_INFO, PI_PACKAGE_JSON_FILE, REPLACE_TRIGGER_ENV, REPLACE_TRIGGER_RETIRED_INFO,
+  OMP_SCRIPTS_INFO, PI_PACKAGE_JSON_FILE, REPLACE_TRIGGER_ENV, REPLACE_TRIGGER_RETIRED_INFO, GITHUB_DIR_NAME, COPILOT_PLUGIN_SUBDIR, COPILOT_PLUGIN_MANIFEST,
 } from "../contracts/constants.ts";
 import type { AdapterRow, AgentId, DoctorRow } from "../contracts/types.ts";
 import { hasReplace } from "../../adapters/table.ts";
@@ -21,7 +21,7 @@ import { claudeDirOf, codexDirOf, copilotDirOf, homeDirOf, kiroDirOf, ompPlugins
 import { hostText } from "./host-text.ts";
 import { detectV1, opencodeBareLoadsV1, type V1Scope } from "./detect-v1.ts";
 import { hostConfigValueAt, isNodeCommand, mergeOwnEntries, opencodeConfigFile, opencodePluginFile, parseHostConfig, readHostConfig } from "./host-config.ts";
-import { loadedPluginRoot, marketplaceChoice } from "./plugin-root.ts";
+import { copilotMarketRoot, loadedPluginRoot, marketplaceChoice } from "./plugin-root.ts";
 import { ownBundleDir } from "./bundle-dir.ts";
 import { piInstalledIn } from "../../setup/pi-gate.ts";
 import { compareVersions } from "./doctor-env.ts";
@@ -174,6 +174,19 @@ function codexNativeDir(env: NodeJS.ProcessEnv, home: string): string | null {
   }
   return found.length === 0 ? null : found[found.length - 1];
 }
+
+/** #1664 D-1664-COPILOT-MARKET-D3-1: the .github/plugin dir of the Marketplace copy Copilot CLI has enabled (plugin.json
+ *  holds mcpServers, hooks.json the hooks; D-1646-COPILOT-MARKET-1). Same rule as codexNativeDir: when on, D3 reads these. */
+function copilotNativeDir(env: NodeJS.ProcessEnv, home: string): string | null {
+  const root = copilotMarketRoot(env, home);
+  return root === undefined ? null : join(root, GITHUB_DIR_NAME, COPILOT_PLUGIN_SUBDIR);
+}
+
+/** The plugin dir whose own MCP and hook files the host loads (Codex, Copilot CLI), else null. */
+function nativeDirOf(row: AdapterRow, env: NodeJS.ProcessEnv, home: string): string | null {
+  return row.id === "codex" ? codexNativeDir(env, home) : row.id === "copilot-cli" ? copilotNativeDir(env, home) : null;
+}
+const nativeMcpFile = (row: AdapterRow): string => row.id === "codex" ? CODEX_PLUGIN_MCP_FILE : COPILOT_PLUGIN_MANIFEST;
 
 /** The plugin's MCP entry: node, the bundle, --agent codex. cwd "." is the plugin dir; the server finds the workspace in _meta.
  *  D-1509-COPILOT-D3-1: Copilot CLI's own mcp-config.json has the same mcpServers shape; setup's `copilot mcp add` writes
@@ -368,9 +381,8 @@ function opencodeJsoncHidesPlugin(dir: string, cacheDir: string, seen: Map<strin
   return lists(base, OPENCODE_PLUGIN_KEY) ? D3_OPENCODE_JSONC_DETAIL(jsonc, json) : undefined;
 }
 
-function mcpWrong(row: AdapterRow, home: string, env: NodeJS.ProcessEnv, worktree: string, seen?: Map<string, unknown>): boolean {
-  const native = row.id === "codex" ? codexNativeDir(env, home) : null;
-  if (native !== null) return nativeMcpWrong(join(native, CODEX_PLUGIN_MCP_FILE), row);
+function mcpWrong(row: AdapterRow, home: string, env: NodeJS.ProcessEnv, worktree: string, seen?: Map<string, unknown>, native = nativeDirOf(row, env, home)): boolean {
+  if (native !== null) return nativeMcpWrong(join(native, nativeMcpFile(row)), row);
   // D-1509-COPILOT-D3-1 (#1509): setup installs through Copilot CLI's own `copilot mcp add` (ADR-0023), which writes
   // <COPILOT_HOME or ~/.copilot>/mcp-config.json; D3 reads the entry Copilot CLI loads there.
   if (row.id === "copilot-cli") return nativeMcpWrong(join(copilotDirOf(env, home), COPILOT_MCP_CONFIG_FILE), row, isNodeCommand);
@@ -391,11 +403,10 @@ function mcpWrong(row: AdapterRow, home: string, env: NodeJS.ProcessEnv, worktre
 
 /** Parts of the hook block that differ from the row: entries/matcher, or timeout (D-M5-D2-2). */
 /** The host file that holds our hook entries (impl/10 §1.5); throws when the plugin root is unknown. */
-function hookFile(row: AdapterRow, spec: NonNullable<(typeof HOOK_HOST_FILE)[AgentId]>, home: string, env: NodeJS.ProcessEnv, worktree: string): string {
+function hookFile(row: AdapterRow, spec: NonNullable<(typeof HOOK_HOST_FILE)[AgentId]>, home: string, env: NodeJS.ProcessEnv, worktree: string, native = nativeDirOf(row, env, home)): string {
   // #1624 D-1624-LINKED-EXT-1: a linked extension's hook file is in the link source, where the host loads it.
   const root = spec.root === "plugin" ? loadedPluginRoot(row, env, worktree) : spec.root === "home" ? home : worktree;
-  const native = row.id === "codex" ? codexNativeDir(env, home) : null;
-  const file = native !== null ? join(native, CODEX_PLUGIN_HOOKS_FILE) // D-C166-NATIVE-CWD-1: the plugin's own hook file
+  const file = native !== null ? join(native, CODEX_PLUGIN_HOOKS_FILE) // D-C166-NATIVE-CWD-1, #1664: the plugin's own hook file
       : row.id === "codex" ? join(codexDirOf(env, home), HOOKS_JSON_FILE) // D-N6-CODEX-HOME-2
       : row.id === "copilot-cli" ? join(copilotDirOf(env, home), ...spec.file.slice(1)) // D-WIN-COPILOT-HOME-1: file = [".copilot", ...]
       : row.id === "kiro" ? join(kiroDirOf(env, home), ...spec.file.slice(1)) // D-WIN-KIRO-HOME-1: file = [".kiro", ...]
@@ -403,12 +414,12 @@ function hookFile(row: AdapterRow, spec: NonNullable<(typeof HOOK_HOST_FILE)[Age
   return file;
 }
 
-function hookParts(row: AdapterRow, home: string, env: NodeJS.ProcessEnv, worktree: string): D3Part[] {
+function hookParts(row: AdapterRow, home: string, env: NodeJS.ProcessEnv, worktree: string, native: string | null): D3Part[] {
   const spec = HOOK_HOST_FILE[row.id];
   if (spec === null) return []; // in-process agent: hooks are code, not a file (impl/10 §1.5)
   let block: unknown;
   try {
-    const file = hookFile(row, spec, home, env, worktree);
+    const file = hookFile(row, spec, home, env, worktree, native);
     block = hostConfigValueAt(readParsed(row.id, file).value, spec.key);
     if (row.id === "codex") {
       const config = readParsed(row.id, join(codexDirOf(env, home), CONFIG_TOML_FILE)).value;
@@ -452,7 +463,14 @@ export function checkHostConfig(row: AdapterRow, env: NodeJS.ProcessEnv, worktre
     const hidden = opencodeJsoncHidesPlugin(opencodeDirOf(env, home), opencodeCacheDirOf(env, home), seen);
     if (hidden !== undefined) return fail("D3", D3_DETAIL([PART_HOOKS]) + D4_REASON_JOIN + hidden, D3_NO_SETUP_FIX(row.id));
   }
-  const parts: D3Part[] = [...(mcpWrong(row, home, env, worktree, seen) ? [PART_MCP] : []), ...hookParts(row, home, env, worktree)];
+  const partsOf = (native: string | null): D3Part[] => [...(mcpWrong(row, home, env, worktree, seen, native) ? [PART_MCP] : []), ...hookParts(row, home, env, worktree, native)];
+  // #1664: on Copilot CLI the setup route's files come first, at their old cost; only when they are not right is the
+  // enabled Marketplace copy read. Codex reads its enabled plugin first (D-C166-NATIVE-CWD-1). One native read each.
+  let parts = partsOf(row.id === "copilot-cli" ? null : nativeDirOf(row, env, home));
+  if (parts.length > 0 && row.id === "copilot-cli") {
+    const market = copilotNativeDir(env, home);
+    if (market !== null) parts = partsOf(market);
+  }
   if (parts.length === 0) return pass("D3");
   const detail = D3_DETAIL(parts);
   // D-D3-SETUP-FIX-1: a wrong or absent MCP entry is fixed by setup (it writes the entry and the hooks), the same command
@@ -630,12 +648,12 @@ export function configPaths(row: AdapterRow, env: NodeJS.ProcessEnv, worktree: s
   const out: { label: string; path: string }[] = [];
   const mcp = mcpFile(row, home, env);
   if (mcp !== null) out.push({ label: "MCP entry", path: row.id === "opencode" ? opencodeConfigFile(mcp) : mcp }); // D-R133-OC-JSONC-1: the file setup writes
-  const native = row.id === "codex" ? codexNativeDir(env, home) : null;
-  if (native !== null) out.push({ label: "Codex plugin MCP", path: join(native, CODEX_PLUGIN_MCP_FILE) });
+  const native = nativeDirOf(row, env, home);
+  if (native !== null) out.push({ label: row.id === "codex" ? "Codex plugin MCP" : "Copilot plugin MCP", path: join(native, nativeMcpFile(row)) });
   const spec = HOOK_HOST_FILE[row.id];
   if (spec !== null) {
     try {
-      out.push({ label: "hook entries", path: hookFile(row, spec, home, env, worktree) });
+      out.push({ label: "hook entries", path: hookFile(row, spec, home, env, worktree, native) });
     } catch (err) {
       out.push({ label: "hook entries", path: err instanceof Error ? err.message : String(err) });
     }

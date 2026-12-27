@@ -1137,6 +1137,16 @@ export const SETUP_BACKUP_DIR_NAME = "backups"; // <data root>/backups/<run id>/
 export const SETUP_MANIFEST_FILE = "manifest.json"; // #1327 D-1327-CODEX-ENV-1: the doctor reads which Codex config.toml setup wrote
 export const CODEX_HOME_ENV = "CODEX_HOME"; // D-N6-CODEX-HOME-2: Codex reads config.toml and hooks.json from here (default ~/.codex)
 export const COPILOT_HOME_ENV = "COPILOT_HOME"; // D-WIN-COPILOT-HOME-1: Copilot CLI replaces ~/.copilot as a whole with it (hooks/, skills/)
+// #1664 #1665 D-1664-COPILOT-MARKET-D3-1: Copilot CLI 1.0.129 copies a Marketplace plugin to <copilot dir>/installed-plugins/
+// <marketplace>/<plugin> (a direct install: <marketplace> = _direct) and records it in <copilot dir>/config.json (JSONC).
+export const COPILOT_STATE_FILE = "config.json";
+export const COPILOT_INSTALLED_KEY = "installedPlugins"; // [{ name, marketplace, cache_path, enabled }]
+export const COPILOT_INSTALLED_DIR = "installed-plugins";
+export const COPILOT_DIRECT_DIR = "_direct";
+export const COPILOT_PLUGIN_SUBDIR = "plugin"; // <plugin>/.github/plugin/{plugin,hooks}.json (D-1646-COPILOT-MARKET-1)
+export const COPILOT_PLUGIN_MANIFEST = "plugin.json";
+// Copilot's own verbs (1.0.129 --help): refresh the catalog, then update the plugin; npm + setup adds a second, standalone install.
+export const COPILOT_MARKET_UPDATE = `copilot plugin marketplace update ${PLUGIN_MARKETPLACE_NAME} && copilot plugin update ${SERVER_KEY}@${PLUGIN_MARKETPLACE_NAME}`;
 export const COPILOT_SESSION_CWD_ENV = "COPILOT_SESSION_CWD"; // D-1646-COPILOT-SESSION-CWD-1: the session folder Copilot CLI (1.0.129) gives a plugin server it starts in the plugin dir
 export const GEMINI_CLI_HOME_ENV = "GEMINI_CLI_HOME"; // D-R38-GEMINI-HOME-1: gemini-cli homedir() reads it before os.homedir(); <it>/.gemini holds settings.json and extensions/
 export const KIRO_HOME_ENV = "KIRO_HOME"; // D-WIN-KIRO-HOME-1: Kiro CLI V3 global dir override (hooks/, settings/mcp.json, skills/, agents/); default ~/.kiro

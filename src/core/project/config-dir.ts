@@ -3,7 +3,7 @@
 // D-CI-PERF-3: node:fs through getBuiltinModule; a static ESM import of node:fs also loads fs/promises, readline and streams.
 const { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync } = process.getBuiltinModule("node:fs") as typeof import("node:fs");
 import { basename, dirname, isAbsolute, join, posix, resolve, win32 } from "node:path";
-import { AGENT_HOME_DIR, UPGRADE_HOST_COMMAND, NPM_ROUTE_UPDATE, PLUGIN_ROUTE_AGENTS, OPENCODE1_UPDATE_COMMAND, OPENCODE1_INSTALL_COMMAND, NATIVE_INSTALL, APPDATA_ENV, CONFIG_TOML_FILE, SETUP_BACKUP_DIR_NAME, SETUP_MANIFEST_FILE, CLAUDE_CONFIG_DIR_ENV, CODEX_HOME_ENV, COPILOT_HOME_ENV, GEMINI_CLI_HOME_ENV, DATA_DIR_ENV, DATA_ROOT, HOST_PLUGINS_DIR_NAME, PLUGIN_CACHE_DIR_NAME, KIRO_HOME_ENV, OMP_APP_DIR, OMP_PLUGINS_DIR, OPENCODE_CONFIG_DIR_ENV, PI_AGENT_DIR, PI_AGENT_DIR_ENV, PI_CONFIG_DIR_ENV, VSCODE_USER_DIR_SEGMENTS, XDG_CACHE_HOME_ENV, XDG_CONFIG_HOME_ENV, XDG_DATA_HOME_ENV, OPENCODE_CACHE_HOME_SEGS } from "../contracts/constants.ts";
+import { AGENT_HOME_DIR, UPGRADE_HOST_COMMAND, NPM_ROUTE_UPDATE, COPILOT_DIRECT_DIR, COPILOT_INSTALLED_DIR, COPILOT_MARKET_UPDATE, PLUGIN_ROUTE_AGENTS, OPENCODE1_UPDATE_COMMAND, OPENCODE1_INSTALL_COMMAND, NATIVE_INSTALL, APPDATA_ENV, CONFIG_TOML_FILE, SETUP_BACKUP_DIR_NAME, SETUP_MANIFEST_FILE, CLAUDE_CONFIG_DIR_ENV, CODEX_HOME_ENV, COPILOT_HOME_ENV, GEMINI_CLI_HOME_ENV, DATA_DIR_ENV, DATA_ROOT, HOST_PLUGINS_DIR_NAME, PLUGIN_CACHE_DIR_NAME, KIRO_HOME_ENV, OMP_APP_DIR, OMP_PLUGINS_DIR, OPENCODE_CONFIG_DIR_ENV, PI_AGENT_DIR, PI_AGENT_DIR_ENV, PI_CONFIG_DIR_ENV, VSCODE_USER_DIR_SEGMENTS, XDG_CACHE_HOME_ENV, XDG_CONFIG_HOME_ENV, XDG_DATA_HOME_ENV, OPENCODE_CACHE_HOME_SEGS } from "../contracts/constants.ts";
 import { CtxError } from "../contracts/errors.ts";
 
 /** The one home rule. An empty value counts as unset; null when nothing is set (D-M3-F-8).
@@ -41,6 +41,14 @@ export function codexPluginHomeOf(bundleDir: string): string | null {
     dir = up;
   }
   return null;
+}
+
+/** #1665 D-1664-COPILOT-MARKET-D3-1: a bundle Copilot CLI copied from a marketplace, <copilot dir>/installed-plugins/
+ *  <marketplace>/<plugin> (1.0.129); a direct install sits under the _direct marketplace dir and is not this route. */
+export function copilotMarketBundle(bundleDir: string): boolean {
+  if (!bundleDir.includes(COPILOT_INSTALLED_DIR)) return false; // the npm route: no path work
+  const market = dirname(bundleDir); // an absolute dir (ownBundleDir)
+  return basename(dirname(market)) === COPILOT_INSTALLED_DIR && basename(market) !== COPILOT_DIRECT_DIR;
 }
 
 /** D-CODEX-HOME-RUN-1: the Codex home the running codex server belongs to: $CODEX_HOME when set and not empty; else the
@@ -149,6 +157,7 @@ export function claudeProfileEnv(env: NodeJS.ProcessEnv, platform: NodeJS.Platfo
 export function hostUpdateCommand(agent: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform, hostMajor?: number, bundleDir?: string): string {
   if (agent === "opencode" && hostMajor === 1) return OPENCODE1_UPDATE_COMMAND;
   if (bundleDir !== undefined && PLUGIN_ROUTE_AGENTS.has(agent) && codexPluginHomeOf(bundleDir) === null) return NPM_ROUTE_UPDATE(agent);
+  if (agent === "copilot-cli" && bundleDir !== undefined && copilotMarketBundle(bundleDir)) return COPILOT_MARKET_UPDATE; // #1665
   const cmd = UPGRADE_HOST_COMMAND[agent as keyof typeof UPGRADE_HOST_COMMAND];
   if (agent !== "claude-code") return cmd;
   const profile = claudeProfileEnv(env, platform);

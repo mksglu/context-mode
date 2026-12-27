@@ -4,13 +4,13 @@ import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  AGENT_HOME_DIR, CLAUDE_PLUGIN_ROOT_ENV, D1_PACKAGE_FILE, CLAUDE_PROJECT_DIR_ENV, DATA_PLUGINS_DIR_NAME, DEFAULT_PLUGIN_SCOPE, ENABLED_PLUGINS_KEY, HOST_CONFIG_DIR_NAME,
+  AGENT_HOME_DIR, CLAUDE_PLUGIN_ROOT_ENV, COPILOT_INSTALLED_KEY, COPILOT_STATE_FILE, D1_PACKAGE_FILE, CLAUDE_PROJECT_DIR_ENV, DATA_PLUGINS_DIR_NAME, DEFAULT_PLUGIN_SCOPE, ENABLED_PLUGINS_KEY, HOST_CONFIG_DIR_NAME,
   PLUGIN_SCOPE_RANK, PROJECT_PLUGIN_SCOPES, SETTINGS_FILE, SETTINGS_LOCAL_FILE, EXTENSIONS_DIR_NAME, HOST_PLUGINS_DIR_NAME, INSTALLED_PLUGINS_FILE,
   MCP_ARGS_FIELD, OWN_MCP_ENTRY, PLUGIN_CACHE_DIR_NAME, PLUGIN_CURRENT_LINK, PLUGIN_KEY_SEPARATOR, PLUGIN_NAME, SERVER_ENTRY_FILE, SERVER_KEY,
 } from "../contracts/constants.ts";
 import { CtxError } from "../contracts/errors.ts";
 import type { AdapterRow } from "../contracts/types.ts";
-import { claudeDirOf, geminiDirOf, ownMcpFileOf, requireHomeDir, resolveConfigDir } from "../project/config-dir.ts";
+import { claudeDirOf, copilotDirOf, geminiDirOf, ownMcpFileOf, requireHomeDir, resolveConfigDir } from "../project/config-dir.ts";
 import { hostText } from "./host-text.ts";
 import { hostConfigValueAt, parseHostConfig, readHostConfig } from "./host-config.ts";
 
@@ -219,6 +219,19 @@ export function resolvePluginRoot(adapter: RootInput, env: NodeJS.ProcessEnv, wo
   }
 }
 
+/** #1665: the Copilot CLI Marketplace copy, read only when setup made no copy (that one is unchanged and wins). */
+function copilotLoadedRoot(adapter: RootInput, env: NodeJS.ProcessEnv): string | undefined {
+  if (adapter.id !== "copilot-cli") return undefined;
+  try {
+    return resolvePluginRoot(adapter, env);
+  } catch (err) {
+    if (!(err instanceof CtxError) || err.code !== "PLUGIN_ROOT_MISSING") throw err;
+    const market = copilotMarketRoot(env, requireHomeDir(env));
+    if (market === undefined) throw err;
+    return realOrNull(market) ?? market;
+  }
+}
+
 /** #1624 D-1624-LINKED-EXT-1: `gemini|qwen extensions link <pkg>` (D-INST-1) keeps only this record in the extension dir,
  *  { source: <pkg>, type: "link" }, and the host loads the extension from source. */
 const LINK_RECORD_SUFFIX = "-extension-install.json";
@@ -237,11 +250,32 @@ function linkSource(root: string, id: string): string | undefined {
   return type === LINK_TYPE && typeof source === "string" && source !== "" ? source : undefined;
 }
 
+/** #1664 #1665 D-1664-COPILOT-MARKET-D3-1: the copy of our plugin Copilot CLI loads from a marketplace: the cache_path of
+ *  the enabled installedPlugins record named context-mode in <copilot dir>/config.json (JSONC; 1.0.129 live), when that
+ *  dir exists. `copilot plugin disable` sets enabled false. A directory marketplace runs live and records nothing here. */
+export function copilotMarketRoot(env: NodeJS.ProcessEnv, home: string): string | undefined {
+  const file = join(copilotDirOf(env, home), COPILOT_STATE_FILE);
+  const text = existsSync(file) ? readOrNull(file) : null; // the setup route has no config.json: no throw on the common path
+  if (text === null) return undefined;
+  let doc: unknown;
+  try {
+    doc = parseHostConfig("copilot-cli", file, hostText(text), "jsonc");
+  } catch {
+    return undefined;
+  }
+  const records = isRecord(doc) ? doc[COPILOT_INSTALLED_KEY] : undefined;
+  if (!Array.isArray(records)) return undefined;
+  for (const r of records) {
+    if (isRecord(r) && r.name === PLUGIN_NAME && r.enabled === true && typeof r.cache_path === "string" && r.cache_path !== "" && existsSync(r.cache_path)) return r.cache_path;
+  }
+  return undefined;
+}
+
 /** #1624 D-1624-LINKED-EXT-1: the dir the host loads the plugin from, for reads (doctor D3, ctx_upgrade step 0). A linked
  *  extension: the realpath of its source; any other install: resolvePluginRoot. Uninstall keeps resolvePluginRoot: it
- *  removes the link dir, never the package the link names. */
+ *  removes the link dir, never the package the link names. #1665: Copilot CLI with no setup copy: its Marketplace copy. */
 export function loadedPluginRoot(adapter: RootInput, env: NodeJS.ProcessEnv, worktree?: string): string {
-  const root = resolvePluginRoot(adapter, env, worktree);
+  const root = copilotLoadedRoot(adapter, env) ?? resolvePluginRoot(adapter, env, worktree);
   if (adapter.installMode !== "extension") return root;
   const source = linkSource(root, adapter.id);
   if (source === undefined) return root;
