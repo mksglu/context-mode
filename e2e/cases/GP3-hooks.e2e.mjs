@@ -352,7 +352,10 @@ const ctx = { cwd: process.argv[2], sessionManager: { getSessionId: () => "gp3-o
 const loaded = [...tools.keys()];
 const out = [];
 let raw = ""; for await (const c of process.stdin) raw += c; // D-OMP-CI-2: steps on stdin, Windows caps argv at 32 KB
-for (const [ev, payload] of JSON.parse(raw)) out.push(handlers.has(ev) ? ((await handlers.get(ev)(payload, ctx)) ?? null) : "NO_HANDLER");
+for (const [ev, payload] of JSON.parse(raw)) {
+  if (ev.startsWith("tool:")) out.push((await tools.get(ev.slice(5)).execute("gp3", payload)).content[0].text); // a ctx_* call of the model
+  else out.push(handlers.has(ev) ? ((await handlers.get(ev)(payload, ctx)) ?? null) : "NO_HANDLER");
+}
 process.stdout.write(JSON.stringify({ loaded, out }));
 `;
   function ompFixture(t) {
@@ -366,9 +369,9 @@ process.stdout.write(JSON.stringify({ loaded, out }));
     writeFileSync(path.join(repo, "big.txt"), "line lorem ipsum dolor sit amet\n".repeat(3403));
     return { home, repo };
   }
-  function ompRun(f, steps) {
+  function ompRun(f, steps, bundle = OMP_BUNDLE) {
     const env = { PATH: process.env.PATH ?? "", HOME: f.home, USERPROFILE: f.home, TMPDIR: f.home };
-    const stdout = execFileSync(process.execPath, ["--input-type=module", "-e", OMP_DRIVER, pathToFileURL(OMP_BUNDLE).href, f.repo], { env, cwd: f.repo, input: JSON.stringify(steps), encoding: "utf8", timeout: 60000 });
+    const stdout = execFileSync(process.execPath, ["--input-type=module", "-e", OMP_DRIVER, pathToFileURL(bundle).href, f.repo], { env, cwd: f.repo, input: JSON.stringify(steps), encoding: "utf8", timeout: 60000 });
     return JSON.parse(stdout);
   }
   function ompRows(home, sql) {
@@ -427,6 +430,107 @@ process.stdout.write(JSON.stringify({ loaded, out }));
     assert.equal(next.split(OMP_PAYLOAD_HEAD).length - 1, 1, "payload once after compact");
     const turns = ompRows(f.home, "SELECT turn FROM events WHERE kind = 'prompt' ORDER BY turn").map((r) => r.turn);
     assert.deepEqual(turns, [1, 2], JSON.stringify(turns));
+  });
+
+  // #1661 (D-1661-OMP-STATUS-1): OMP writes "output incomplete" and "running as job X" at the end of a bash text, which the
+  // replace cuts, and in `details`, which only its screen shows. The stub names the state, and it is never longer than the
+  // stub of the same text with no state. Notice texts: OMP v19.8.14 tools/details/bash.ts, v18.20.0 pi-tui/tools/bash.
+  const INCOMPLETE = { outputIncomplete: true };
+  const RUNNING = { async: { state: "running", jobId: "demo-811", type: "bash" } };
+  const INCOMPLETE_NOTE = "[output incomplete: the shell stopped delivering output before the command finished, later output was lost; exit code 0 is still the command's own]";
+  const RUNNING_NOTE = "[backgrounded as demo-811, deadline 300s total; result arrives as follow-up; never poll]";
+  const RUNNING_NOTE_18 = "Backgrounded as job demo-811 (no deadline); its output is injected into the conversation as a follow-up the moment it finishes.";
+  const PLAIN = "check build result\n".repeat(360);
+  const LOG_ERROR = "2026-12-27 10:03:20 ERROR check failed at src/a.ts:12";
+  const LOG = Array.from({ length: 400 }, (_, i) => (i === 200 ? LOG_ERROR : `2026-12-27 10:00:${10 + (i % 50)} INFO worker ${i} build step ok`)).join("\n") + "\n";
+  const WIDE = Array.from({ length: 40 }, (_, i) => `{"n":${i},"note":"${"wide line ".repeat(20)}"}`).join("\n") + "\n";
+  let bashCalls = 0;
+  const bashResult = (text, details, more = {}) => ["tool_result", { toolName: "bash", toolCallId: "st" + ++bashCalls, input: { command: "check build" }, content: [{ type: "text", text }], details, isError: false, ...more }];
+  const stubOf = (r) => r?.content?.[0]?.text;
+  // The source id grows from call to call; every other byte of two stubs of one text is the same.
+  const sameId = (stub) => stub.replace(/source:"s[0-9a-z]+"/, 'source:"s0"');
+  /** Runs each [text, details] with its state and with none, in one OMP process: [{ stub, plain }]. */
+  function ompStubs(t, cases) {
+    const { out } = ompRun(ompFixture(t), [ompStart("verify"), ...cases.flatMap(([text, details, more]) => [bashResult(text, {}, more), bashResult(text, details, more)])]);
+    return cases.map((_, i) => ({ plain: stubOf(out[1 + 2 * i]), stub: stubOf(out[2 + 2 * i]) }));
+  }
+  function assertStatus({ stub, plain }, line, what) {
+    const lines = stub.split("\n");
+    assert.equal(lines.at(-2), line, `${what}: the line above the pointer\n${stub}`);
+    assert.ok(lines.at(-1).startsWith("Cut, ") && lines.at(-1).includes("ctx_search("), `${what}: the pointer stays\n${stub}`);
+    assert.ok(Buffer.byteLength(stub) <= Buffer.byteLength(plain), `${what}: ${Buffer.byteLength(stub)} B against ${Buffer.byteLength(plain)} B with no state\n${stub}`);
+  }
+
+  test("[M7] GP3/omp-bash-status-incomplete: a replaced bash output OMP marks incomplete says so, exit 0 or not, in no more bytes; the stored text is whole (#1661)", (t) => {
+    const [zero, failed] = ompStubs(t, [
+      [PLAIN + "\n" + INCOMPLETE_NOTE, INCOMPLETE],
+      [PLAIN + "\n" + INCOMPLETE_NOTE + "\n\n[exit code 17]", { ...INCOMPLETE, exitCode: 17 }, { isError: true }],
+    ]);
+    assertStatus(zero, "output incomplete", "exit 0");
+    assertStatus(failed, "output incomplete", "exit 17");
+    const f = ompFixture(t);
+    const { out } = ompRun(f, [ompStart("verify"), bashResult(PLAIN + "\n" + INCOMPLETE_NOTE, INCOMPLETE), ["tool:ctx_search", { source: "s1", scope: "session", queries: [""] }]]);
+    assert.ok(out[2].includes(INCOMPLETE_NOTE), "the ordered read holds OMP's own notice: " + out[2].slice(-300));
+  });
+
+  test("[M7] GP3/omp-bash-status-running: a replaced bash output of a job still running names the job, in no more bytes (#1661)", (t) => {
+    const stubs = ompStubs(t, [[PLAIN + "\n" + RUNNING_NOTE, RUNNING], [PLAIN + "\n" + RUNNING_NOTE_18, RUNNING]]);
+    stubs.forEach((s, i) => assertStatus(s, "running: job demo-811", ["OMP 19 notice", "OMP 18 notice"][i]));
+  });
+
+  test("[M7] GP3/omp-bash-status-shapes: a log digest keeps its rare line next to the state; long lines and an own notice in view cost no byte (#1661)", (t) => {
+    const command = { input: { command: "npm run build --workspaces" } };
+    const [log, logRun, wide, wideRun, shown] = ompStubs(t, [
+      [LOG + "\n" + INCOMPLETE_NOTE, INCOMPLETE],
+      [LOG + "\n" + RUNNING_NOTE, RUNNING],
+      [WIDE + "\n" + INCOMPLETE_NOTE, INCOMPLETE, command], // no line fits the preview: the stub is the pointer alone
+      [WIDE + "\n" + RUNNING_NOTE_18, RUNNING, command],
+      [LOG + "\n" + INCOMPLETE_NOTE, INCOMPLETE, { input: { command: "echo incomplete shell output" } }], // the query picks OMP's notice
+    ]);
+    assert.ok(log.plain.includes(LOG_ERROR), "the digest shows the error line: " + log.plain);
+    assertStatus(log, "output incomplete", "log digest");
+    assert.ok(log.stub.includes(LOG_ERROR), "the error line stays: " + log.stub);
+    assertStatus(logRun, "running: job demo-811", "log digest, running");
+    assert.equal(wide.plain.split("\n").length, 1, wide.plain);
+    assertStatus(wide, "output incomplete", "long lines");
+    assertStatus(wideRun, "running: job demo-811", "long lines, running");
+    assert.ok(shown.plain.includes(INCOMPLETE_NOTE), shown.plain);
+    assert.equal(sameId(shown.stub), sameId(shown.plain), "OMP's notice is in view already: no second line");
+  });
+
+  // The regression guard: these bytes are main's before #1661.
+  const PLAIN_STUB = (bytes) => "check build result\ncheck build result\n\ncheck build result\ncheck build result\n"
+    + `Cut, ${bytes} B. Call ctx_search({queries:["check build"], source:"s0"}) ([""] in order)`;
+  const CLAUDE_STUB = 'check build result\ncheck build result\nCut, 6840 B. Call mcp__plugin_context-mode_context-mode__ctx_search({queries:["check build"], source:"s1"}) ([""] in order) Or run: node ';
+
+  test("[M7] GP3/omp-bash-status-others-unchanged: normal, failed and settled bash results, odd details and other tools keep their bytes (#1661)", (t) => {
+    const settled = (state) => ({ async: { state, jobId: "demo-811", type: "bash" } });
+    const same = [undefined, null, {}, "x", [], { wallTimeMs: 12, timeoutSeconds: 300 }, { outputIncomplete: false }, { outputIncomplete: "true" }, { async: null },
+      { async: { state: "running" } }, { async: { state: "running", jobId: "" } }, settled("completed"), settled("failed"), settled("cancelled"), { backgroundJobs: [{ pid: 7 }] }];
+    const exit17 = PLAIN + "\n[exit code 17]";
+    const small = "ok\n" + INCOMPLETE_NOTE;
+    const { out } = ompRun(ompFixture(t), [ompStart("verify"), ...same.map((d) => bashResult(PLAIN, d)),
+      bashResult(exit17, { exitCode: 17 }, { isError: true }), bashResult(small, INCOMPLETE),
+      bashResult(PLAIN, RUNNING, { toolName: "grep", input: { pattern: "check build" } })]);
+    same.forEach((d, i) => assert.equal(sameId(stubOf(out[1 + i])), PLAIN_STUB(6840), JSON.stringify(d)));
+    const at = 1 + same.length;
+    assert.equal(sameId(stubOf(out[at])), PLAIN_STUB(Buffer.byteLength(exit17)), "exit 17");
+    assert.equal(out[at + 1], null, "a small output reaches the model whole, with OMP's notice");
+    assert.equal(sameId(stubOf(out[at + 2])), 'check build result\ncheck build result\nCut, 6840 B. Call ctx_search({queries:["check build"], source:"s0"}) ([""] in order)', "the state is read on bash only");
+  });
+
+  test("[M5] GP3/pi-claude-bash-status-unchanged: Pi and Claude Code keep their bash stub byte for byte, whatever OMP's state fields say (#1661)", async (t) => {
+    const f = ompFixture(t);
+    const texts = [[PLAIN, {}], [PLAIN + "\n" + INCOMPLETE_NOTE, INCOMPLETE], [PLAIN + "\n" + RUNNING_NOTE, RUNNING], [PLAIN + "\n[exit code 17]", { exitCode: 17 }, { isError: true }]];
+    const { out } = ompRun(f, [ompStart("verify"), ...texts.map((c) => bashResult(...c))], path.join(REPO_ROOT, "release-out", "pi", "index.js"));
+    texts.forEach(([text], i) => assert.equal(sameId(stubOf(out[1 + i])), PLAIN_STUB(Buffer.byteLength(text)), "pi " + i));
+    const cc = ompFixture(t);
+    const payload = { hook_event_name: "PostToolUse", session_id: "gp3-1661", cwd: cc.repo, tool_name: "Bash", tool_use_id: "toolu_1661", tool_input: { command: "check build" },
+      tool_response: { stdout: PLAIN, stderr: "", interrupted: true, isImage: false, ...INCOMPLETE, ...RUNNING } };
+    const r = await runHookFixture(HOOK_BUNDLE, "claude-code", payload, { HOME: cc.home, USERPROFILE: cc.home });
+    const reply = JSON.parse(r.stdout).hookSpecificOutput.updatedToolOutput;
+    assert.ok(reply.stdout.startsWith(CLAUDE_STUB), reply.stdout);
+    assert.equal(reply.interrupted, true, "Claude Code's own state field stays");
   });
 
   test("[M5] GP3/tool-name-map-opencode-webfetch: OpenCode's webfetch call gets the WebFetch hint (#1052)", async () => {

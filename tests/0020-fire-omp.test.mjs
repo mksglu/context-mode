@@ -9,7 +9,7 @@ import { CONC } from "./_lib/concurrency.mjs";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { spawn, spawnSync } from "node:child_process";
-import { openSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readdirSync } from "node:fs";
+import { openSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -51,6 +51,7 @@ describe("ADR-0020 fire, OMP host", { concurrency: CONC }, () => {
             const said = text(last.content);
             const call = said.includes("R67BIGREAD") ? ["read", { path: "big.txt" }]
               : said.includes("R67BIG") ? ["bash", { command: "seq 1 40000" }]
+              : said.includes("R61RUNNING") ? ["bash", { command: "seq 1 3000; sleep 15" }]
               : said.includes("R67STATS") ? ["ctx_stats", {}]
               : ["read", { path: "small.txt" }];
             ch({ role: "assistant", content: null, tool_calls: [{ index: 0, id: "call_" + n, type: "function", function: { name: call[0], arguments: JSON.stringify(call[1]) } }] });
@@ -204,6 +205,18 @@ describe("ADR-0020 fire, OMP host", { concurrency: CONC }, () => {
       assert.ok(!ev.some((r) => r.agent === "pi"), JSON.stringify(ev));
       const src = await rows(s.home, "SELECT agent FROM sources");
       assert.ok(src.length > 0 && src.every((r) => r.agent === "omp"), JSON.stringify(src));
+    });
+
+    test("D-1661-OMP-STATUS-1 (#1661): omp puts a slow bash call in the background; the replaced preview names the job that still runs", opts, async (t) => {
+      const s = await sandbox(t);
+      const conf = join(s.home, ".omp", "agent", "config.yml");
+      writeFileSync(conf, readFileSync(conf, "utf8") + "bash:\n  autoBackground:\n    enabled: true\n    thresholdMs: 3000\n");
+      const seen = await rpc(s, [{ prompt: "R61RUNNING" }]);
+      const job = seen.map((j) => j.result?.details?.async).find((a) => a?.state === "running");
+      assert.ok(job, "omp reports the running job in details: " + JSON.stringify(seen.filter((j) => String(j.type).startsWith("tool_"))).slice(0, 600));
+      const out = s.bodies.flatMap((b) => (b.messages ?? []).filter((m) => m.role === "tool").map((m) => text(m.content))).at(0) ?? "";
+      assert.ok(out.includes("ctx_search"), "the preview was replaced: " + out.slice(0, 400));
+      assert.ok(out.split("\n").includes("running: job " + job.jobId), out);
     });
 
     test("D-OMP-FIRE-1 (T40): an RPC prompt writes a prompt row with the text; print mode writes none (host limit)", opts, async (t) => {
