@@ -65,11 +65,18 @@ export const REPLACE_CHUNK_BYTES = 48; // D-M7-SV-3: was 256; two whole chunks f
 // the call is the ordered read, queries:[""] (with the asked words when there are some). The more line the selection is
 // budgeted against names such an intent as "...", so an echoed intent took the whole budget and left no output line.
 export function REPLACE_HANDLE_LINE(intent: string, handle: string, bytes: number, prefix = "", asked = ""): string {
-  const named = Buffer.byteLength(intent, "utf8") > ECHO_MAX_BYTES ? [] : [intent];
+  const named = intent === "" || Buffer.byteLength(intent, "utf8") > ECHO_MAX_BYTES ? [] : [intent];
   const queries = asked === "" ? named : [...named, asked];
   const source = JSON.stringify(handle);
   const list = queries.length === 0 ? '""' : queries.map((q) => JSON.stringify(q)).join(",");
   return "Cut, " + bytes + " B. Call " + prefix + "ctx_search({queries:[" + list + "], source:" + source + "})" + (queries.length === 0 ? " (in order)" : " ([\"\"] in order)");
+}
+// D-1661-OMP-STATUS-1 (#1661): the state line of a replaced omp bash output, above the handle line and paid for by the lines
+// of the preview. Plain words, as the ctx_batch exit lines (D-1604-BATCH-EXITS-1). 17 B is no longer than the shortest log
+// digest header, so a digest gives its header for it and keeps the rare line; OMP's own notice holds the same two words.
+export const OUTPUT_INCOMPLETE_LINE = "output incomplete";
+export function JOB_RUNNING_LINE(jobId: string): string {
+  return "running: job " + jobId;
 }
 // D-1480-STUB-READ-1 (#1480, ADR-0027 FR2 and line 83): the handle line of a whole Read (RANGE_READ_TOOLS; a ranged Read
 // passes whole). It says the file is stored whole and names the ordered read as the one call: queries:[""] gives the

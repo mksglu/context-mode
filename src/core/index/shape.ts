@@ -17,6 +17,7 @@
 // cluster of at most SHAPE_RARE_MAX lines is rare, and so is a line whose token at a skewed position of its
 // cluster (the JSON rule, per position) is a rare token.
 import { rankTexts } from "../store/fts.ts";
+import { withStatus } from "./select.ts";
 
 const SHAPE_MIN_ROWS = 20; // fewer rows or lines: no statistics to stand on
 const SHAPE_RARE_MAX = 2; // a value, token or template seen in at most 2 rows is rare
@@ -36,26 +37,30 @@ interface Shape { header: string; units: Unit[]; direct?: boolean }
 
 const bytes = (s: string): number => Buffer.byteLength(s, "utf8");
 
-/** The digest of `text` within `budget` bytes, or null when no shape or no rare unit the query names. */
-export function shapeDigest(text: string, query: string, budget: number): string | null {
+/** The digest of `text` within `budget` bytes, or null when no shape or no rare unit the query names. `status`: withStatus. */
+export function shapeDigest(text: string, query: string, budget: number, status?: string): string | null {
   const shape = jsonShape(text, query) ?? jsonExtremes(text, query) ?? lineShape(text);
   if (shape === null || query.trim() === "") return null;
   const scores = shape.direct === true ? shape.units.map(() => 1) : rankTexts(shape.units.map((u) => u.rank), query, "any");
   const order = shape.units.map((_, i) => i).filter((i) => scores[i] > 0).sort((a, b) => scores[b] - scores[a] || shape.units[a].pos - shape.units[b].pos);
-  const picked: Array<{ pos: number; text: string }> = [];
-  let used = 0;
-  for (const i of order) {
-    const sep = picked.length > 0 ? bytes(SEP) : 0;
-    const r = shape.units[i].render(budget - used - sep);
-    if (r === null || used + sep + bytes(r) > budget) continue; // skipped; a smaller one may still fit
-    picked.push({ pos: shape.units[i].pos, text: r });
-    used += sep + bytes(r);
-  }
-  if (picked.length === 0) return null;
-  picked.sort((a, b) => a.pos - b.pos);
-  const body = picked.map((p) => p.text);
-  if (used + bytes(SEP) + bytes(shape.header) <= budget) body.unshift(shape.header);
-  return body.join(SEP);
+  const pick = (room: number): string => {
+    const picked: Array<{ pos: number; text: string }> = [];
+    let used = 0;
+    for (const i of order) {
+      const sep = picked.length > 0 ? bytes(SEP) : 0;
+      const r = shape.units[i].render(room - used - sep);
+      if (r === null || used + sep + bytes(r) > room) continue; // skipped; a smaller one may still fit
+      picked.push({ pos: shape.units[i].pos, text: r });
+      used += sep + bytes(r);
+    }
+    if (picked.length === 0) return "";
+    picked.sort((a, b) => a.pos - b.pos);
+    const body = picked.map((p) => p.text);
+    if (used + bytes(SEP) + bytes(shape.header) <= room) body.unshift(shape.header);
+    return body.join(SEP);
+  };
+  const digest = withStatus(pick, budget, status);
+  return digest === "" ? null : digest;
 }
 
 // ---------- JSON ----------

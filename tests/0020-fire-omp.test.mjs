@@ -51,7 +51,7 @@ describe("ADR-0020 fire, OMP host", { concurrency: CONC }, () => {
             const said = text(last.content);
             const call = said.includes("R67BIGREAD") ? ["read", { path: "big.txt" }]
               : said.includes("R67BIG") ? ["bash", { command: "seq 1 40000" }]
-              : said.includes("R61RUNNING") ? ["bash", { command: "seq 1 3000; sleep 15" }]
+              : said.includes("R61RUNNING") ? ["bash", { command: "seq 1 3000; sleep 15", timeout: 14 }] // omp 19 has no threshold setting: its foreground wait ends just before the timeout
               : said.includes("R67STATS") ? ["ctx_stats", {}]
               : ["read", { path: "small.txt" }];
             ch({ role: "assistant", content: null, tool_calls: [{ index: 0, id: "call_" + n, type: "function", function: { name: call[0], arguments: JSON.stringify(call[1]) } }] });

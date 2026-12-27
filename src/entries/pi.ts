@@ -326,6 +326,7 @@ export function hostExtension(pi: PiApi, host: PiHostId = "pi"): void {
       type: "tool_result", toolName: event.toolName, toolCallId: event.toolCallId, input: event.input,
       content: textOf(event.content), isError: event.isError === true,
       keep: excludedTools(pi, host).includes(str(event.toolName)), ...routed(),
+      ...(host === "omp" ? { details: event.details } : {}), // D-1661-OMP-STATUS-1: decodeOmp reads the bash state
     }, turn, ctx);
     if (out.stdout === "") return undefined;
     const patch: PiResultPatch = { content: [{ type: "text", text: out.stdout }] };

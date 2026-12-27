@@ -685,10 +685,14 @@ async function postReplace(ev: CanonicalHookEvent, row: AdapterRow, project: Pro
   // The search.mjs twin takes a source id; a spooled source (no id yet) keeps the ctx_search line alone.
   const pointer = handleLine + (caller.shell && ev.agent === RUN_WRAPPER_AGENT && sourceId !== null ? searchTwin(handle, wholeRead ? "" : intent, project) : "")
     + (persistedFile !== undefined && canRead ? PERSISTED_FILE_LINE(persistedFile) : "");
-  const digest = shapeDigest(text, rankQuery ?? intent, SHAPE_RETURN_BYTES); // D-M2-JSON-1
-  if (digest !== null) return { kind: "replace", output: replaceOutput(digest, pointer) };
-  const selected = selectChunksInMemory(chunks, intent, budget, label, rankQuery);
-  return { kind: "replace", output: selected.more !== null ? replaceOutput(selected.text, pointer) : selected.text };
+  const digest = shapeDigest(text, rankQuery ?? intent, SHAPE_RETURN_BYTES, result.status); // D-M2-JSON-1
+  const selected = digest !== null ? { text: digest, more: "" } : selectChunksInMemory(chunks, intent, budget, label, rankQuery, result.status);
+  const output = selected.more !== null ? replaceOutput(selected.text, pointer) : selected.text;
+  if (result.status === undefined || !caller.ctx || selected.text.includes(result.status)) return { kind: "replace", output };
+  // D-1661-OMP-STATUS-1: the preview has no room for the state (each line of the output is longer than the budget). The line
+  // that names the ordered read alone (D-1553-LONG-INTENT-1) is shorter by the query, and the state takes those bytes.
+  const stated = result.status + "\n" + REPLACE_HANDLE_LINE("", handle, result.bytes, row.toolNamePrefix);
+  return { kind: "replace", output: Buffer.byteLength(stated) <= Buffer.byteLength(output) ? stated : output };
 }
 
 type Caller = { ctx: boolean; shell: boolean; read: boolean };
