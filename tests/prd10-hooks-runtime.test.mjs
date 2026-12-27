@@ -4038,6 +4038,39 @@ describe("PRD-v2 section 10: saving on live payload shapes", () => {
     assert.ok(r !== undefined && Buffer.byteLength(r.content[0].text) < Buffer.byteLength(big) / 2, "pi local:// read is replaced");
   });
 
+  // #1662: omp loads a skill by `read skill://<name>` (omp docs/skills.md: skill://<name> is that skill's SKILL.md,
+  // skill://<name>/<path> a file in its dir, skill://<namespace>/<name> a namespaced skill). D-1404-SKILL-LOAD-1 and
+  // D-R48-OWN-FILE-1 let a loaded skill and an own SKILL.md through whole; the skill:// read got the pointer. On the omp
+  // row a skill:// read of a skill or a Markdown file in it now reaches the model whole; a script in the skill dir, a
+  // plain read and every Pi read keep the replace.
+  test("omp tool_result of a `read` of skill://<name> or a Markdown file in it reaches the model whole; scripts and plain reads still replace (#1662)", async (t) => {
+    const { repo, big } = sandbox(t);
+    const { handlers, ctx } = await ompHandlers(repo);
+    const read = (id, path) => handlers.tool_result({ type: "tool_result", toolCallId: id, toolName: "read", input: { path },
+      content: [{ type: "text", text: big }], isError: false, details: undefined }, ctx);
+    const replaced = [];
+    for (const p of ["skill://demo", "skill://team/demo", "skill://demo/SKILL.md", "skill://demo/references/check.md", "skill://demo/references/CHECK.MD"]) {
+      if ((await read("s-" + p, p)) !== undefined) replaced.push(p);
+    }
+    assert.deepEqual(replaced, [], "a skill:// read of a skill or its Markdown reaches the model whole");
+    for (const p of ["skill://demo/scripts/run.py", "skill://demo/data/table.csv", "notes.md", "docs/skill.md"]) {
+      const r = await read("k-" + p, p);
+      assert.ok(r !== undefined && Buffer.byteLength(r.content[0].text) < Buffer.byteLength(big) / 2, p + " is still replaced");
+    }
+  });
+
+  test("pi tool_result of a `read` of a skill:// path is still replaced: the rule is on the omp row only (#1662)", async (t) => {
+    const { repo, big } = sandbox(t);
+    const { hostExtension } = await import("../src/entries/pi.ts");
+    const handlers = {};
+    hostExtension({ on: (e, h) => { handlers[e] = h; }, registerTool: () => {} }, "pi");
+    const ctx = { cwd: repo, sessionManager: { getSessionId: () => "p1662" } };
+    await handlers.before_agent_start({ systemPrompt: ["base"] }, ctx);
+    const r = await handlers.tool_result({ type: "tool_result", toolCallId: "ps-1", toolName: "read", input: { path: "skill://demo" },
+      content: [{ type: "text", text: big }], isError: false, details: undefined }, ctx);
+    assert.ok(r !== undefined && Buffer.byteLength(r.content[0].text) < Buffer.byteLength(big) / 2, "pi skill:// read is replaced");
+  });
+
   // D-0027-LOSTBET-1 case b on the omp row (#1446): a ranged read written in the path (D-1392-OMP-RANGE-1) after a
   // replaced full read of the same file is a lost bet, the same as an offset/limit read. The next full read of that
   // file in the session passes whole up to OUTPUT_CAP. Repro on main 285ae98b and npm 2.2.6: it was replaced again.
