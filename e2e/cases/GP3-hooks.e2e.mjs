@@ -479,7 +479,7 @@ process.stdout.write(JSON.stringify({ loaded, out }));
   });
 
   test("[M7] GP3/omp-bash-status-shapes: a log digest keeps its rare line next to the state; long lines and an own notice in view cost no byte (#1661)", (t) => {
-    const command = { input: { command: "npm run build --workspaces" } };
+    const command = { input: { command: "npm test --workspaces --silent" } };
     const [log, logRun, wide, wideRun, shown] = ompStubs(t, [
       [LOG + "\n" + INCOMPLETE_NOTE, INCOMPLETE],
       [LOG + "\n" + RUNNING_NOTE, RUNNING],
