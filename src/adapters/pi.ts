@@ -2,7 +2,7 @@
 // object whose `type` is the call-site event name (`pi.on(<type>, ...)`), plus the handler argument fields.
 // decode/encode exist so handleHook stays one code path for every agent (ADR-0001 Decision 3).
 import { JOB_RUNNING_LINE, OUTPUT_INCOMPLETE_LINE, PI_ROLE, SHELL_TOOL } from "../core/contracts/constants.ts";
-import type { CanonicalEventName, CanonicalHookEvent, Decision, HookOutput, ToolResultInfo } from "../core/contracts/types.ts";
+import type { CanonicalEventName, CanonicalHookEvent, Decision, HookOutput, RunStatus, ToolResultInfo } from "../core/contracts/types.ts";
 
 export const TOOL_NAME_PREFIX = ""; // impl/10 §1.3: Pi registers ctx_* under their bare names
 
@@ -53,12 +53,15 @@ export function decodeOmp(raw: unknown): CanonicalHookEvent {
 }
 
 /** D-1661-OMP-STATUS-1 (#1661): the state OMP's bash keeps in `details` (BashToolDetails, omp v19.8.14 tools/bash.ts:1461-1477
- *  and 1596-1598). The model gets the text only, and a replace cuts OMP's notice at its end. Fields only, never the text. */
-function ompBashStatus(details: unknown): string | undefined {
+ *  and 1596-1598). The model gets the text only, and a replace may cut OMP's notice in it. The state comes from the fields;
+ *  `seen` is how OMP 19 and OMP 18 word it (tools/details/bash.ts formatBackgroundNotice, formatOutputIncompleteNotice). */
+function ompBashStatus(details: unknown): RunStatus | undefined {
   const d = record(details);
   const job = record(d.async);
-  if (job.state === "running" && typeof job.jobId === "string" && job.jobId !== "") return JOB_RUNNING_LINE(job.jobId);
-  return d.outputIncomplete === true ? OUTPUT_INCOMPLETE_LINE : undefined;
+  if (job.state === "running" && typeof job.jobId === "string" && job.jobId !== "") {
+    return { line: JOB_RUNNING_LINE(job.jobId), seen: ["ackgrounded as " + job.jobId, "ackgrounded as job " + job.jobId] };
+  }
+  return d.outputIncomplete === true ? { line: OUTPUT_INCOMPLETE_LINE, seen: [OUTPUT_INCOMPLETE_LINE] } : undefined;
 }
 
 export function decode(raw: unknown): CanonicalHookEvent {

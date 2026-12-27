@@ -581,26 +581,6 @@ describe("PRD-v2 section 8: stage 1 (concurrent)", { concurrency: CONC }, () => 
         assert.ok(d !== null && d.includes("78: node n77 status degraded"), String(d));
       });
 
-      test("[#1661] D-1661-OMP-STATUS-1: a state line never makes a preview longer, and it shows whenever the preview is as long as the line", () => {
-        let seed = 1661;
-        const rnd = (n) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
-        let shown = 0;
-        for (let k = 0; k < 400; k++) {
-          const status = "running: job " + "j".repeat(1 + rnd(30));
-          const text = k % 2 === 0 ? log(20 + rnd(300), rnd(20)) : Array.from({ length: 5 + rnd(60) }, () => "wörd ".repeat(rnd(40))).join("\n") + "\n";
-          const budget = rnd(260);
-          const chunks = chunkText(text, "text", 48);
-          for (const pick of [(st) => shapeDigest(text, "FAIL case", budget, st) ?? "", (st) => selectChunksInMemory(chunks, "FAIL case", budget, "l", undefined, st).text]) {
-            const plain = pick(undefined);
-            const stated = pick(status);
-            assert.ok(Buffer.byteLength(stated) <= Buffer.byteLength(plain), `${stated}\n--- against\n${plain}`);
-            assert.equal(stated.split("\n").at(-1) === status, Buffer.byteLength(plain) >= Buffer.byteLength(status), stated);
-            if (stated.endsWith(status)) shown++;
-          }
-        }
-        assert.ok(shown > 200, "the state showed in " + shown + " previews");
-      });
-
       test("lines: no named rare unit, free text, or too few lines -> null (BM25 path)", () => {
         assert.equal(shapeDigest(log(500, 321), "zebra", 96), null);
         assert.equal(shapeDigest(log(10, 3), "FAIL", 96), null);

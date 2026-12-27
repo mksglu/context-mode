@@ -9,6 +9,8 @@ import { tmpdir } from "node:os";
 import path, { dirname, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { handleHook } from "../src/core/hooks/dispatch.ts";
+import { withStatus } from "../src/core/hooks/run-status.ts";
+import { JOB_RUNNING_LINE, SHORT_HANDLE_LINES } from "../src/core/contracts/constants.ts";
 import { ctxSearch } from "../src/core/tools/search.ts";
 import { ctxStats } from "../src/core/tools/stats.ts";
 import { ctxResume } from "../src/core/tools/resume.ts";
@@ -4011,6 +4013,29 @@ describe("PRD-v2 section 10: saving on live payload shapes", () => {
   // #1444: omp spills a long bash output to its own artifact store and tells the model to `read local://N.log` for the
   // full text; omp pages that read at 300 lines itself. That host read reaches the model whole on the omp row only
   // (like D-R48-OWN-FILE-1 and D-1404-SKILL-LOAD-1); the bash call that wrote the spill still gets the pointer.
+  test("[#1661] D-1661-OMP-STATUS-1: withStatus never makes a preview longer, never drops an output line and shows the state at most once", () => {
+    let seed = 1661;
+    const rnd = (n) => Math.floor((seed = (seed * 48271) % 2147483647) / 2147483647 * n);
+    let shown = 0;
+    for (let k = 0; k < 2000; k++) {
+      const id = "job-" + "x".repeat(rnd(28));
+      const status = { line: JOB_RUNNING_LINE(id), seen: ["ackgrounded as " + id, "ackgrounded as job " + id] };
+      const notice = rnd(4) === 0 ? ["[backgrounded as " + id + ", deadline 300s total]"] : [];
+      const lines = [...Array.from({ length: rnd(5) }, () => ["", "same line", "wörd " + rnd(9), "ERROR " + "e".repeat(rnd(60))][rnd(4)]), ...notice].join("\n");
+      const [intent, asked] = ["c".repeat(1 + rnd(300)), rnd(2) === 0 ? "" : "asked words"];
+      const pointer = REPLACE_HANDLE_LINE(intent, "s1", 9000, "", asked);
+      const preview = (rnd(2) === 0 ? "400 lines, 1 rare:\n" : "") + (lines === "" ? "" : lines + "\n") + pointer;
+      const out = withStatus(preview, lines, status, [pointer, ...SHORT_HANDLE_LINES(intent, "s1", 9000, "", asked)]);
+      const got = out.split("\n");
+      assert.ok(Buffer.byteLength(out) <= Buffer.byteLength(preview), out + "\n--- against\n" + preview);
+      for (const line of lines.split("\n")) if (line !== "") assert.ok(got.includes(line), "lost " + line + "\n" + out);
+      if (notice.length > 0) assert.equal(out, preview, "OMP's own notice is in view");
+      else if (out !== preview) { shown++; assert.equal(got.filter((l) => l === status.line).length, 1, out); }
+      assert.ok(got.at(-1).startsWith("Cut") && got.at(-1).includes("ctx_search({queries:["), out);
+    }
+    assert.ok(shown > 1000, "the state showed in " + shown + " previews");
+  });
+
   test("omp tool_result of a `read` of its own local:// spill reaches the model whole; bash still replaces (#1444)", async (t) => {
     const { repo, big } = sandbox(t);
     const { handlers, ctx } = await ompHandlers(repo);

@@ -7,7 +7,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { AGENT_IDS, type AgentId } from "../contracts/agents.ts";
 import {
   COMPACTED_META_PREFIX, COMPACT_POINTER_LINE, OUTPUT_CAP, COMPACT_STATE_KEY, DECISION_OPTION_KEY, DECISION_SOURCE, DECISION_TOOL, EDIT_PATH_KEYS, EDIT_TOOLS, EXIT_CODE_LINE_PREFIX,
-  AGENT_FILE_EXT, OWN_TOOL_PREFIX, MCP_SERVER_TOOL_PREFIX, PLUGIN_CALL_ID_PREFIX, prefixToolNames, MAX_CHUNK_BYTES, REPLACE_CHUNK_BYTES, REPLACE_HANDLE_LINE, REPLACE_READ_LINE, REPLACE_RETURN_BYTES, REPLACE_TRIGGER_BYTES, RANGE_READ_TOOLS, READ_PATH_KEYS, SKILL_LOAD_TOOLS, READ_RANGE_KEYS, SHAPE_RETURN_BYTES, PARSE_ERROR_DENY_LINE, PENDING_COMPACT_FLAG, PENDING_COMPACT_KEY,
+  AGENT_FILE_EXT, OWN_TOOL_PREFIX, MCP_SERVER_TOOL_PREFIX, PLUGIN_CALL_ID_PREFIX, prefixToolNames, MAX_CHUNK_BYTES, REPLACE_CHUNK_BYTES, REPLACE_HANDLE_LINE, REPLACE_READ_LINE, SHORT_HANDLE_LINES, REPLACE_RETURN_BYTES, REPLACE_TRIGGER_BYTES, RANGE_READ_TOOLS, READ_PATH_KEYS, SKILL_LOAD_TOOLS, READ_RANGE_KEYS, SHAPE_RETURN_BYTES, PARSE_ERROR_DENY_LINE, PENDING_COMPACT_FLAG, PENDING_COMPACT_KEY,
   PENDING_COMPACT_META_PREFIX, POLICY_UNREADABLE_LINE, RECALL_KEY, RECALL_MAX_ROWS, RECALL_SEEN_META_PREFIX, HOOK_TIMEOUT_MS, RECALL_RANK_MARGIN_MS, RECALL_RANK_START_MS, RECALL_UNIT_CANDIDATES, RECALL_UNITS_SEEN_META_PREFIX, RESUME_HINT, RESUME_HINT_KEY, RUN_WRAPPER_FILE,
   RUN_WRAPPER_AGENT, RUN_WRAPPER_NODE, PERSISTED_FILE_LINE, SEARCH_TWIN_LINE, SEARCH_WRAPPER_FILE, SUBAGENT_HANDLE_LINE, ECHO_MAX_BYTES, SHELL_TOOL, SOURCE_LABEL_MAX_CHARS, SUBAGENT_SOURCE_PREFIX, SYNC_INDEX_MAX_BYTES, TOOL_PREFIX_SLOT,
   USER_DENY_REASON_PREFIX, HOST_MESSAGE_TAGS, HOST_PID_ENV,
@@ -37,7 +37,8 @@ import { renderState } from "../compaction/render.ts";
 import { pickRecall } from "../compaction/recall.ts";
 import { chunkText } from "../index/chunk.ts";
 import { moreLine, selectChunksInMemory } from "../index/select.ts";
-import { shapeDigest } from "../index/shape.ts";
+import { shapeParts } from "../index/shape.ts";
+import { withStatus } from "./run-status.ts";
 import { appendDetached } from "./detached.ts";
 import { answered, beginHookRun, drain, hookDb, hookRun, indexAfterAnswer, readSeen, writeDetached, writeOrSpool, type SpoolOp } from "./spool.ts";
 import { askedWords } from "./handle-query.ts";
@@ -685,14 +686,12 @@ async function postReplace(ev: CanonicalHookEvent, row: AdapterRow, project: Pro
   // The search.mjs twin takes a source id; a spooled source (no id yet) keeps the ctx_search line alone.
   const pointer = handleLine + (caller.shell && ev.agent === RUN_WRAPPER_AGENT && sourceId !== null ? searchTwin(handle, wholeRead ? "" : intent, project) : "")
     + (persistedFile !== undefined && canRead ? PERSISTED_FILE_LINE(persistedFile) : "");
-  const digest = shapeDigest(text, rankQuery ?? intent, SHAPE_RETURN_BYTES, result.status); // D-M2-JSON-1
-  const selected = digest !== null ? { text: digest, more: "" } : selectChunksInMemory(chunks, intent, budget, label, rankQuery, result.status);
-  const output = selected.more !== null ? replaceOutput(selected.text, pointer) : selected.text;
-  if (result.status === undefined || !caller.ctx || selected.text.includes(result.status)) return { kind: "replace", output };
-  // D-1661-OMP-STATUS-1: the preview has no room for the state (each line of the output is longer than the budget). The line
-  // that names the ordered read alone (D-1553-LONG-INTENT-1) is shorter by the query, and the state takes those bytes.
-  const stated = result.status + "\n" + REPLACE_HANDLE_LINE("", handle, result.bytes, row.toolNamePrefix);
-  return { kind: "replace", output: Buffer.byteLength(stated) <= Buffer.byteLength(output) ? stated : output };
+  const digest = shapeParts(text, rankQuery ?? intent, SHAPE_RETURN_BYTES); // D-M2-JSON-1
+  const selected = digest !== null ? { text: digest.units, more: "" } : selectChunksInMemory(chunks, intent, budget, label, rankQuery);
+  const output = selected.more !== null ? replaceOutput((digest?.header ?? "") + selected.text, pointer) : selected.text;
+  if (result.status === undefined || !caller.ctx) return { kind: "replace", output };
+  const pointers = [handleLine, ...SHORT_HANDLE_LINES(intent, handle, result.bytes, row.toolNamePrefix, asked)];
+  return { kind: "replace", output: withStatus(output, selected.text, result.status, pointers) };
 }
 
 type Caller = { ctx: boolean; shell: boolean; read: boolean };

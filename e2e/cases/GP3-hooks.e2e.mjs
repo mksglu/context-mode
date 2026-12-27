@@ -458,7 +458,7 @@ process.stdout.write(JSON.stringify({ loaded, out }));
     const lines = stub.split("\n");
     assert.equal(lines.at(-2), line, `${what}: the line above the pointer\n${stub}`);
     assert.ok(lines.at(-1).startsWith("Cut, ") && lines.at(-1).includes("ctx_search("), `${what}: the pointer stays\n${stub}`);
-    assert.ok(Buffer.byteLength(stub) <= Buffer.byteLength(plain), `${what}: ${Buffer.byteLength(stub)} B against ${Buffer.byteLength(plain)} B with no state\n${stub}`);
+    assert.ok(Buffer.byteLength(sameId(stub)) <= Buffer.byteLength(sameId(plain)), `${what}: ${Buffer.byteLength(stub)} B against ${Buffer.byteLength(plain)} B with no state\n${stub}`);
   }
 
   test("[M7] GP3/omp-bash-status-incomplete: a replaced bash output OMP marks incomplete says so, exit 0 or not, in no more bytes; the stored text is whole (#1661)", (t) => {
@@ -509,25 +509,24 @@ process.stdout.write(JSON.stringify({ loaded, out }));
     for (const [name, text, rare] of [["log", LOG, LOG_ERROR], ["npm", NPM, "npm ERR! build failed"], ["plain", PLAIN, "check build result"], ["wide", WIDE, ""]]) {
       for (const [command, id19] of [["check build", "check-build-2"], ["npm test --silent", "npm-test"], ["ls", "ls-1"], ["check build", "demo-811"], [LONG, "npm-lint-step"]]) {
         for (const [host, id, note] of [["omp 19", id19, note19(id19)], ["omp 18", "bg_1", note18("bg_1")]]) {
-          runs.push({ what: `${name}, ${command.slice(0, 20)}, ${host} ${id}`, rare, id, name, command, args: [text + "\n" + note, job(id), { input: { command } }] });
+          runs.push({ what: `${name}, ${command.slice(0, 20)}, ${host} ${id}`, rare, id, args: [text + "\n" + note, job(id), { input: { command } }] });
         }
       }
-      runs.push({ what: `${name}, incomplete`, rare, name, args: [text + "\n" + INCOMPLETE_NOTE, INCOMPLETE] });
-      runs.push({ what: `${name}, incomplete at the head`, rare, name, args: [INCOMPLETE_NOTE + "\n" + text, INCOMPLETE] });
+      runs.push({ what: `${name}, incomplete`, rare, args: [text + "\n" + INCOMPLETE_NOTE, INCOMPLETE] });
+      runs.push({ what: `${name}, incomplete at the head`, rare, args: [INCOMPLETE_NOTE + "\n" + text, INCOMPLETE] });
     }
     ompStubs(t, runs.map((r) => r.args)).forEach(({ stub, plain }, i) => {
-      const { what, rare, id, name, command } = runs[i];
+      const { what, rare, id } = runs[i];
       const shown = `${what}\n--- plain\n${plain}\n--- with the state\n${stub}`;
       const lines = stub.split("\n");
       for (const line of plain.split("\n").slice(0, -1)) {
         if (line !== "" && !line.endsWith(" rare:")) assert.ok(lines.includes(line), `lost ${JSON.stringify(line)}: ${shown}`);
       }
       if (plain.includes(rare)) assert.ok(stub.includes(rare), shown);
-      assert.ok(Buffer.byteLength(stub) <= Buffer.byteLength(plain), "longer: " + shown);
+      assert.ok(Buffer.byteLength(sameId(stub)) <= Buffer.byteLength(sameId(plain)), "longer: " + shown);
       const states = lines.filter((l) => (id === undefined ? l.includes("output incomplete") : l.includes(id) && (l.startsWith("running: job ") || l.includes("ackgrounded as "))));
-      if (name === "wide" && command === LONG) return assert.ok(states.length <= 1, shown); // no line fits and the query is not echoed: no bytes to give
       assert.equal(states.length, 1, `the state shows ${states.length} times: ${shown}`);
-      assert.ok(lines.at(-1).startsWith("Cut, ") && lines.at(-1).includes("ctx_search({queries:["), shown);
+      assert.ok(/^Cut(, \d+ B)?\. Call ctx_search\(\{queries:\[/.test(lines.at(-1)), shown);
     });
   });
 
