@@ -200,6 +200,58 @@ describe("ADR-0010 doctor D3, D4, D5b: host config, double fire, v1 leftovers", 
     assert.equal(d3.detail, "wrong: hook entries");
   });
 
+  // #1664 D-1664-COPILOT-MARKET-D3-1: `copilot plugin install context-mode@context-mode` (Copilot CLI 1.0.129, a git
+  // marketplace in a temp HOME) writes no mcp-config.json and no hooks/context-mode.json. It copies the plugin to
+  // <COPILOT_HOME or ~/.copilot>/installed-plugins/<marketplace>/context-mode and records it in config.json (JSONC, two
+  // comment lines first) as installedPlugins[{ name, marketplace, cache_path, enabled }]; `copilot plugin disable` sets
+  // enabled false. Copilot loads the server and hooks from the copy's .github/plugin/{plugin,hooks}.json (D-1646-COPILOT-MARKET-1).
+  function copilotMarket(home, opts = {}) {
+    const copilotDir = opts.copilotDir ?? path.join(home, ".copilot");
+    const out = path.join(home, "release");
+    generateManifests(out);
+    const dir = path.join(copilotDir, "installed-plugins", "context-mode", "context-mode");
+    mkdirSync(dir, { recursive: true });
+    cpSync(path.join(out, ".github"), path.join(dir, ".github"), { recursive: true });
+    if (opts.edit !== undefined) opts.edit(path.join(dir, ".github", "plugin"));
+    const record = { name: "context-mode", marketplace: "context-mode", version: "2.2.25", installed_at: "2026-12-27T13:05:09.951463009Z",
+      cache_path: dir, installed_source: { source: "github", repo: "mksglu/context-mode" }, enabled: opts.enabled ?? true };
+    put(path.join(copilotDir, "config.json"), "// User settings belong in settings.json.\n// This file is managed automatically.\n"
+      + JSON.stringify({ installedPlugins: [{ name: "other", marketplace: "m", cache_path: path.join(copilotDir, "x"), enabled: true }, record] }, null, 2));
+    return { row: getAdapter("copilot-cli"), dir };
+  }
+
+  test("[#1664] D3 copilot-cli Marketplace install: the plugin's own MCP server and hooks PASS, under COPILOT_HOME too; disabled, or a manifest for another agent, stays wrong", (t) => {
+    const home = tmp(t);
+    const env = { HOME: home, USERPROFILE: home };
+    const { row } = copilotMarket(home);
+    const d3 = checkHostConfig(row, env, home);
+    assert.deepEqual([d3.status, d3.detail], ["PASS", "ok"], "reporter: 'wrong: MCP entry, hook entries'");
+    const moved = tmp(t);
+    copilotMarket(moved, { copilotDir: path.join(moved, "copilot-home") });
+    assert.equal(checkHostConfig(row, { HOME: moved, USERPROFILE: moved, COPILOT_HOME: path.join(moved, "copilot-home") }, moved).status, "PASS");
+    const off = tmp(t);
+    copilotMarket(off, { enabled: false });
+    assert.equal(checkHostConfig(row, { HOME: off, USERPROFILE: off }, off).detail, "wrong: MCP entry, hook entries");
+    const other = tmp(t);
+    copilotMarket(other, { edit: editJson("plugin.json", (v) => { v.mcpServers["context-mode"].args[2] = "claude-code"; }) });
+    assert.equal(checkHostConfig(row, { HOME: other, USERPROFILE: other }, other).detail, "wrong: MCP entry");
+    const hooks = tmp(t);
+    copilotMarket(hooks, { edit: editJson("hooks.json", (v) => { delete v.hooks.preToolUse; }) });
+    assert.equal(checkHostConfig(row, { HOME: hooks, USERPROFILE: hooks }, hooks).detail, "wrong: hook entries");
+  });
+
+  // #1665 D-1664-COPILOT-MARKET-D3-1: ctx_upgrade step 0 read the setup copy only (~/.context-mode/plugins/copilot-cli/current),
+  // so a Marketplace install showed "plugin root | not found | <the copy that runs>". The enabled record names the copy.
+  test("[#1665] loadedPluginRoot copilot-cli: the enabled Marketplace record's copy when setup made no copy; none when disabled", async (t) => {
+    const { loadedPluginRoot } = await import("../src/core/ops/plugin-root.ts");
+    const home = tmp(t);
+    const { row, dir } = copilotMarket(home);
+    assert.equal(loadedPluginRoot(row, { HOME: home, USERPROFILE: home }), realpathSync(dir));
+    const off = tmp(t);
+    copilotMarket(off, { enabled: false });
+    assert.throws(() => loadedPluginRoot(row, { HOME: off, USERPROFILE: off }), /PLUGIN_ROOT_MISSING|plugin root/i);
+  });
+
   test("[M5] doctor-config/D3-wrong-matcher-names-hook-entries", (t) => {
     const home = tmp(t);
     const row = codexInstall(home, { matcher: "Bash" });
@@ -2977,6 +3029,21 @@ describe("ADR-0010 ctx_upgrade tool", { concurrency: CONC }, () => {
     assert.equal(hostUpdateCommand("codex", {}, "linux", undefined, npm), "npm i -g context-mode && context-mode setup --agents codex");
     assert.equal(hostUpdateCommand("zcode", {}), "zcode plugins update context-mode@context-mode", "no bundle dir: the documented plugin route");
     assert.equal(hostUpdateCommand("gemini", {}, "linux", undefined, npm), "gemini extensions update context-mode", "other agents unchanged");
+  });
+
+  // #1665 D-1664-COPILOT-MARKET-D3-1: Copilot CLI keeps a Marketplace plugin in <copilot dir>/installed-plugins/<marketplace>/<plugin>
+  // (1.0.129 live; a direct install's marketplace dir is _direct). That copy updates with Copilot's own verbs (`copilot plugin
+  // marketplace update [name]`, `copilot plugin update <plugin>@<marketplace>`, 1.0.129 --help); npm + setup would add the
+  // standalone MCP entry and hooks beside the plugin.
+  test("[#1665] hostUpdateCommand: a Copilot CLI Marketplace bundle gets Copilot's marketplace and plugin update; an npm bundle keeps npm and setup", (t) => {
+    const home = tmp(t);
+    const market = path.join(home, ".copilot", "installed-plugins", "context-mode", "context-mode");
+    const npm = path.join(home, ".npm-global", "lib", "node_modules", "context-mode");
+    assert.equal(hostUpdateCommand("copilot-cli", {}, "linux", undefined, market), "copilot plugin marketplace update context-mode && copilot plugin update context-mode@context-mode");
+    assert.equal(hostUpdateCommand("copilot-cli", {}, "linux", undefined, npm), "npm i -g context-mode && context-mode setup --agents copilot-cli");
+    assert.equal(hostUpdateCommand("copilot-cli", {}, "linux", undefined, path.join(home, ".copilot", "installed-plugins", "_direct", "mksglu--context-mode")),
+      "npm i -g context-mode && context-mode setup --agents copilot-cli", "a direct install is not the marketplace route");
+    assert.equal(hostUpdateCommand("copilot-cli", {}), C.UPGRADE_HOST_COMMAND["copilot-cli"], "no bundle dir: the documented setup route");
   });
 
   test("[#1598] [#1599] ctx_upgrade and doctor D1 name the update for the bundle that runs (here the repo, the npm route)", async (t) => {
