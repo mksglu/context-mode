@@ -246,7 +246,7 @@ describe("ADR-0010 doctor D3, D4, D5b: host config, double fire, v1 leftovers", 
     const { loadedPluginRoot } = await import("../src/core/ops/plugin-root.ts");
     const home = tmp(t);
     const { row, dir } = copilotMarket(home);
-    assert.equal(loadedPluginRoot(row, { HOME: home, USERPROFILE: home }), realpathSync(dir));
+    assert.equal(loadedPluginRoot(row, { HOME: home, USERPROFILE: home }), realpathSync.native(dir)); // the root's own realpath (Windows: long names)
     const off = tmp(t);
     copilotMarket(off, { enabled: false });
     assert.throws(() => loadedPluginRoot(row, { HOME: off, USERPROFILE: off }), /PLUGIN_ROOT_MISSING|plugin root/i);
