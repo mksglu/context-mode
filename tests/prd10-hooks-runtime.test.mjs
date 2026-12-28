@@ -556,6 +556,36 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
     assert.deepEqual(got, { omp: true, pi: true, opencode: true }, "each pointer names the ordered read of the stored file");
   });
 
+  // #1668: an OpenCode websearch has only `query` in its args (opencode.ai/docs/tools), so the intent fell back to the tool
+  // name "websearch": the handle query was ["websearch", <prompt words>] and the preview was ranked by the last prompt, not
+  // by what was searched. `query` now sits in the intent list after url (D-M7-RR-3, D-1445-READ-QUERY-1).
+  test("[#1668] an opencode websearch replace takes its query as the intent: the handle query and the preview follow it", async () => {
+    await handleHook("opencode", { type: "prompt", sessionID: "s-1668", directory: repo, message: "network id working now" }, env);
+    const text = Array.from({ length: 200 }, (_, k) => k === 120 ? "OpenWrt Archer C6 v3.20 support firmware: supported since 23.05"
+      : "Installed on 4 devices, network id working now, item " + k + " lorem ipsum dolor").join("\n");
+    const out = await handleHook("opencode", { type: "execute.after", sessionID: "s-1668", directory: repo, tool: "websearch",
+      args: { query: "OpenWrt TP-Link Archer C6 v3.20 support firmware" }, callID: "c-1668", output: text }, env);
+    assert.ok(out.stdout.includes('ctx_search({queries:["OpenWrt TP-Link Archer C6 v3.20 support firmware"'), out.stdout.slice(-300));
+    assert.ok(!out.stdout.includes('"websearch"'), "the tool name is not the query");
+    assert.ok(out.stdout.includes("OpenWrt Archer C6 v3.20 support firmware: supported since 23.05"), "the preview holds the searched line");
+    assert.ok(Buffer.byteLength(out.stdout) < Buffer.byteLength(text), "savings stay");
+  });
+
+  // #1667 (D-HA-GEMINI-HINT-1): the second handle query took any prompt word the output holds, so it read
+  // "an configurations it" or "3 4 5". ctx_search drops stopwords (D-SEARCH-2) and a one-character prefix term matches
+  // almost every line, so those words named nothing. The hint keeps the words ctx_search ranks by.
+  test("[#1667] the prompt words of a handle query drop stopwords and one-character words; none left keeps the plain line", async () => {
+    const { askedWords } = await import("../src/core/hooks/handle-query.ts");
+    const text = Array.from({ length: 50 }, (_, k) => "row " + k + " 3 4 5 it s or an of the configurations value").join("\n");
+    assert.equal(askedWords("cat cfg.txt", "why is it s 3 4 5 or an configurations of the message corrupt", text), "configurations");
+    assert.equal(askedWords("cat cfg.txt", "is it 3 or 4 of the s", text), "", "only stopwords and one-character words: no second query");
+    assert.equal(askedWords("cat cfg.txt", "find the 404 on row 17", "GET /x 404\nrow 17 ok\n"), "17 404 row", "digit words of two or more characters stay");
+    await handleHook("opencode", { type: "prompt", sessionID: "s-1667", directory: repo, message: "why is it s 3 4 5 or an of the message" }, env);
+    const out = await handleHook("opencode", { type: "execute.after", sessionID: "s-1667", directory: repo, tool: "bash",
+      args: { command: "cat cfg.txt" }, callID: "c-1667", output: Array.from({ length: 300 }, (_, k) => "row " + k + " 3 4 5 it s or an of the value " + "x".repeat(20)).join("\n") }, env);
+    assert.ok(out.stdout.includes('ctx_search({queries:["cat cfg.txt"], source:'), "no noise words in the handle query: " + out.stdout.slice(-200));
+  });
+
   // D-R41-READ-OFFSET-1 (#1314, joucarvalho): "Read with offset/limit over 4 KB comes back as a 96 B ctx_search pointer".
   // A bounded Read is the user's own small window: the host's result reaches the model whole. A full Read still replaces.
   test("D-R41-READ-OFFSET-1: a Read with offset or limit over REPLACE_TRIGGER_BYTES is never replaced (#1314)", async () => {
