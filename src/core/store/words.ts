@@ -4,6 +4,18 @@
 // every other code point separates. blankTokens (trigram query): NUL and the JS whitespace set separate;
 // punctuation stays inside a token, as it did with the old whitespace split.
 
+// D-SEARCH-2: common English words that carry no search signal (v1 src/store.ts STOPWORDS, general part).
+// Shared by search (fts.ts) and the replace handle hint (hooks/handle-query.ts, #1667).
+export const STOPWORDS: ReadonlySet<string> = new Set([
+  "a", "an", "the", "and", "or", "of", "to", "in", "on", "at", "by", "is", "be", "it", "as", "do", "i",
+  "for", "are", "but", "not", "you", "all", "can", "had", "her", "was", "one", "our", "out", "has", "his",
+  "how", "its", "may", "who", "did", "get", "got", "let", "she", "too", "will", "with", "this", "that",
+  "from", "they", "been", "have", "some", "them", "than", "each", "into", "your", "could", "would",
+  "about", "which", "their", "there", "other", "should", "also", "very", "when", "what", "then", "these",
+  "those", "being", "does", "both", "while", "where", "here", "were", "much", "any", "my", "me", "we",
+]);
+
+
 // Unicode 17.0 letters and digits (\p{L}, \p{N}) at or above U+0080: flat [lo, hi] pairs, ascending.
 // ASCII is checked in isWordChar. Generated once by a loop over /[\p{L}\p{N}]/u; the test checks every code point.
 // #1618 D-1618-WORD-TABLE-UNICODE-1: the table is fixed, so a token is the same on every runtime. A runtime with newer

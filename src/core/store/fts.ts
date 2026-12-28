@@ -13,7 +13,7 @@ import { withWrite } from "./db.ts";
 import { noteBet } from "./lost-bet.ts";
 import { FTS_TOKENIZE } from "./schema.ts";
 import { buildSnippet, snippetTerms } from "./snippet.ts";
-import { blankTokens, isCjkLetter } from "./words.ts";
+import { blankTokens, isCjkLetter, STOPWORDS } from "./words.ts";
 
 // The DB owns sources.id (AUTOINCREMENT, D-M1-4, D-M2-1).
 const INSERT_SOURCE = `
@@ -343,16 +343,7 @@ function toMatchAny(q: string): string {
   return [...terms].join(" OR ");
 }
 
-// D-SEARCH-2: common English words that carry no search signal (v1 src/store.ts STOPWORDS, general part).
-// A query made only of stopwords keeps all its words.
-const STOPWORDS: ReadonlySet<string> = new Set([
-  "a", "an", "the", "and", "or", "of", "to", "in", "on", "at", "by", "is", "be", "it", "as", "do", "i",
-  "for", "are", "but", "not", "you", "all", "can", "had", "her", "was", "one", "our", "out", "has", "his",
-  "how", "its", "may", "who", "did", "get", "got", "let", "she", "too", "will", "with", "this", "that",
-  "from", "they", "been", "have", "some", "them", "than", "each", "into", "your", "could", "would",
-  "about", "which", "their", "there", "other", "should", "also", "very", "when", "what", "then", "these",
-  "those", "being", "does", "both", "while", "where", "here", "were", "much", "any", "my", "me", "we",
-]);
+// D-SEARCH-2: STOPWORDS (words.ts) carry no search signal. A query made only of stopwords keeps all its words.
 
 // D-SEARCH-2: the quoted prefix terms of a search query, stopwords dropped (all kept if all are stopwords).
 function searchTerms(q: string): string[] {

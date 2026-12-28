@@ -621,7 +621,8 @@ async function postReplace(ev: CanonicalHookEvent, row: AdapterRow, project: Pro
   // D-CC-POINTER-2 (#1358): an MCP input has none of them, so the tool name is the last field.
   // D-1445-READ-QUERY-1 (#1445): a Pi, OMP or OpenCode read names its file under READ_PATH_KEYS (path, filePath),
   // and OMP gives its intent in `i`: both come before the tool name, so the query is the file, not "read".
-  const intent = [tool.input.description, tool.input.command, tool.input.file_path, tool.input.pattern, tool.input.url,
+  // #1668: an OpenCode (or Claude Code) websearch names what it searched only in `query`.
+  const intent = [tool.input.description, tool.input.command, tool.input.file_path, tool.input.pattern, tool.input.url, tool.input.query,
     ...READ_PATH_KEYS.map((k) => tool.input[k]), tool.input.i, tool.name]
     .map(str).find((v) => v.trim() !== "") ?? tool.canonicalName;
   // One chunk pass for both forms (D-M7-FT-2): the stored chunks and the selected chunks are the same
