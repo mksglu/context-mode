@@ -2,6 +2,6 @@
   "timeoutProp": {
     "type": "integer",
     "exclusiveMinimum": 0,
-    "maximum": 600000
+    "maximum": 2147483647
   }
 }

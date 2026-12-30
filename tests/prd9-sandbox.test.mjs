@@ -276,7 +276,7 @@ describe("PRD-v2 section 9: ctx_execute", { concurrency: CONC }, () => {
 
   // #1612 D-1612-BG-TIMEOUT-1: a background run got no lifecycle after the handoff, so timeoutMs bounded only the
   // launcher's start. An explicit timeoutMs now bounds the background tree (the group the reply's pid leads); without
-  // it the tree runs until it ends, as before (background is the way past EXEC_TIMEOUT_MS: the TIMEOUT fix line).
+  // it the tree runs until it ends, as before (a dev server has no bound).
   test("[#1612] D-1612-BG-TIMEOUT-1: background with timeoutMs ends its tree at the bound; without timeoutMs it keeps running", async () => {
     if (process.platform === "win32") return;
     const root = mkdtempSync(join(tmpdir(), "cm-bg1612-"));
@@ -474,7 +474,7 @@ describe("PRD-v2 section 9: ctx_execute", { concurrency: CONC }, () => {
     if (process.platform === "win32") return;
     const parsed = ctxExecuteSchema.parse({ language: "shell", code: "true" });
     assert.equal(parsed.timeoutMs, undefined); // no zod .default(): the only server timer is EXEC_TIMEOUT_MS
-    assert.equal(ctxExecuteSchema.safeParse({ language: "shell", code: "true", timeoutMs: C.EXEC_TIMEOUT_MS + 1 }).success, false);
+    assert.equal(ctxExecuteSchema.safeParse({ language: "shell", code: "true", timeoutMs: C.EXEC_TIMEOUT_MAX_MS + 1 }).success, false); // D-1669-EXEC-CEILING-1
     const root = tmpRoot("nodef");
     try {
       const out = await ctxExecute.handler({ language: "shell", code: "sleep 3; echo done-xyz" }, ctxFor(root));

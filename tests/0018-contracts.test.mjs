@@ -51,7 +51,7 @@ describe("ADR-0018: contracts (concurrent)", { concurrency: CONC }, () => {
     test("constants carry the impl/00 §3.2 values", () => {
       const want = {
         SERVER_KEY: "context-mode", OUTPUT_CAP: 16384, STATE_BUDGET: 2048, RESUME_CAP: 2048, REPORT_CAP: 4096,
-        POINTER_MIN: 640, MAX_CANDIDATES: 85, DECAY_HALF_LIFE_TURNS: 4, EXEC_TIMEOUT_MS: 600000, KILL_GRACE_MS: 1000,
+        POINTER_MIN: 640, MAX_CANDIDATES: 85, DECAY_HALF_LIFE_TURNS: 4, EXEC_TIMEOUT_MS: 600000, EXEC_TIMEOUT_MAX_MS: 2147483647, KILL_GRACE_MS: 1000,
         DB_TIMEOUT_MS: 5000, INDEX_WRITE_CHUNK: 1048576, INSTRUCTIONS_CAP: 2048, DESCRIPTION_CAP: 1024, SURFACE_CAP: 8000,
         HOOK_P95_MS: 40, HOOK_CPU_OVER_NODE_MS: 20, HOOK_COMBINED_P95_MS: 60, READ_MAX_LINES: 200,
         SYNC_INDEX_MAX_BYTES: 65536, RATIO_SECTION_DECAY: 0.7, MAX_CANDIDATES_TOTAL: 340, SEARCH_PAGE_SIZE: 20,
@@ -114,7 +114,7 @@ describe("ADR-0018: contracts (concurrent)", { concurrency: CONC }, () => {
       DB_GONE: "context.db is gone and its WAL file is still in place. Fix: run ctx_doctor once; it keeps the WAL file in a dated folder and starts a new index.",
       NO_PROJECT: "Project source spawn-cwd is missing. Fix: run ctx_doctor.",
       UNKNOWN_FIELD: 'Unknown field "query". Fix: use "queries".',
-      TIMEOUT: "Timed out after 600000 ms. Fix: pass background: true.",
+      TIMEOUT: "Timed out after 600000 ms. Fix: pass ctx_execute a larger timeoutMs, or background: true if you need no output.",
       OUTPUT_TOO_LARGE: "Output passed 536870888 bytes, more than one call can index; the command was stopped. Fix: write the output to a file and read it in parts.", // #1611
       NO_RUNTIME: "No python runtime on PATH. Fix: install it or pick another language.",
       NO_GIT_BASH: "Git Bash not found. Fix: install Git for Windows.",
@@ -182,7 +182,7 @@ describe("ADR-0018: contracts (concurrent)", { concurrency: CONC }, () => {
       assert.ok(e instanceof Error);
       assert.equal(e.code, "TIMEOUT");
       assert.deepEqual(e.vars, { ms: 1000 });
-      assert.equal(e.message, "Timed out after 1000 ms. Fix: pass background: true.");
+      assert.equal(e.message, "Timed out after 1000 ms. Fix: pass ctx_execute a larger timeoutMs, or background: true if you need no output.");
       assert.equal(e.toLine(), e.message);
       const bare = new CtxError("DB_GONE");
       assert.deepEqual(bare.vars, {});

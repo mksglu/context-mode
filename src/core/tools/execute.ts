@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, parse, resolve } from "node:path";
 import { z } from "zod/v4";
 import {
-  BACKGROUND_HOLD_NOTE, BACKGROUND_REPLY_PREFIX, CANCELLED_LINE, COLLECT_MAX_BYTES, EXEC_LANGUAGES, EXEC_PREVIEW_BYTES, EXEC_TIMEOUT_MS, OUTPUT_CAP, SHELL_FAMILY, SOURCE_LABEL_MAX_CHARS,
+  BACKGROUND_HOLD_NOTE, BACKGROUND_REPLY_PREFIX, CANCELLED_LINE, COLLECT_MAX_BYTES, EXEC_LANGUAGES, EXEC_PREVIEW_BYTES, EXEC_TIMEOUT_MAX_MS, EXEC_TIMEOUT_MS, OUTPUT_CAP, SHELL_FAMILY, SOURCE_LABEL_MAX_CHARS,
 } from "../contracts/constants.ts";
 import { CtxError, formatError } from "../contracts/errors.ts";
 import type { ExecuteInput, JournalFacts, ToolContext, ToolReply } from "../contracts/types.ts";
@@ -36,7 +36,7 @@ export const ctxExecuteSchema = z.object({
   code: z.string().min(1),
   file: z.string().optional(),
   intent: z.string().optional(),
-  timeoutMs: z.number().int().positive().max(EXEC_TIMEOUT_MS).optional(),
+  timeoutMs: z.number().int().positive().max(EXEC_TIMEOUT_MAX_MS).optional(), // #1669: EXEC_TIMEOUT_MS is the default only
   background: z.boolean().optional(),
   summary: z.boolean().optional(),
 }, { error: unknownField }).strict(); // 00 §5.2 step 1: the SDK validates first, so the text lives on the schema
@@ -62,7 +62,7 @@ const SOFT_EXIT = 1;
 // group, runs the code, then removes the temp dir. The pid names the whole background tree.
 // #1612 D-1612-BG-TIMEOUT-1: <ms> after the dir is the caller's own timeoutMs ("0": none given). At that bound "run" removes
 // the dir and ends the tree: SIGKILL to the group it leads (POSIX), taskkill /T on the child (Windows). With no timeoutMs
-// the tree runs until it ends: background is the way past EXEC_TIMEOUT_MS (the TIMEOUT fix line names it).
+// the tree runs until it ends (a dev server). Its output goes nowhere: a job whose output matters is awaited with a larger timeoutMs (#1669).
 export const LAUNCHER = [
   'const { spawn, spawnSync } = require("node:child_process");',
   'const { rmSync } = require("node:fs");',

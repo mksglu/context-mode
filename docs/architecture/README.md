@@ -80,7 +80,7 @@ Skills (user commands only, no routing text, `disable-model-invocation: true`): 
 | Name | Value | Source |
 |---|---|---|
 | Minimum Node | 24.15.0 | S-NODE spike, ADR-0002 |
-| `ctx_execute` default and max timeout | 600,000 ms | S-TIMEOUT spike, TECH-SPEC §10 Q8 |
+| `ctx_execute` default timeout (a caller's own `timeoutMs` may be larger) | 600,000 ms | S-TIMEOUT spike, TECH-SPEC §10 Q8, D-1669-EXEC-CEILING-1 (#1669) |
 | Global output cap (`OUTPUT_CAP`) | 16,384 B | DECISIONS-r3 Q2, ADR-0008, ADR-0016 |
 | Compaction-state budget | 2,048 B (separate from `OUTPUT_CAP`) | ADR-0009 |
 | `ctx_doctor` report cap | 4,096 B | ADR-0014 |

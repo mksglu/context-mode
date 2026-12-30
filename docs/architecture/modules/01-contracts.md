@@ -74,6 +74,7 @@ Exports every row of the table below, by the exact name in column 1. No other mo
 | `DECAY_HALF_LIFE_TURNS` | `number` | `4` | ADR-0009 |
 | `DECAY_X1000` | `readonly number[]`, index = turn age | computed, see below | ADR-0009 |
 | `EXEC_TIMEOUT_MS` | `number` | `600000` | S-TIMEOUT, Q8 |
+| `EXEC_TIMEOUT_MAX_MS` | `number` | `2147483647` | D-1669-EXEC-CEILING-1 (#1669) |
 | `KILL_GRACE_MS` | `number` | `1000` | GP4 |
 | `NODE_MIN` | `string` | `"24.15.0"` | S-NODE |
 | `DB_TIMEOUT_MS` | `number` | `5000` | ADR-0002, PRD §4 |
@@ -138,7 +139,7 @@ export type ErrorCode =
 | `DB_GONE` | `context.db is gone and its WAL file is still in place. Fix: run ctx_doctor once; it keeps the WAL file in a dated folder and starts a new index.` | ADR-0002 §3 |
 | `NO_PROJECT` | `Project source <kind> is missing. Fix: run ctx_doctor.` | PRD §5, ADR-0007 d4 |
 | `UNKNOWN_FIELD` | `Unknown field "<f>". Fix: use "queries".` | Q19 |
-| `TIMEOUT` | `Timed out after <ms> ms. Fix: pass background: true.` | Q8, S-TIMEOUT |
+| `TIMEOUT` | `Timed out after <ms> ms. Fix: pass ctx_execute a larger timeoutMs, or background: true if you need no output.` | Q8, S-TIMEOUT, D-1669-EXEC-CEILING-1 (#1669) |
 | `NO_RUNTIME` | `No <lang> runtime on PATH. Fix: install it or pick another language.` | PRD §9 |
 | `FETCH_FAILED` | `Fetch failed: <code>. Fix: check the URL or proxy.` | #1135 |
 | `SSRF` | `Blocked private address <host>. Fix: use a public URL.` | Q19, PRD §9 |

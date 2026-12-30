@@ -1,0 +1,20 @@
+{
+  "byDefault": {
+    "content": [
+      {
+        "type": "text",
+        "text": "Timed out after 600000 ms. Fix: pass ctx_execute a larger timeoutMs, or background: true if you need no output."
+      }
+    ],
+    "isError": true
+  },
+  "longer": {
+    "content": [
+      {
+        "type": "text",
+        "text": "LONG_DONE\n"
+      }
+    ],
+    "isError": false
+  }
+}

@@ -11,7 +11,7 @@ All from 00 §3.3, verbatim, no new text:
 | Key | Text |
 |---|---|
 | `UNKNOWN_FIELD` | `Unknown field "<f>". Fix: use "queries".` |
-| `TIMEOUT` | `Timed out after <ms> ms. Fix: pass background: true.` |
+| `TIMEOUT` | `Timed out after <ms> ms. Fix: pass ctx_execute a larger timeoutMs, or background: true if you need no output.` |
 | `NO_RUNTIME` | `No <lang> runtime on PATH. Fix: install it or pick another language.` (a supported id only) |
 | `INVALID_ARGS` | `Invalid argument language "<value>". Fix: pass shell, powershell, javascript, typescript, python, or the name of a program on PATH.` (any other value with no program of that name on PATH, D-1472-LANG-1) |
 | `FETCH_FAILED` | `Fetch failed: <code>. Fix: check the URL or proxy.` |
@@ -28,7 +28,7 @@ export const ExecuteInput = z.object({
   code: z.string().min(1),
   file: z.string().optional(),
   intent: z.string().optional(),
-  timeoutMs: z.number().int().positive().max(EXEC_TIMEOUT_MS).optional(),
+  timeoutMs: z.number().int().positive().max(EXEC_TIMEOUT_MAX_MS).optional(),
   background: z.boolean().optional(),
   summary: z.boolean().optional(),
 }).strict(); // .strict() rejects an unknown field → ZodError, caught and mapped to UNKNOWN_FIELD
@@ -36,7 +36,7 @@ export type ExecuteInput = z.infer<typeof ExecuteInput>;
 ```
 
 - `language` is `z.string()` broadened to any PATH runtime, per TECH-SPEC §8 ("plus any runtime found on PATH"); the five named values are the only ones with a built-in `runtimes.ts` lookup table entry (ADR text gives no exhaustive list — Assumption A9).
-- `timeoutMs` max is `EXEC_TIMEOUT_MS` (`constants.ts`, 600000): a caller cannot ask for longer than the ceiling (Q8). Omitted → default `EXEC_TIMEOUT_MS` (Q8: default = max = 600000, not v1's no-default #406 behavior — v2 intentionally reverses that commit per the owner's Q8 ruling).
+- `timeoutMs` max is `EXEC_TIMEOUT_MAX_MS` (`constants.ts`, 2147483647, the longest delay a Node timer takes): a job past the default asks for its own bound and is awaited (D-1669-EXEC-CEILING-1 (#1669), amends Q8's default = max). Omitted → default `EXEC_TIMEOUT_MS` (Q8: 600000, not v1's no-default #406 behavior — v2 intentionally reverses that commit per the owner's Q8 ruling).
 
 ### 2.2 Description (from `drafts.md` id `ctx_execute`, verbatim, used as-is in `registry.ts`; do not alter wording)
 
@@ -66,7 +66,7 @@ This text is frozen (ADR-0005, PR1–PR12 lint); do not fix the "default 120000"
 6. Build env via `buildChildEnv(process.env, { CTX_FILE: input.file ? resolve(ctx.project.worktree, input.file) : undefined })` (strips `NODE_OPTIONS` and preload vars per `sandbox/env.ts`).
 7. Compute the effective timeout: `input.timeoutMs ?? EXEC_TIMEOUT_MS`.
 8. Call `runProcess(argv, { cwd: ctx.project.worktree, env, signal: ctx.signal, timeoutMs: effectiveTimeout, stdin: undefined })`.
-9. On `background: true`: step 8 runs detached — return immediately after spawn with `text = `started in background, pid ${pid}`` (literal template, `${pid}` = the child's numeric PID as a decimal string, no other text, no trailing punctuation, lowercase per ADR-0005), `isError: false`, `sandboxBytes: 0` (no cap/intent/index path applies; the process is not awaited). This is the frozen reply text (DECISIONS-r9 S5 close-out, item "background reply text"): PRD/TECH-SPEC name `background: true` as "stays" (Q9) but left the exact shape open; this template is now the decision, not a placeholder. D-1612-BG-TIMEOUT-1 (#1612): an explicit `timeoutMs` bounds the background tree too; at that bound the launcher removes the temp dir and ends the group the pid leads (taskkill /T on Windows). With no `timeoutMs` the tree runs until it ends: background is the way past `EXEC_TIMEOUT_MS`.
+9. On `background: true`: step 8 runs detached — return immediately after spawn with `text = `started in background, pid ${pid}`` (literal template, `${pid}` = the child's numeric PID as a decimal string, no other text, no trailing punctuation, lowercase per ADR-0005), `isError: false`, `sandboxBytes: 0` (no cap/intent/index path applies; the process is not awaited). This is the frozen reply text (DECISIONS-r9 S5 close-out, item "background reply text"): PRD/TECH-SPEC name `background: true` as "stays" (Q9) but left the exact shape open; this template is now the decision, not a placeholder. D-1612-BG-TIMEOUT-1 (#1612): an explicit `timeoutMs` bounds the background tree too; at that bound the launcher removes the temp dir and ends the group the pid leads (taskkill /T on Windows). With no `timeoutMs` the tree runs until it ends. The code's output goes nowhere, so background is for a process whose output nobody needs; a long job whose output matters is awaited with a larger `timeoutMs` (D-1669-EXEC-CEILING-1 (#1669)).
 10. Await the awaited (non-background) call. If `killed === "timeout"`: return `isError: true`, `text = errorText("TIMEOUT", { ms: effectiveTimeout })`.
 11. If `killed === "cancel"` (ctx.signal aborted): return `isError: true`, `text = "Cancelled."` within `KILL_GRACE_MS` of the abort (GP4 cancel case; no named error-table key — cancel is not a caller mistake).
 12. Combine `stdout` + `stderr` into one text (stderr appended only if `exitCode !== 0`, so a clean Grep-exit-1 case with stdout-only output is not polluted — Grep exit 1 is explicitly not an error, TECH-SPEC §8/GP4).

@@ -256,7 +256,8 @@ export interface AdapterRow {
 | `MAX_CANDIDATES` | `85` per section | ADR-0009 §3 |
 | `WEIGHT` | `{toolerr:900, prompt:500, edit:400, index:200}` — kept untuned; DECISIONS-r6 D1 measured a sweep and found no setting beats this on held-out cases | ADR-0009, DECISIONS-r6 D1 |
 | `DECAY_HALF_LIFE_TURNS` | `4`; table `DECAY_X1000[age]` = round(1000·(0.25+0.75·2^(−age/4))) | ADR-0009 |
-| `EXEC_TIMEOUT_MS` | `600000` (default and max) | S-TIMEOUT, Q8 |
+| `EXEC_TIMEOUT_MS` | `600000` (default) | S-TIMEOUT, Q8 |
+| `EXEC_TIMEOUT_MAX_MS` | `2147483647` (Node's longest timer; the most `timeoutMs` may be) | D-1669-EXEC-CEILING-1 (#1669) |
 | `KILL_GRACE_MS` | `1000` (cancel teardown bound) | GP4 |
 | `NODE_MIN` | `"24.15.0"` | S-NODE |
 | `DB_TIMEOUT_MS` | `5000` | ADR-0002, PRD §4 |
@@ -297,7 +298,7 @@ All errors are one line: `<cause>. Fix: <action>` (P1, PRD §13). Table keys are
 | `DB_GONE` | `context.db is gone and its WAL file is still in place. Fix: run ctx_doctor once; it keeps the WAL file in a dated folder and starts a new index.` |
 | `NO_PROJECT` | `Project source <kind> is missing. Fix: run ctx_doctor.` |
 | `UNKNOWN_FIELD` | `Unknown field "<f>". Fix: use "queries".` (Q19) |
-| `TIMEOUT` | `Timed out after <ms> ms. Fix: pass background: true.` |
+| `TIMEOUT` | `Timed out after <ms> ms. Fix: pass ctx_execute a larger timeoutMs, or background: true if you need no output.` |
 | `NO_RUNTIME` | `No <lang> runtime on PATH. Fix: install it or pick another language.` |
 | `FETCH_FAILED` | `Fetch failed: <code>. Fix: check the URL or proxy.` (#1135) |
 | `SSRF` | `Blocked private address <host>. Fix: use a public URL.` |

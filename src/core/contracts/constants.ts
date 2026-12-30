@@ -173,7 +173,10 @@ export const SEARCH_P95_MS = 30; // ADR-0009 §9, DECISIONS-r7 R5
 export const SOURCE_HANDLE_MAX_DIGITS = 10;
 
 // Time budgets (ms)
-export const EXEC_TIMEOUT_MS = 600000; // S-TIMEOUT, Q8: default and max
+export const EXEC_TIMEOUT_MS = 600000; // S-TIMEOUT, Q8: the default, and the bound of a whole ctx_batch
+// #1669 D-1669-EXEC-CEILING-1: the most a caller's own ctx_execute timeoutMs may be. It is the longest delay a Node timer
+// takes (2^31 - 1 ms); one more and setTimeout fires after 1 ms. An engine fact, not a tunable.
+export const EXEC_TIMEOUT_MAX_MS = 2147483647;
 // #1611 D-1611-COLLECT-BOUND-1: the most output (stdout + stderr) one runProcess call keeps. It is V8's longest string
 // (buffer.constants.MAX_STRING_LENGTH: 536870888 on 64-bit Node 24, less on 32-bit): past it no output can be decoded,
 // indexed or searched, so a call that held it all failed at toString anyway. An engine fact, not a tunable.
