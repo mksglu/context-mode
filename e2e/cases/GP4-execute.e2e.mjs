@@ -155,6 +155,30 @@ test("[M2] GP4/background-no-timeout-hang", async (t) => {
   checkGolden("GP4", "background-no-timeout-hang", normalize(reply, { pid, home: HOME, proj: PROJECT }));
 });
 
+test("[M2] GP4/timeout-line-names-a-route-that-returns-the-output", async (t) => {
+  // #1669: a job longer than the 600000 ms default was killed, the TIMEOUT line said "pass background: true", and that
+  // route returns only a pid. Claude Code moves a call to a background task at 120 s and keeps waiting for its reply, so
+  // the call itself must be able to run longer. The server's clock runs 200x faster for timers of a minute or more (a
+  // preload; buildChildEnv strips NODE_OPTIONS, so the job's own clock is real): 600000 ms is 3 s, the job takes 4 s.
+  const scratch = realpathSync(mkdtempSync(path.join(tmpdir(), "cm-gp4-lapse-")));
+  const preload = path.join(scratch, "lapse.mjs");
+  writeFileSync(preload, "const real = globalThis.setTimeout;\nglobalThis.setTimeout = Object.assign((fn, ms, ...a) => real(fn, ms >= 60000 ? ms / 200 : ms, ...a), real);\n");
+  const client = spawnBundle(SERVER_BUNDLE, { ...ENV, NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` });
+  t.after(() => client.kill());
+  await client.request("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "e2e", version: "0.0.0" } });
+  const job = { language: "javascript", code: "setTimeout(() => console.log('LONG_DONE'), 4000)" };
+  const run = (args) => client.request("tools/call", { name: "ctx_execute", arguments: { ...job, ...args } });
+  const [byDefault, longer] = await Promise.all([run({}), run({ timeoutMs: 2_400_000 })]);
+  await client.close();
+  // The default still bounds a hung command (Q8), and its line names timeoutMs first.
+  assert.equal(byDefault.isError, true);
+  assert.match(byDefault.content[0].text, /^Timed out after 600000 ms\. Fix: pass ctx_execute a larger timeoutMs\b/);
+  // Doing what the line says brings the output back.
+  assert.equal(longer.isError, false, longer.content[0].text);
+  assert.equal(longer.content[0].text, "LONG_DONE\n");
+  golden("timeout-line-names-a-route-that-returns-the-output", { byDefault, longer });
+});
+
 test("[M2] GP4/batch-node-options-compound-cmd", async () => {
   const client = spawnBundle(SERVER_BUNDLE, ENV);
   await client.request("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "e2e", version: "0.0.0" } });

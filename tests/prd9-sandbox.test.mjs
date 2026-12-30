@@ -306,6 +306,35 @@ describe("PRD-v2 section 9: ctx_execute", { concurrency: CONC }, () => {
     }
   });
 
+  // #1669 D-1669-EXEC-CEILING-1: EXEC_TIMEOUT_MS is the default, not the most a caller may ask for. The ceiling is the
+  // longest delay a Node timer takes: one more ms and setTimeout fires after 1 ms, so the schema still refuses it.
+  test("[#1669] D-1669-EXEC-CEILING-1: timeoutMs past EXEC_TIMEOUT_MS runs and returns the output, awaited; the timer limit is the ceiling", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-1669-"));
+    const NODE_TIMER_MAX = 2 ** 31 - 1;
+    const run = (timeoutMs) => ctxExecute.handler({ language: "javascript", code: "setTimeout(() => console.log('LONG'), 300)", timeoutMs }, ctxFor(root));
+    try {
+      for (const ms of [C.EXEC_TIMEOUT_MS + 1, NODE_TIMER_MAX]) {
+        const out = await run(ms);
+        assert.equal(out.isError, false, out.text);
+        assert.equal(out.text, "LONG\n");
+      }
+      assert.equal((await run(NODE_TIMER_MAX + 1)).isError, true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // ctx_batch has no timeoutMs and no background field, so the shared line names the tool that has them.
+  test("[#1669] D-1669-EXEC-CEILING-1: a ctx_batch timeout names ctx_execute, whose timeoutMs can be larger", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-1669b-"));
+    try {
+      const out = await runBatch({ commands: ["sleep 5"], queries: ["x"] }, ctxFor(root), 500, C.RETENTION_SIZE_CAP_BYTES);
+      assert.ok(out.text.includes("Timed out after 500 ms. Fix: pass ctx_execute a larger timeoutMs"), out.text);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   // #1611 D-1611-COLLECT-BOUND-1: runProcess kept every output chunk with no bound. Past V8's longest string no output
   // can be decoded, indexed or searched (the call failed at toString after holding it all), so collection stops there:
   // the tree is killed, nothing is kept, and the reply is one line.
