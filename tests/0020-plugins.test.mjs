@@ -981,6 +981,30 @@ describe("ADR-0020 plugins", () => {
       assert.equal((await rowsOf("pi-1352-d", "toolerr")).length, 1, "the error row is written");
     });
 
+    // #1674 (D-1674-PI-NESTED-1): Pi 1.12 runs a tool's ctx.executeTool() calls (codemode scripts) through the tool_call
+    // and tool_result handlers; each carries parentToolCallId and the id <parent>/<n> (Pi docs/extensions.md "Calling
+    // Other Tools"). The result goes back to the calling tool, never to the model, as with Claude Code's repl_ calls
+    // (D-1471-SCRIPT-CALL-1, -2): the nested result stays whole and a nested read of a large file is not denied.
+    test("[#1674] a nested call (parentToolCallId) gets its large result whole and is journaled; a nested read of a large file is allowed; the model's own calls are still replaced and denied", async () => {
+      const handlers = new Map();
+      piExtension({ on: (n, f) => handlers.set(n, f), registerTool() {} });
+      const sid = "pi-1674";
+      const ctx = { cwd: repo, sessionManager: { getSessionId: () => sid } };
+      await handlers.get("before_agent_start")({ systemPrompt: "" }, ctx);
+      const grep = (id, parent) => ({ toolName: "grep", toolCallId: id, ...(parent === undefined ? {} : { parentToolCallId: parent }),
+        input: { pattern: "Section" }, content: [{ type: "text", text: PAGE }], isError: false });
+      assert.equal(await handlers.get("tool_result")(grep("call_7/1", "call_7"), ctx), undefined, "the script gets the nested result whole");
+      assert.ok((await rowsOf(sid, "index")).length + (await rowsOf(sid, "cmd")).length > 0, "the nested call is journaled");
+      const top = await handlers.get("tool_result")(grep("call_8"), ctx);
+      assert.ok(top && Buffer.byteLength(top.content[0].text) < Buffer.byteLength(PAGE) / 2, "the model's own grep is still replaced");
+      const big = join(repo, "nested-big.txt");
+      writeFileSync(big, "z".repeat(40000));
+      const read = (id, parent) => ({ toolName: "read", toolCallId: id, ...(parent === undefined ? {} : { parentToolCallId: parent }), input: { path: big } });
+      assert.equal(await handlers.get("tool_call")(read("call_9/2", "call_9"), ctx), undefined, "the script's read is allowed");
+      const denied = await handlers.get("tool_call")(read("call_10"), ctx);
+      assert.equal(denied?.block, true, "the model's own read of the same file is still denied");
+    });
+
     test("[#1439] the stub names the ordered read, and that exact call gives the output back from byte 0 with its responseId", async () => {
       // #1439: the pointer named only the ranked call; with prompt words (D-HA-GEMINI-HINT-1) that call returns ranked
       // hits, so a responseId at the head of a fetch_content text was gone. ADR-0027 FR2: the stub names the exact way back.
