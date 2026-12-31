@@ -649,6 +649,49 @@ exit 0`;
     assert.deepEqual(hostBin("codex", env), { file: path.join(shims, "codex"), shims: [] });
   });
 
+  // #1675 D-1675-GEMINI-PYTHON-1: a PyPI package also installs a `gemini` command. Google's Gemini CLI is an npm package, so a
+  // Python launcher is never it: setup ran `gemini extensions link` on it and reported its traceback as a setup FAIL.
+  // The Windows launcher is pip's own form (distlib): an .exe, then "#!<python>", then a zip that holds __main__.py.
+  const pipExe = () => Buffer.concat([Buffer.from("4d5a9000", "hex"), Buffer.alloc(3000), Buffer.from("#!C:\\Python313\\python.exe\r\nPK\x03\x04__main__.py from gemini.cli import main PK\x01\x02__main__.py"), Buffer.from("504b0506", "hex"), Buffer.alloc(18)]);
+  test("[#1675] hostBin: a Python launcher named gemini is passed over, the next gemini on PATH is taken", { skip: process.platform === "win32" && "POSIX modes" }, () => {
+    const root = mkdtempSync(path.join(tmpdir(), "cm-1675-"));
+    try {
+      const put = (dir, name, bytes) => { mkdirSync(path.join(root, dir), { recursive: true }); const f = path.join(root, dir, name); writeFileSync(f, bytes, { mode: 0o755 }); return f; };
+      const dirs = (...d) => ({ PATH: d.map((x) => path.join(root, x)).join(path.delimiter) });
+      const node = put("node", "gemini", "#!/usr/bin/env node\nimport './index.js'; // python\n");
+      const py = [put("a", "gemini", "#!/usr/bin/python3\nfrom gemini.cli import main\n"), put("b", "gemini", "#!/usr/bin/env -S python3.13 -E\nimport x\n"),
+        put("c", "gemini", `#!/bin/sh\n'''exec' "/a very long/venv/bin/python" "$0" "$@"\n' '''\nfrom gemini.cli import main\n`)];
+      for (const [i, d] of ["a", "b", "c"].entries()) {
+        assert.deepEqual(hostBin("gemini", dirs(d, "node")), { file: node, shims: [], foreign: [py[i]] }, d);
+        assert.deepEqual(hostBin("gemini", dirs(d)), { file: undefined, shims: [], foreign: [py[i]] }, d);
+      }
+      assert.deepEqual(hostBin("gemini", dirs("node", "a")), { file: node, shims: [] }, "the first hit is the real one: as before");
+      const sh = put("sh", "gemini", '#!/bin/sh\nexec /opt/gemini-cli/bin/gemini "$@"\n');
+      assert.deepEqual(hostBin("gemini", dirs("sh")), { file: sh, shims: [] }, "a user's wrapper still runs");
+      const exe = put("exe", "gemini", pipExe());
+      assert.deepEqual(hostBin("gemini", dirs("exe")), { file: undefined, shims: [], foreign: [exe] }, "pip's Windows launcher");
+      const sea = put("sea", "gemini", Buffer.concat([Buffer.from("4d5a9000", "hex"), Buffer.alloc(9000)]));
+      assert.deepEqual(hostBin("gemini", dirs("sea")), { file: sea, shims: [] }, "another .exe is kept");
+      const cx = put("cx", "codex", "#!/usr/bin/python3\n");
+      assert.deepEqual(hostBin("codex", dirs("cx")), { file: cx, shims: [] }, "only gemini has this name clash");
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test("[#1675] setup and doctor with a Python gemini on PATH: SKIPPED with the file and the reason, nothing runs, exit 0", { skip: process.platform === "win32" && "POSIX modes" }, async (t) => {
+    const s = sandbox(t);
+    const bin = path.join(s.root, "pybin");
+    mkdirSync(bin);
+    const gemini = path.join(bin, "gemini");
+    writeFileSync(gemini, `#!/usr/bin/python3\nopen(${JSON.stringify(path.join(s.root, "ran"))}, "w")\n`, { mode: 0o755 });
+    const o = { home: s.home, pkgDir: s.pkgDir, env: { ...s.env, PATH: bin }, agents: ["gemini"] };
+    for (const res of [await runSetup({ ...o, runId: "r1" }), await runDoctor(o)]) {
+      assert.equal(res.exitCode, 0, JSON.stringify(res));
+      assert.equal(res.agents[0].status, "SKIPPED", JSON.stringify(res.agents[0]));
+      assert.equal(res.agents[0].reason, `gemini not on PATH; ${gemini} is a Python program, not Google's Gemini CLI`);
+    }
+    assert.equal(existsSync(path.join(s.root, "ran")), false, "the foreign program never ran");
+  });
+
   test("[H8] hostBin #1335: a mise-style shim (claude -> multi-call native launcher) runs as the PATH file, so argv[0] stays claude", { skip: process.platform === "win32" && "symlinks need admin on Windows" }, (t) => {
     // mise layout: ~/.local/share/mise/shims/claude -> ../bin/mise. mise reads argv[0] to pick the tool; run through the
     // realpath it sees argv[0] "mise" and answers `claude plugin marketplace add` with "unrecognized subcommand".
