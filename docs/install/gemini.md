@@ -63,6 +63,7 @@ It puts each touched file back. To remove the package too, see [Uninstall](./REA
 
 ## Known limits
 
+- Another program can have the name `gemini`: a PyPI package installs one too. Setup passes over a Python `gemini` on PATH and takes the next one. With no other, it says SKIPPED and names the file (D-1675-GEMINI-PYTHON-1).
 - `gemini extensions update context-mode` updates a git-route install. A linked install updates when you run `npm i -g context-mode` again.
 - `hooks/hooks.json` has no SessionStart (D-FU-GCH-1). Gemini gets no resume hint: it replays the history of a resumed session itself, and a new session has nothing to resume (D-1670-RESUME-ROWS-1).
 - No logged-in Gemini session loaded the hooks in any run. A real `gemini -p` (0.66.0) against a local fake API, with the built extension linked into a temp HOME, ran the BeforeTool hook: `cat big.log` (208 KB) was blocked and the model saw the `ctx_execute` redirect (`tests/e2e/gemini-fire.test.mjs`).

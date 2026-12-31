@@ -108,6 +108,12 @@ function fileHead(file: string, max: number): Buffer {
   const fd = openSync(file, "r");
   try { return head.subarray(0, readSync(fd, head, 0, max, 0)); } finally { closeSync(fd); }
 }
+/** Up to max bytes from the end of file. */
+function fileTail(file: string, max: number): Buffer {
+  const tail = Buffer.alloc(max);
+  const fd = openSync(file, "r");
+  try { return tail.subarray(0, readSync(fd, tail, 0, max, Math.max(0, statSync(file).size - max))); } finally { closeSync(fd); }
+}
 function hasNativeMagic(head: Buffer): boolean {
   const hex = head.subarray(0, 4).toString("hex");
   return BINARY_MAGICS.some((m) => hex.startsWith(m));
@@ -134,6 +140,27 @@ function isNativeLauncher(head: Buffer): boolean {
   try { return statSync(last[1]).isFile() && hasNativeMagic(fileHead(realpathSync(last[1]), 4)); } catch { return false; }
 }
 
+/** #1675 D-1675-GEMINI-PYTHON-1: hosts whose command name a PyPI package installs too. These hosts are npm packages, so a
+ *  Python launcher with that name is another program: hostBin passes over it, and setup never runs it. */
+const PYTHON_NAMESAKE: ReadonlySet<string> = new Set(["gemini"]);
+const PYTHON = "python";
+const PIP_LONG_SHEBANG = "'''exec'"; // pip's form when the interpreter path is too long for "#!": sh runs this line
+const ZIP_END = "PK\u0005\u0006";
+const ZIPAPP_MAIN = "__main__.py";
+const ZIP_TAIL_BYTES = 1024;
+/** A "#!" line that names python, pip's long-path form of it, or pip's Windows .exe (it ends in a zip with __main__.py). */
+function isPythonLauncher(file: string): boolean {
+  const head = fileHead(file, LAUNCHER_MAX_BYTES);
+  if (hasNativeMagic(head)) {
+    const tail = fileTail(file, ZIP_TAIL_BYTES).toString("latin1");
+    return tail.includes(ZIP_END) && tail.includes(ZIPAPP_MAIN);
+  }
+  const [first = "", second = ""] = head.toString("utf8").split("\n", 2);
+  if (!first.startsWith(SHEBANG)) return false;
+  const line = second.startsWith(PIP_LONG_SHEBANG) ? second : first;
+  return line.split(" ").some((w) => path.posix.basename(w).startsWith(PYTHON));
+}
+
 /** The nearest package.json at or above dir, parsed, or undefined when there is none or it does not parse. */
 function owningPackageJson(dir: string): { name?: unknown; version?: unknown } | undefined {
   for (let d = dir; ; d = path.dirname(d)) {
@@ -152,14 +179,21 @@ function owningPackage(dir: string): string | undefined {
  *  that is the real Claude Code; every other candidate seen before it is listed in `shims` and never run.
  *  #1335: the check reads the resolved file (magic bytes, owning package.json through npm/Homebrew symlinks), but the
  *  returned file is the PATH candidate itself, so a multi-call launcher (mise: shims/claude -> ../bin/mise) still sees
- *  argv[0] "claude". */
-export function hostBin(bin: string, env: SetupContext["env"], platform: NodeJS.Platform = process.platform): { file: string | undefined; shims: string[] } {
+ *  argv[0] "claude". `foreign`: the PYTHON_NAMESAKE files passed over, set when there are some. */
+export function hostBin(bin: string, env: SetupContext["env"], platform: NodeJS.Platform = process.platform): { file: string | undefined; shims: string[]; foreign?: string[] } {
   const real = REAL_HOST[bin];
-  if (!real) return { file: which(bin, env, platform), shims: [] };
   const get = (k: string): string | undefined => envValue(env, k, "win32");
+  const inDir = (dir: string): string | undefined => which(bin, { PATH: dir, ...(get("PATHEXT") ? { PATHEXT: get("PATHEXT") } : {}) }, platform);
+  if (!real) {
+    const file = which(bin, env, platform);
+    if (file === undefined || !PYTHON_NAMESAKE.has(bin) || !isPythonLauncher(file)) return { file, shims: [] };
+    const hits = pathEntries(get("PATH") ?? "", platform).map(inDir).filter((f) => f !== undefined);
+    const at = hits.findIndex((f) => !isPythonLauncher(f));
+    return { file: hits[at], shims: [], foreign: at < 0 ? hits : hits.slice(0, at) };
+  }
   const shims: string[] = [];
   for (const dir of pathEntries(get("PATH") ?? "", platform)) {
-    const own = which(bin, { PATH: dir, ...(get("PATHEXT") ? { PATHEXT: get("PATHEXT") } : {}) }, platform);
+    const own = inDir(dir);
     for (const f of [own, ...real.extra.map((p) => path.join(dir, ...p))]) {
       if (!f || !existsSync(f) || !statSync(f).isFile()) continue;
       const file = realpathSync(f);
@@ -2002,7 +2036,7 @@ async function setupRow(row: CheckRow, ctx: SetupContext, run: Run, dryRun: bool
   if (needsBin) {
     const hb = hostBin(row.cli!.bin, ctx.env);
     if (!hb.file && hb.shims.length) return { ...res, status: "FAIL", reason: `no real ${row.cli!.bin} binary on PATH; found only shim script(s): ${hb.shims.join(", ")}` };
-    if (!hb.file) return { ...res, status: "SKIPPED", reason: `${row.cli!.bin} not on PATH` };
+    if (!hb.file) return { ...res, status: "SKIPPED", reason: `${row.cli!.bin} not on PATH${hb.foreign ? `; ${hb.foreign.join(", ")} is a Python program, not Google's Gemini CLI` : ""}` };
     res.bin = hb.file;
   }
   if (!row.config && !row.cli) return { ...res, status: "SKIPPED", reason: `${row.id}: no setup path in the registry` };
