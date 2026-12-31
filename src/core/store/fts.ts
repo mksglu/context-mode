@@ -13,7 +13,7 @@ import { withWrite } from "./db.ts";
 import { noteBet } from "./lost-bet.ts";
 import { FTS_TOKENIZE } from "./schema.ts";
 import { buildSnippet, snippetTerms } from "./snippet.ts";
-import { blankTokens, isCjkLetter, STOPWORDS } from "./words.ts";
+import { blankTokens, dotlessForms, isCjkLetter, STOPWORDS, wordTokens } from "./words.ts";
 
 // The DB owns sources.id (AUTOINCREMENT, D-M1-4, D-M2-1).
 const INSERT_SOURCE = `
@@ -321,7 +321,7 @@ export function deleteSourceChunks(raw: DatabaseSync, sourceId: number): number 
 
 // D-M1-T8-1: each whitespace-separated word becomes one FTS5 string ("" doubles a quote) with a
 // prefix star, words joined by implicit AND. FTS5 operators in user text stay plain words.
-function toMatch(q: string): string {
+function quotedTerms(q: string): string[] {
   const words: string[] = [];
   let cur = "";
   for (const ch of q) {
@@ -334,20 +334,37 @@ function toMatch(q: string): string {
     }
   }
   if (cur !== "") words.push(cur);
-  return words.map((w) => `"${w}"*`).join(" ");
+  return words.map((w) => `"${w}"*`);
 }
 
-// D-M7-SV-5: any-word form for ranking only (each distinct word a quoted prefix term, joined by OR).
-function toMatchAny(q: string): string {
-  const terms = new Set(toMatch(q).split(" ").filter((t) => t !== ""));
-  return [...terms].join(" OR ");
+// #1677 D-1677-DOTLESS-I-1: a quoted prefix term and its other ı/I spellings (words.ts dotlessForms).
+function termForms(term: string): string[] {
+  return dotlessForms(term.slice(1, -2)).map((w) => `"${w}"*`);
+}
+
+// Any word: every spelling joined by OR.
+function matchAny(terms: readonly string[]): string {
+  return terms.flatMap(termForms).join(" OR ");
+}
+
+// Every word, each in any of its spellings. FTS5 has no implicit AND between groups in parentheses, and only the implicit
+// AND skips a term with no token in it ("-"), so the explicit form leaves such a term out.
+function matchAll(terms: readonly string[]): string {
+  const groups = terms.map(termForms);
+  if (groups.every((g) => g.length === 1)) return terms.join(" ");
+  return groups.filter((g) => wordTokens(g[0]).length > 0).map((g) => "(" + g.join(" OR ") + ")").join(" AND ");
+}
+
+// The distinct quoted prefix terms of a text.
+function distinctTerms(q: string): string[] {
+  return [...new Set(quotedTerms(q))];
 }
 
 // D-SEARCH-2: STOPWORDS (words.ts) carry no search signal. A query made only of stopwords keeps all its words.
 
 // D-SEARCH-2: the quoted prefix terms of a search query, stopwords dropped (all kept if all are stopwords).
 function searchTerms(q: string): string[] {
-  const all = [...new Set(toMatch(q).split(" ").filter((t) => t !== ""))];
+  const all = distinctTerms(q);
   const kept = all.filter((t) => !STOPWORDS.has(t.slice(1, -2).toLowerCase()));
   return kept.length > 0 ? kept : all;
 }
@@ -365,7 +382,7 @@ function trigramMatch(q: string): string {
   const parts = new Set((kept.length > 0 ? kept : words).filter((w) => [...w].length >= 3));
   const whole = words.join(" ");
   if (words.length > 1 && [...whole].length >= 3) parts.add(whole);
-  return [...parts].map((w) => `"${w.replaceAll('"', '""')}"`).join(" OR ");
+  return [...parts].flatMap(dotlessForms).map((w) => `"${w.replaceAll('"', '""')}"`).join(" OR ");
 }
 
 // Levenshtein distance with a cut-off: returns max + 1 when the distance is over max.
@@ -525,7 +542,7 @@ export function ftsQuery(
   // rank before partial matches inside each session/worktree tier.
   const rrf: Record<string, number> = scope === "project" ? { k: RRF_K } : {};
   const porter = (t: string[]): RankRow[] =>
-    stmt(db.raw, porterRankSql(scope)).all({ ...filter, match: t.join(" OR "), all: t.join(" "), ...rrf }) as unknown as RankRow[];
+    stmt(db.raw, porterRankSql(scope)).all({ ...filter, match: matchAny(t), all: matchAll(t), ...rrf }) as unknown as RankRow[];
   let pList = porter(terms);
   // D-SEARCH-4: no porter hit -> typo correction from the index vocabulary, then the porter pass again.
   if (pList.length === 0) {
@@ -805,7 +822,7 @@ const RANK_QUERY = "SELECT rowid AS id, bm25(r) AS bm FROM r WHERE r MATCH ?";
 // mode "any" (D-M7-SV-5): a text matches when it holds any word of q; BM25 IDF weighs rare words up.
 export function rankTexts(texts: string[], q: string, mode: "all" | "any" = "all"): number[] {
   const scores = texts.map(() => 0);
-  const match = mode === "any" ? toMatchAny(q) : toMatch(q);
+  const match = mode === "any" ? matchAny(distinctTerms(q)) : matchAll(quotedTerms(q));
   if (match === "" || texts.length === 0) return scores;
   const sqlite = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite") | undefined;
   if (sqlite === undefined) throw new CtxError("NO_SQLITE");
@@ -1054,7 +1071,7 @@ export function insertUnits(db: DbHandle, sourceId: number, sessionId: string, u
 }
 
 // D-1330-RECALL-PROMPT-1 (#1330): the recall query text is the current prompt only, never the session goal (first
-// prompt): its first RECALL_QUERY_MAX_TERMS distinct non-stopword words, split as toMatch splits them (a prompt
+// prompt): its first RECALL_QUERY_MAX_TERMS distinct non-stopword words, split as quotedTerms splits them (a prompt
 // made only of stopwords keeps them, as searchTerms does). A 30 KB prompt costs the same as a 64-word one.
 // dispatch.ts (turn-boundary recall) and resume.ts (ctx_resume) both rank line units by this text.
 export function recallQueryText(prompt: string): string {
@@ -1120,7 +1137,7 @@ export function queryUnits(
   db: DbHandle, sessionId: string, q: string, limit: number, maxSourceId: number = Number.MAX_SAFE_INTEGER,
   opts: UnitRankOpts = {},
 ): UnitCandidate[] {
-  const match = searchTerms(q).join(" OR ");
+  const match = matchAny(searchTerms(q));
   if (match === "" || sessionId === "") return [];
   // #1394: maxSourceId keeps out units of outputs stored after the latest compaction (still in live context).
   // D-1401-UNITS-SPAN-1 (#1401): the rank reads only the rowid span of this session's units (the sources rows keep

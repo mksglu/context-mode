@@ -1496,6 +1496,7 @@ describe("PRD-v2 section 8: stage 1 (concurrent)", { concurrency: CONC }, () => 
           // Every word present, each in another case, is still a full match.
           const both = ftsQuery(db, "sıcaklık arızalı", "session", project, "s1", 10, 0);
           assert.deepEqual(both.map((h) => h.full), [true, true]);
+          assert.deepEqual(ftsQuery(db, "sıcaklık -", "session", project, "s1", 10, 0).map((h) => h.full), [true, true], "a word with no token is skipped");
           assert.deepEqual(rankTexts(["KAPI AÇIK", "pencere"], "kapı açık").map((s) => s > 0), [true, false]);
           assert.deepEqual(rankTexts(["KAPI AÇIK", "pencere"], "kapı", "any").map((s) => s > 0), [true, false]);
         } finally {

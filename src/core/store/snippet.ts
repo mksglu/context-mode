@@ -26,6 +26,9 @@ function isAlnum(c: number): boolean {
 function isUpper(c: number): boolean { return c >= 65 && c <= 90; }
 function isLowerOrDigit(c: number): boolean { return (c >= 97 && c <= 122) || (c >= 48 && c <= 57); }
 
+// #1677 D-1677-DOTLESS-I-1: ı reads as i on both sides, since I lowers to i (KAPI is kapi, kapı is kapı). Same length.
+function foldDotless(s: string): string { return s.replaceAll("\u0131", "i"); }
+
 // Split an identifier into parts at non-alphanumeric characters and at lower->Upper (camelCase).
 function identParts(w: string): string[] {
   const parts: string[] = [];
@@ -50,7 +53,8 @@ function identParts(w: string): string[] {
 // Query words -> weighted terms (lower case). Whole symbol 2, its parts 1, a plain word 1.
 export function snippetTerms(words: readonly string[]): Term[] {
   const out = new Map<string, Term>();
-  const add = (text: string, weight: number, symbol: boolean): void => {
+  const add = (word: string, weight: number, symbol: boolean): void => {
+    const text = foldDotless(word);
     if (text === "") return;
     const prev = out.get(text);
     if (!prev || prev.weight < weight) out.set(text, { text, weight, symbol });
@@ -146,7 +150,7 @@ export function buildSnippet(
 
   // ---- term positions (token-start matches, case-insensitive) ----
   const lower = row.toLowerCase();
-  const hay = lower.length === row.length ? lower : row;
+  const hay = foldDotless(lower.length === row.length ? lower : row);
   const find = (t: Term): number[] => {
     const out: number[] = [];
     if (t.text === "") return out;

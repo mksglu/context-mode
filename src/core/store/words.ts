@@ -170,6 +170,21 @@ export function isWordChar(cp: number): boolean {
   return false;
 }
 
+/** #1677 D-1677-DOTLESS-I-1: the spellings of a query word that differ only by the case of the dotless ı. The store folds I
+ *  to i and keeps ı (U+0131), so KAPI and kapı are two terms. The word as typed comes first, then all small, all capital
+ *  and first letter capital, each only when the store reads it as another term. A word with no ı and no I is returned alone. */
+export function dotlessForms(word: string): string[] {
+  if (!word.includes("\u0131") && !word.includes("I")) return [word];
+  const small = word.replaceAll("I", "\u0131");
+  const capital = word.replaceAll("\u0131", "I");
+  const out = new Map<string, string>();
+  for (const w of [word, small, capital, capital.slice(0, 1) + small.slice(1)]) {
+    const term = w.replaceAll("I", "i");
+    if (!out.has(term)) out.set(term, w);
+  }
+  return [...out.values()];
+}
+
 /** #1584 D-1584-CJK-SHORT-1: a letter of a script written without spaces between words, which unicode61 keeps as one
  *  token per run: Han (with the extensions and compatibility block), Hiragana, Katakana, Hangul. */
 export function isCjkLetter(cp: number): boolean {
