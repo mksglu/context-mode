@@ -64,15 +64,17 @@ export const REPLACE_CHUNK_BYTES = 48; // D-M7-SV-3: was 256; two whole chunks f
 // its byte length: the stub size stays the same, byte for byte.
 // D-1474-CALL-VERB-1 (#1474, ADR-0027 FR2 and line 83): small models (pi, local) act on a plain order. "Cut, N B." is
 // its own sentence, "Call" comes right before the call, and the ordered read is a note in brackets after it,
-// ([""] in order): the same call with queries:[""]. The line ends on the call, not on a fragment, and it is 2 B
+// now ([""] for all): the same call with queries:[""]. The line ends on the call, not on a fragment, and it is 2 B
 // shorter than the D-1454-CUT-CUE-1 line: the stub size stays the same or gets smaller.
+// D-1667-ALL-NOTE-1 (#1667): the note is ([""] for all): "in order" said how, not what, and read like a broken text. The
+// ctx_search description says that [""] reads the source whole, in order. 1 B shorter.
 // D-1553-LONG-INTENT-1 (#1553): an intent over ECHO_MAX_BYTES is not echoed (D-NO-LOSSY-CUT-2, as the search.mjs twin):
 // the call is the ordered read, queries:[""] (with the asked words when there are some). The more line the selection is
 // budgeted against names such an intent as "...", so an echoed intent took the whole budget and left no output line.
 export function REPLACE_HANDLE_LINE(intent: string, handle: string, bytes: number, prefix = "", asked = ""): string {
   const named = Buffer.byteLength(intent, "utf8") > ECHO_MAX_BYTES ? [] : [intent];
   const queries = asked === "" ? named : [...named, asked];
-  return "Cut, " + bytes + " B. " + searchCall(queries, handle, prefix) + (queries.length === 0 ? " (in order)" : " ([\"\"] in order)");
+  return "Cut, " + bytes + " B. " + searchCall(queries, handle, prefix) + (queries.length === 0 ? " (in order)" : " ([\"\"] for all)");
 }
 function searchCall(queries: readonly string[], handle: string, prefix: string): string {
   return "Call " + prefix + "ctx_search({queries:[" + (queries.length === 0 ? [""] : queries).map((q) => JSON.stringify(q)).join(",") + "], source:" + JSON.stringify(handle) + "})";
