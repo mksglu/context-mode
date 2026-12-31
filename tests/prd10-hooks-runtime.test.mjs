@@ -1159,6 +1159,50 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
     }
   });
 
+  // D-1666-CODEX-REPLACE-1 (#1666): the lines Codex 0.180.0 has in its transcript when the PostToolUse hook runs.
+  let codexRun = 0;
+  const codexPost = (lines, over = {}) => {
+    const file = join(root, `rollout-1666-${codexRun += 1}.jsonl`);
+    writeFileSync(file, lines.map((l) => JSON.stringify(l) + "\n").join(""));
+    return { ...mainBashPost("x"), tool_response: "Warning: truncated output (original token count: 27224)\nTotal output lines: 20000\n\n" + bigText(40000), tool_use_id: "call_1666", transcript_path: file, ...over };
+  };
+  const modelCall = (id) => ({ type: "response_item", payload: { type: "function_call", id: "fc_1", name: "exec_command", arguments: "{}", call_id: id } });
+  const runDone = (id, exit_code) => ({ type: "event_msg", payload: { type: "item_completed", item: { type: "CommandExecution", id, status: "failed", aggregated_output: "z".repeat(70000), ...(exit_code === undefined ? {} : { exit_code }) } } });
+  const CODEX_EMPTY = { stdout: "", exitCode: 0 };
+
+  test("#1666: a large shell output of the model's own Codex call is replaced; the exit code and Codex's cut notice stay, the text is stored", async () => {
+    const p = codexPost([modelCall("call_other"), modelCall("call_1666"), runDone("call_other", 0), runDone("call_1666", 3), runDone("call_later", 0)]);
+    const out = JSON.parse((await handleHook("codex", p, env)).stdout);
+    assert.deepEqual(Object.keys(out).sort(), ["decision", "reason"]);
+    assert.equal(out.decision, "block"); // Codex docs, PostToolUse: the reason takes the place of the tool result
+    assert.ok(out.reason.startsWith("Process exited with code 3\nWarning: truncated output (original token count: 27224)\n"), out.reason.slice(0, 200));
+    assert.match(out.reason, /mcp__context_mode__ctx_search\(/);
+    assert.ok(Buffer.byteLength(out.reason) < REPLACE_TRIGGER_BYTES, "size " + Buffer.byteLength(out.reason));
+    const rows = await waitRows("SELECT bytes, returned_bytes FROM events WHERE session_id = ?", [p.session_id], 1);
+    assert.deepEqual(rows.map((r) => ({ ...r })), [{ bytes: Buffer.byteLength(p.tool_response), returned_bytes: Buffer.byteLength(out.reason) }]);
+    assert.equal(query("SELECT 1 FROM sources WHERE session_id = ?", p.session_id).length, 1, "the whole text is stored");
+  });
+
+  test("#1666: a Codex output stays whole when it goes to a script, when its exit code is not known, or for a subagent", async () => {
+    const both = [modelCall("call_1666"), runDone("call_1666", 0)];
+    const cases = {
+      "code mode: the script made the call": codexPost([modelCall("call_script"), runDone("exec-1666", 0)], { tool_use_id: "exec-1666" }),
+      "no exit code in the transcript": codexPost([modelCall("call_1666"), runDone("call_1666")]),
+      "no finished run in the transcript": codexPost([modelCall("call_1666")]),
+      "a tool output that quotes both lines": codexPost([{ type: "response_item", payload: { type: "function_call_output", call_id: "call_x", output: both.map((l) => JSON.stringify(l)).join("\n") } }]),
+      "no transcript": codexPost(both, { transcript_path: null }),
+      "a transcript that is gone": codexPost(both, { transcript_path: join(root, "gone-1666.jsonl") }),
+      "a subagent": codexPost(both, { agent_id: "sub-1666" }),
+    };
+    for (const [name, p] of Object.entries(cases)) {
+      assert.deepEqual(await handleHook("codex", p, env), CODEX_EMPTY, name);
+      const rows = await waitRows("SELECT bytes, returned_bytes FROM events WHERE session_id = ?", [p.session_id], 1);
+      assert.equal(rows[0].returned_bytes, rows[0].bytes, name + ": the row says the model got it whole");
+    }
+    const small = codexPost(both, { tool_response: "x".repeat(REPLACE_TRIGGER_BYTES) });
+    assert.deepEqual(await handleHook("codex", small, env), CODEX_EMPTY, "at the trigger size");
+  });
+
   test("D-M7-RR-1: main-agent PreToolUse curl on claude-code is allowed (replace takes over); codex still denies", async () => {
     const p = cc({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "curl -s https://x.io/a.json" } });
     assert.deepEqual(await handleHook("claude-code", p, env), { stdout: "", exitCode: 0 });
