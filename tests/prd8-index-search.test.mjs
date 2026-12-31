@@ -1478,6 +1478,38 @@ describe("PRD-v2 section 8: stage 1 (concurrent)", { concurrency: CONC }, () => 
         }
       });
 
+      // #1677: Turkish has two letters, dotless ı/I and dotted i/İ. The store folds I to i and keeps ı, so one word had two
+      // or three index terms by its case, and a query found only the spelling it was typed in.
+      test("[#1677] D-1677-DOTLESS-I-1: a word with ı finds its lower-case, title-case and capital spellings; English queries match the same terms", async () => {
+        const { db, root, project } = await freshDb("1677".repeat(4));
+        try {
+          const put = (text) => ftsInsert(db, src({ sessionId: "s1", worktree: project.worktree }), [{ ord: 0, text, bytes: Buffer.byteLength(text) }]);
+          const find = (q) => ftsQuery(db, q, "session", project, "s1", 10, 0).map((h) => h.sourceId).sort((a, b) => a - b);
+          const door = put("KAPI AÇIK");
+          const heat = [put("ısıtma devresi"), put("Isıtma devresi"), put("ISITMA DEVRESİ")];
+          const temp = [put("sıcaklık sensörü arızalı"), put("SICAKLIK SENSÖRÜ ARIZALI")];
+          const index = [put("CREATE INDEX on users"), put("the index is stale")];
+          assert.deepEqual(find("kapı"), [door]);
+          for (const q of ["ısıtma", "Isıtma", "ISITMA"]) assert.deepEqual(find(q), heat, q);
+          for (const q of ["sıcaklık", "Sıcaklık", "SICAKLIK", "caklık"]) assert.deepEqual(find(q), temp, q);
+          for (const q of ["INDEX", "Index", "index"]) assert.deepEqual(find(q), index, q);
+          // Every word present, each in another case, is still a full match.
+          const both = ftsQuery(db, "sıcaklık arızalı", "session", project, "s1", 10, 0);
+          assert.deepEqual(both.map((h) => h.full), [true, true]);
+          assert.deepEqual(rankTexts(["KAPI AÇIK", "pencere"], "kapı açık").map((s) => s > 0), [true, false]);
+          assert.deepEqual(rankTexts(["KAPI AÇIK", "pencere"], "kapı", "any").map((s) => s > 0), [true, false]);
+        } finally {
+          closeDb(db);
+          rmSync(root, { recursive: true, force: true });
+        }
+      });
+
+      test("[#1677] D-1677-DOTLESS-I-1: the snippet window is the block with the word, in either case", () => {
+        const filler = Array.from({ length: 60 }, (_, i) => "dolgu satiri " + i + " burada").join("\n\n");
+        assert.ok(highlight(filler + "\n\nKAPI kilidi bozuk\n\n" + filler, "kapı", 200).includes("KAPI kilidi"));
+        assert.ok(highlight(filler + "\n\nkapı kilidi bozuk\n\n" + filler, "KAPI", 200).includes("kapı kilidi"));
+      });
+
       // #1596 D-1596-TOKEN-CUT-1: a single line over MAX_CHUNK_BYTES was cut at a code point, so a token across the cut
       // was whole in no chunk and its full spelling had no hit. The cut stays (the ordered read rebuilds the text from the
       // chunk sizes); the chunk before it carries the whole token in its title, which both FTS tables index.
