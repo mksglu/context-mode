@@ -164,6 +164,13 @@ describe("ADR-0018: contracts (concurrent)", { concurrency: CONC }, () => {
       assert.equal(formatError("SCHEMA_STALE", { found, want: C.SCHEMA_VERSION }), `context.db schema is version ${found}, expected ${C.SCHEMA_VERSION}. Fix: run ctx_doctor.`);
     });
 
+    // #1671 D-1671-NEWER-STORE-1: found above want is a store a newer context-mode wrote; ctx_doctor cannot change it.
+    test("[#1671] SCHEMA_STALE on a newer store names the update of this copy; an older store keeps run ctx_doctor", () => {
+      assert.equal(formatError("SCHEMA_STALE", { found: 11, want: 9 }), "context.db schema is version 11, newer than the 9 this context-mode reads; your data stays as it is. Fix: update this context-mode with its agent's own update command (ctx_doctor D1 names it), then restart the agent.");
+      assert.equal(new CtxError("SCHEMA_STALE", { found: 11, want: 9 }).code, "SCHEMA_STALE");
+      assert.equal(formatError("SCHEMA_STALE", { found: 8, want: 12 }), "context.db schema is version 8, expected 12. Fix: run ctx_doctor.");
+    });
+
     test("every error code formats with its vars", () => {
       for (const code of Object.keys(EXPECTED)) {
         const out = formatError(code, VARS[code]);

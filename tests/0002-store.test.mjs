@@ -1129,6 +1129,39 @@ describe("ADR-0002: a hook open never builds an index over the existing rows (#1
     }
   });
 
+  // #1671 (D-1671-NEWER-STORE-1): every harness copy shares one store per checkout, so a newer copy moves it past the
+  // version an older copy reads. Every ctx_* call and hook of the older copy then said "context.db schema is version 11,
+  // expected 9. Fix: run ctx_doctor.", and ctx_doctor changes nothing there (D8 only names the older copy). A newer store
+  // names the real route, the older copy's update; a store older than this build keeps "run ctx_doctor".
+  test("[#1671] a store newer than this build says which copy to update, for a writable and a read-only open; the db stays as it is", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "cm-1671-newer-")));
+    try {
+      const { repo, dbPath } = seedV9(root, "s-1671");
+      const db = new DatabaseSync(dbPath);
+      try {
+        db.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`);
+      } finally {
+        db.close();
+      }
+      const before = shape(dbPath);
+      const project = projectOf(dbPath, repo);
+      const want = `context.db schema is version ${SCHEMA_VERSION + 1}, newer than the ${SCHEMA_VERSION} this context-mode reads; your data stays as it is. Fix: update this context-mode with its agent's own update command (ctx_doctor D1 names it), then restart the agent.`;
+      for (const opts of [{}, { readOnly: true }, { inHook: true }]) {
+        await assert.rejects(openDb(project, opts), (err) => {
+          assert.ok(err instanceof CtxError);
+          assert.equal(err.code, "SCHEMA_STALE", JSON.stringify(opts));
+          assert.equal(err.message, want, JSON.stringify(opts));
+          return true;
+        });
+      }
+      const after = shape(dbPath);
+      assert.equal(after.version, SCHEMA_VERSION + 1, "the store never downgrades");
+      assert.deepEqual(after.rows, before.rows);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   // #1457 follow-up 2: the in-process entries (opencode plugin, pi extension) write the per-call row themselves, in the
   // host process (D-HF-INPROC-JOURNAL-1). That open ran the v10 step there, so the host waited for the index build. The
   // row is written first, the call returns, and the step runs after it, once, with every row kept; then D8 says ok.
