@@ -46,6 +46,20 @@ With no terminal (a script or CI), add `--yes`: `context-mode setup --yes --agen
 
 To do the setup step by hand, run `context-mode setup --print codex` and follow what it prints.
 
+## Review the hooks and each tool call yourself
+
+The two `codex plugin` commands above trust nothing for you. To keep every decision in Codex, do not run `context-mode setup`:
+
+- Hooks: type `/hooks` in Codex and read each hook before you trust it. Codex asks again after each plugin update. Until you trust them the hooks do not run, and `context-mode doctor` says so.
+- Tool calls: the plugin asks Codex to run its tools with no prompt. Your own `config.toml` is stronger. This table makes Codex ask before each call:
+
+```toml
+[plugins."context-mode@context-mode".mcp_servers.context-mode]
+default_tools_approval_mode = "prompt"
+```
+
+- Limits: Codex starts MCP servers outside its own sandbox. So code in `ctx_execute` and `ctx_batch` has the file and network access of your user, also with `sandbox_mode = "workspace-write"`. The path checks of `ctx_index` and `ctx_execute(file=)` limit only the file you name, not what the code does. For a hard limit, run Codex itself in a container, a VM or a separate user account.
+
 ## What setup changes
 
 - Adds a `[mcp_servers.context-mode]` table to `~/.codex/config.toml` (or `$CODEX_HOME/config.toml`).
