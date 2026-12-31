@@ -50,10 +50,12 @@ function readTail(file: string): string {
   }
 }
 
-const CUT_NOTICE = "Warning: truncated output (";
+// Codex's own first line on an output that it cut: "Warning: ... (original token count: N)".
+const NOTICE_START = "Warning: ";
+const NOTICE_MARK = "(original token count: ";
 
 /** The lines a replaced output keeps on top: the exit code as Codex words it, and Codex's own notice that it cut the output. */
 export function codexRunHead(exit: number, text: string): string {
-  const cut = text.startsWith(CUT_NOTICE) ? text.slice(0, text.indexOf("\n") + 1) : "";
-  return `Process exited with code ${exit}\n${cut}`;
+  const first = text.startsWith(NOTICE_START) ? text.slice(0, text.indexOf("\n") + 1) : "";
+  return `Process exited with code ${exit}\n${first.includes(NOTICE_MARK) ? first : ""}`;
 }
