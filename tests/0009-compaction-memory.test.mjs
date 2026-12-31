@@ -1035,6 +1035,40 @@ describe("ADR-0009 section 7: memory recall", { concurrency: CONC }, () => {
     assert.ok(RECALL_MIN_SCORE > 0);
   });
 
+  // #1676 D-1676-OTHER-SESSIONS-1: two conversations in one worktree. A prompt of the other one came back as "#12 prompt: ..",
+  // the form of this session's own prompts, and the agent answered it as a request.
+  test("[#1676] recall/other-sessions: rows of another session stand last, under a line that says they are not requests", () => {
+    const other = { session_id: "s-other" };
+    const more = () => [0, 1, 2, 3].flatMap((k) => filler().map((r) => ({ ...r, seq: r.seq - 100 + 20 * k })));
+    const rows = [
+      ...more(),
+      row({ seq: 101, kind: "prompt", body: "Organize the folder structure of the slides and finish rounds four and five", ...other }),
+      row({ seq: 102, kind: "prompt", body: "Put the release scripts in the ops folder structure and organize them" }),
+      row({ seq: 103, kind: "toolerr", tool: "Bash", body: "organize folder structure script failed: EACCES", ...other }),
+    ];
+    const ask = "How should I organize the folder structure?";
+    const out = pickRecall(rows, ask, new Set(), [], new Set(), rows[0].session_id);
+    assert.deepEqual(out.text.split("\n"), [
+      RECALL_OPEN_TAG,
+      "#102 prompt: Put the release scripts in the ops folder structure and organize them",
+      "Other sessions, not requests:",
+      "prompt: Organize the folder structure of the slides and finish rounds four and five",
+      "toolerr Bash: organize folder structure script failed: EACCES",
+      RECALL_CLOSE_TAG,
+    ]);
+    assert.deepEqual([...out.seqs].sort((a, b) => a - b), [101, 102, 103], "each row still goes out once per session");
+    // Only rows of this session: the same bytes as before.
+    const own = rows.map((r) => ({ ...r, session_id: rows[0].session_id }));
+    assert.equal(pickRecall(own, ask, new Set(), [], new Set(), rows[0].session_id).text, pickRecall(own, ask, new Set()).text);
+    // A row of a server that knew no session id may be of this one: it keeps its form.
+    const run = rows.map((r) => (r.session_id === "s-other" ? { ...r, session_id: "mcp:0a1b" } : r));
+    assert.equal(pickRecall(run, ask, new Set(), [], new Set(), rows[0].session_id).text, pickRecall(own, ask, new Set()).text);
+    // The line counts in the budget.
+    const many = Array.from({ length: 80 }, (_, i) => row({ seq: 200 + i, kind: "prompt", body: "organize the folder structure, part " + i, ...other }));
+    const full = pickRecall([...Array.from({ length: 10 }, more).flat(), ...many], ask, new Set(), [], new Set(), rows[0].session_id);
+    assert.ok(full.seqs.length > 20 && bytes(full.text) <= RECALL_BUDGET_BYTES, bytes(full.text) + " B, " + full.seqs.length + " rows");
+  });
+
   test("[M7] recall/no-repeat: a seq already injected is never picked again", () => {
     const prompt = "why did the login test time out on waitForSelector submit";
     const first = pickRecall(journal(), prompt, new Set());

@@ -1804,6 +1804,24 @@ describe("PRD-v2 section 10: compaction delivery, recall and decision rows (GP6)
     assert.deepEqual(off, { stdout: "", exitCode: 0 });
   });
 
+  // #1676 D-1676-OTHER-SESSIONS-1, through the hook: another conversation of the same worktree asked for something else.
+  test("[#1676] recall/other-sessions: a prompt of another session comes back marked as not a request, with no #seq ctx_resume would refuse", async () => {
+    const other = sid();
+    const s = sid();
+    for (const p of [...FILLER, ...FILLER]) await handleHook("codex", payload(other, { hook_event_name: "UserPromptSubmit", prompt: p }), env);
+    await handleHook("codex", payload(other, { hook_event_name: "UserPromptSubmit", prompt: "Order the glimmerwock storyboard and finish rounds four and five" }), env);
+    await handleHook("codex", payload(s, { hook_event_name: "UserPromptSubmit", prompt: "Keep the glimmerwock storyboard order in the deploy notes" }), env);
+    await waitRows("SELECT seq FROM events WHERE session_id = ?", [s], 1);
+    await waitRows("SELECT seq FROM events WHERE session_id = ?", [other], 2 * FILLER.length + 1);
+    await handleHook("codex", payload(s, { hook_event_name: "SessionStart", source: "compact" }), env);
+    const text = context(await handleHook("codex", payload(s, { hook_event_name: "UserPromptSubmit", prompt: "glimmerwock storyboard order?" }), env));
+    const own = query("SELECT seq FROM events WHERE session_id = ? ORDER BY seq", s)[0].seq;
+    assert.equal(text, [
+      RECALL_OPEN_TAG, "#" + own + " prompt: Keep the glimmerwock storyboard order in the deploy notes",
+      "Other sessions, not requests:", "prompt: Order the glimmerwock storyboard and finish rounds four and five", RECALL_CLOSE_TAG,
+    ].join("\n"));
+  });
+
   // #1394: recall pushes state the compaction took away (DECISIONS-r11 B). A row written after the latest
   // SessionStart(compact) is still in the model's live context, so recall never sends it again; a row from
   // before the boundary still comes back.
