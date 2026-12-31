@@ -1935,6 +1935,23 @@ exit 0`);
     }
   });
 
+  // #1678 (win32-x64, 2.2.26): omp.cmd of a source checkout runs `bun --cwd=<checkout> ...` and the checkout is gone. Bun prints
+  // the line below and exits 1 before OMP runs (reporter's Bun, and Bun 1.5.0 live here), so no omp command can work.
+  test("[#1678] setup and doctor: an OMP launcher whose folder is gone is SKIPPED with Bun's line, nothing written (D-SETUP-HOST-BROKEN-1)", { skip: process.platform === "win32" && "fake agent binaries are sh scripts" }, async (t) => {
+    for (const line of ['ENOENT: Could not change directory to "d:\\\\oh-my-pi"', 'ENOENT: No such file or directory: Could not change directory to "/src/oh-my-pi" (chdir)']) {
+      const s = sandbox(t);
+      fakeBin(s.root, "omp", `cat >&2 <<'EOF'\n${line}\nEOF\nexit 1`);
+      const at = { home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["omp"] };
+      const res = await runSetup({ ...at, runId: "r" });
+      const a = res.agents[0];
+      assert.deepEqual([a.status, a.rolledBack, res.exitCode], ["SKIPPED", undefined, 0], JSON.stringify(a, null, 2));
+      assert.ok(a.reason.includes(line) && a.reason.includes("npm install -g @oh-my-pi/pi-coding-agent"), a.reason);
+      assert.equal(existsSync(path.join(s.home, ".omp")), false, "nothing written for a host that cannot start");
+      const doc = await runDoctor(at);
+      assert.equal(doc.agents[0].status, "SKIPPED", JSON.stringify(doc.agents[0], null, 2));
+    }
+  });
+
   // #1535 (qwen 1.0.0-preview.2, win32-x64, 2.2.20, fingerprint de0a04974b61): setup said "qwen FAIL (rolled back) | qwen
   // extensions link <pkg> exited 1: Main model "qfmodel" of provider "qoder" not found in its catalog. ... Run /auth to
   // sign in again, or /model to choose another model.", and its fix line was setup again (a loop). qwen's harness checks its
