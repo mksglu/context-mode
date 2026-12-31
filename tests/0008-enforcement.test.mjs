@@ -1394,6 +1394,18 @@ describe("ADR-0008 decide rule table and golden rows", () => {
     assert.ok(OUTPUT_CAP > 0);
   });
 
+  // #1663 D-1663-WEBFETCH-LINE-1: the instructions named the Read deny only, so an agent met the WebFetch deny by calling it.
+  // The first tool the deny names is the one the instructions name; the text is not longer than the 2.2.26 one (506 chars).
+  test("[#1663] the instructions name both denies, WebFetch and a large Read, each with the tool to call", () => {
+    const text = readFileSync(new URL("../src/prompt/instructions.md", import.meta.url), "utf8");
+    const d = decide({ event: "PreToolUse", agent: "opencode", sessionId: "s", cwd: tmpdir(), tool: { name: "webfetch", canonicalName: "WebFetch", input: { url: "https://example.com/" } } }, getAdapter("opencode"), []);
+    assert.equal(d.kind, "deny");
+    assert.ok(d.reason.indexOf("ctx_index") >= 0 && d.reason.indexOf("ctx_index") < d.reason.indexOf("ctx_search"), d.reason);
+    assert.ok(text.includes("WebFetch is denied: call ctx_index."), text);
+    assert.ok(text.includes("A large file's Read is denied: "), text);
+    assert.ok(text.length <= 506, text.length + " chars");
+  });
+
   // D-CDX-CAT-1: live Codex 0.156.1 (codex exec + fake provider) sends exec_command as tool_name "Bash"; the model
   // wraps the cat in a chain or a zsh -lc. Each unbounded one-file dump that reaches stdout is denied, as for one command.
   test("D-CDX-CAT-1: a chained or zsh-wrapped unbounded dump over OUTPUT_CAP is denied on a no-Read host", () => {
