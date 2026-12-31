@@ -19,6 +19,7 @@ import type { DbHandle, ProjectContext, ToolContext, ToolReply } from "../core/c
 import { ownCallRow } from "../core/journal/append.ts";
 import { journalWriter } from "../core/journal/writer.ts";
 import { installExitGuard, requestDrain, type RequestDrain } from "../core/lifecycle/exit.ts";
+import { ANY_PATH } from "../core/project/contain.ts";
 import { resolveConfigDir } from "../core/project/config-dir.ts";
 import { resolveProject, resolveProjectFrom } from "../core/project/resolve.ts";
 import { ownBundleDir } from "../core/ops/bundle-dir.ts";
@@ -166,10 +167,14 @@ function workspaceFromMeta(meta: Record<string, unknown> | undefined): string | 
 // asked as an MRTR input request only after a path fell outside the project (/add-dir, --add-dir, additionalDirectories).
 const HOST_ROOTS_INPUT_KEY = "roots";
 const WRITE_ACCESS = "write";
+// D-1652-FULL-ACCESS-1 (#1652): Codex Full Access (sandbox_mode danger-full-access) sends the profile {type: "disabled"}: the
+// host sets no file limit, so a single file outside the project is no way around one. "external" and "managed" are limits.
+const NO_LIMIT_PROFILE = "disabled";
 
 function grantedFromMeta(meta: Record<string, unknown> | undefined): string[] {
   const state = meta?.[CODEX_SANDBOX_STATE_META];
   const profile = typeof state === "object" && state !== null ? (state as { permissionProfile?: unknown }).permissionProfile : undefined;
+  if (typeof profile === "object" && profile !== null && (profile as { type?: unknown }).type === NO_LIMIT_PROFILE) return [ANY_PATH];
   const fs = typeof profile === "object" && profile !== null ? (profile as { file_system?: unknown }).file_system : undefined;
   const entries = typeof fs === "object" && fs !== null ? (fs as { entries?: unknown }).entries : undefined;
   if (!Array.isArray(entries)) return [];

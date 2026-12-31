@@ -9,7 +9,7 @@ import { DECISION_SOURCE, DECISION_USER_LABEL, ECHO_MAX_BYTES, EXEC_TIMEOUT_MS, 
 import { CtxError } from "../contracts/errors.ts";
 import type { CtxIndexInput, DbHandle, ProjectContext, SourceKind, ToolContext, ToolReply } from "../contracts/types.ts";
 import { readWalked, walkDir, walkedFile } from "../index/walk.ts";
-import { allowedRootOf, rootsOf } from "../project/contain.ts";
+import { allowedRootOf, ANY_PATH, rootsOf } from "../project/contain.ts";
 import { capBytes } from "../sandbox/cap.ts";
 import { bodyText, safeFetch } from "../sandbox/fetch.ts";
 import { unknownField } from "./search.ts";
@@ -106,6 +106,8 @@ function pathItems(input: CtxIndexInput & { path: string }, project: ProjectCont
   if (allowed === undefined) throw missingOrOutside(input.path, abs, roots, hostRoots);
   const base = relative(project.worktree, abs);
   if (statSync(abs).isDirectory()) {
+    // D-1652-FULL-ACCESS-1: no root holds this folder, so its walk would have no limit: only a single file is read there.
+    if (allowed === ANY_PATH) throw new CtxError("INVALID_ARGS", { field: "path", action: "pass one file; a folder is indexed only inside the project" });
     // D-SEC-INDEX-WALK-1: a file a deny or ask rule covers is never read (no prompt can be shown here).
     const all = [...rules.deny, ...rules.ask];
     const walked = walkDir(abs, allowed);

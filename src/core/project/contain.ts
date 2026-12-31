@@ -33,12 +33,15 @@ export function isInside(root: string, p: string): boolean {
   return true;
 }
 
+/** D-1652-FULL-ACCESS-1 (#1652): the host root of a call whose host sets no file limit at all (Codex Full Access). */
+export const ANY_PATH = "*";
+
 /** D-1398-HOST-ROOTS-1 (#1398): the allowed root that holds `p`: the project's containment roots first (D-SEC-CONTAIN-1:
  *  this worktree, then the registered worktrees), then a folder the host granted this call (Claude Code roots, Codex write
- *  entries). undefined when none holds it. */
+ *  entries), then ANY_PATH when the host sets no limit and `p` exists. undefined when none holds it. */
 export function allowedRootOf(containmentRoots: string | readonly string[], hostRoots: readonly string[] | undefined, p: string): string | undefined {
   const own = typeof containmentRoots === "string" ? [containmentRoots] : containmentRoots;
-  return own.find((r) => isInside(r, p)) ?? hostRoots?.find((r) => isInside(r, p));
+  return own.find((r) => isInside(r, p)) ?? hostRoots?.find((r) => (r === ANY_PATH ? real(p) !== undefined : isInside(r, p)));
 }
 
 /** D-SEC-CONTAIN-1: the roots a project's tool paths may be in; a context built without the list has its one root. */

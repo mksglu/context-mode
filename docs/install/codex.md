@@ -21,6 +21,8 @@ The plugin brings the MCP server, the hooks and the skills. Codex runs a hook on
 
 When a shell output over 4 KB is replaced by its best lines and a `ctx_search` call, Codex shows the hook as "PostToolUse Blocked". The command did run, and its whole output is stored. A command that a Code Mode script runs keeps its output: it goes to the script.
 
+`ctx_index(path=)` and `ctx_execute(file=)` read files in the project and in the folders you add with `--add-dir`. In Full Access (`sandbox_mode = "danger-full-access"`) they also read a single file anywhere else, because Codex itself sets no file limit then.
+
 The trust step needs the `context-mode` command, so install it from npm first:
 
 ```sh
