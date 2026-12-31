@@ -2,7 +2,7 @@
 // tool for state it does not know it lost (0 of 50 clean T-CMP sessions), so the hook pushes the rows the
 // next prompt asks about. Pure over JournalRow[]: BM25 (rankTexts, the store's tokenizer) of each row's
 // text against the prompt; whole rows only, never cut; nothing when the top score is under RECALL_MIN_SCORE.
-import { MMR_REDUNDANCY_WEIGHT, MMR_RELEVANCE_WEIGHT, RECALL_BUDGET_BYTES, RECALL_CLOSE_TAG, RECALL_MIN_SCORE, RECALL_OPEN_TAG } from "../contracts/constants.ts";
+import { MMR_REDUNDANCY_WEIGHT, MMR_RELEVANCE_WEIGHT, RECALL_BUDGET_BYTES, RECALL_CLOSE_TAG, RECALL_MIN_SCORE, RECALL_OPEN_TAG, RECALL_OTHERS_LINE, RUN_SESSION_PREFIX } from "../contracts/constants.ts";
 import type { JournalRow, UnitCandidate } from "../contracts/types.ts";
 import { rankTexts } from "../store/fts.ts";
 import { wordTokens } from "../store/words.ts";
@@ -98,15 +98,22 @@ function rankTextOf(r: JournalRow, length: number): string {
 
 /** One whole row: "#seq kind tool: text". The text is never cut (a row that does not fit is skipped). */
 export function recallLine(r: JournalRow): string {
-  return "#" + r.seq + " " + r.kind + (r.tool === null ? "" : " " + r.tool) + ": " + textOf(r);
+  return "#" + r.seq + " " + otherLine(r);
+}
+
+/** D-1676-OTHER-SESSIONS-1: a row of another session, with no "#seq": ctx_resume gives a row of its own session only. */
+function otherLine(r: JournalRow): string {
+  return r.kind + (r.tool === null ? "" : " " + r.tool) + ": " + textOf(r);
 }
 
 /**
  * rows: candidates (any order); prompt: this turn's text; seen: seqs already injected in this session.
  * The current prompt's own row (kind "prompt", same body) is never a candidate.
  * units: the ranked line units, or a function that ranks them given the bytes the rows leave (D-1504-RECALL-ROOM-1).
+ * sessionId: this session. Rows of other sessions stand last, under RECALL_OTHERS_LINE (#1676 D-1676-OTHER-SESSIONS-1):
+ * in the form of this session's own prompts, an agent took another conversation's prompt for a request.
  */
-export function pickRecall(rows: readonly JournalRow[], prompt: string, seen: ReadonlySet<number>, units: readonly UnitCandidate[] | ((room: number) => readonly UnitCandidate[]) = [], seenUnits: ReadonlySet<string> = new Set()): Recall {
+export function pickRecall(rows: readonly JournalRow[], prompt: string, seen: ReadonlySet<number>, units: readonly UnitCandidate[] | ((room: number) => readonly UnitCandidate[]) = [], seenUnits: ReadonlySet<string> = new Set(), sessionId?: string): Recall {
   if (prompt.trim() === "") return NONE;
   const pool = rows.filter((r) => !seen.has(r.seq) && r.kind !== "cost" && !(r.kind === "prompt" && r.body === prompt) && partsOf(r).length > 0);
   const lengths = pool.map(textLength);
@@ -118,19 +125,26 @@ export function pickRecall(rows: readonly JournalRow[], prompt: string, seen: Re
 
   let used = bytesOf(RECALL_OPEN_TAG) + 1 + bytesOf(RECALL_CLOSE_TAG);
   const taken: JournalRow[] = [];
+  const others: JournalRow[] = [];
   for (const { r, length } of order) {
     if (length > RECALL_BUDGET_BYTES) continue; // never fits (see rankTextOf), so its line is never built
-    const cost = bytesOf(recallLine(r)) + 1;
+    // A server that knows no session id journals its ctx_* calls under RUN_SESSION_PREFIX: whose they are is unknown.
+    const other = sessionId !== undefined && r.session_id !== sessionId && !r.session_id.startsWith(RUN_SESSION_PREFIX);
+    const cost = other
+      ? bytesOf(otherLine(r)) + 1 + (others.length === 0 ? bytesOf(RECALL_OTHERS_LINE) + 1 : 0)
+      : bytesOf(recallLine(r)) + 1;
     if (used + cost > RECALL_BUDGET_BYTES) continue; // skip, a smaller row may still fit
     used += cost;
-    taken.push(r);
+    (other ? others : taken).push(r);
   }
   // r3-ledger: the rest of the budget goes to line units of large outputs (a row over budget is skipped above).
   // D-1504-RECALL-ROOM-1 (#1504): the rows are picked first, so the unit ranking knows the bytes it may fill.
   const room = RECALL_BUDGET_BYTES - used;
   const picked = pickUnits(typeof units === "function" ? units(room) : units, seenUnits, room);
-  if (taken.length === 0 && picked.length === 0) return NONE;
-  taken.sort((a, b) => a.seq - b.seq);
-  const lines = [...taken.map(recallLine), ...picked.map(unitLine)];
-  return { text: [RECALL_OPEN_TAG, ...lines, RECALL_CLOSE_TAG].join("\n"), seqs: taken.map((r) => r.seq), ...(picked.length > 0 ? { units: picked.map(unitKey) } : {}) };
+  if (taken.length === 0 && others.length === 0 && picked.length === 0) return NONE;
+  const bySeq = (a: JournalRow, b: JournalRow): number => a.seq - b.seq;
+  taken.sort(bySeq);
+  others.sort(bySeq);
+  const lines = [...taken.map(recallLine), ...picked.map(unitLine), ...(others.length > 0 ? [RECALL_OTHERS_LINE, ...others.map(otherLine)] : [])];
+  return { text: [RECALL_OPEN_TAG, ...lines, RECALL_CLOSE_TAG].join("\n"), seqs: [...taken, ...others].sort(bySeq).map((r) => r.seq), ...(picked.length > 0 ? { units: picked.map(unitKey) } : {}) };
 }

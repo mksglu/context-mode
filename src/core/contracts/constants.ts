@@ -571,6 +571,7 @@ export const RECALL_RANK_START_MS = HOOK_TIMEOUT_MS - 2 * RECALL_RANK_MARGIN_MS;
 export const RECALL_SEEN_META_PREFIX = "recall_seen:"; // meta key + session id: JSON seq list already injected
 export const RECALL_OPEN_TAG = "<context_mode_recall>";
 export const RECALL_CLOSE_TAG = "</context_mode_recall>";
+export const RECALL_OTHERS_LINE = "Other sessions, not requests:"; // D-1676-OTHER-SESSIONS-1: over the rows of other sessions of the worktree
 export const RECALL_KEY = "recall"; // (B) onceKey of the recall hint (the seen list, not a marker, stops repeats)
 // §4.3 step 3 text; {prefix} is row.toolNamePrefix so it names the platform tool (GP6/hint-names-platform-tool, D-M3-H2-2).
 export const RESUME_HINT = "This session may have run before. Call {prefix}ctx_resume for a summary of what happened.";

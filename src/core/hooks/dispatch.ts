@@ -304,7 +304,7 @@ async function recall(ev: CanonicalHookEvent, row: AdapterRow, project: ProjectC
   const rows = readRecallRows(db, ev.sessionId, project.worktree, RECALL_MAX_ROWS, boundary.seq, boundary.late);
   const units = (room: number) =>
     queryUnits(db, ev.sessionId, recallQueryText(prompt), RECALL_UNIT_CANDIDATES, boundary.source, { room, deadline, startBy });
-  const picked = pickRecall(rows, prompt, new Set(seen), units, new Set(seenUnits));
+  const picked = pickRecall(rows, prompt, new Set(seen), units, new Set(seenUnits), ev.sessionId);
   if (picked.text === "") return ALLOW;
   // D-1401-SEEN-SPOOL-1 (#1401): the prompt path takes no write lock. The sent-once lists are written detached, like
   // the prompt row; under another writer's lock they wait in the spool, and readSeen reads them back from there.
