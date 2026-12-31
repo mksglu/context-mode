@@ -1,6 +1,7 @@
 // D-1666-CODEX-REPLACE-1 (#1666): what Codex wrote to its transcript about one shell call, read when that call's PostToolUse
 // hook runs. The hook payload has neither the exit code nor who made the call; the transcript has both.
-import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+// D-CI-PERF-3: node:fs through getBuiltinModule; a static ESM import of node:fs also loads fs/promises, readline and streams.
+const { closeSync, fstatSync, openSync, readSync } = process.getBuiltinModule("node:fs") as typeof import("node:fs");
 
 const TAIL_BYTES = 1024 * 1024; // the call and its result are the newest lines; a result line holds up to 64 KB of output
 
