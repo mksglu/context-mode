@@ -49,8 +49,10 @@ export function isSubagentCall(ev: CanonicalHookEvent): boolean {
   return ev.agentId !== undefined && ev.agentId !== "";
 }
 
-/** D-1471-SCRIPT-CALL-1 (#1471): a Code Mode script made this call, so its result goes back to the script, not to the model. */
+/** D-1471-SCRIPT-CALL-1 (#1471): a Code Mode script made this call, so its result goes back to the script, not to the model.
+ *  D-1674-PI-NESTED-1 (#1674): on Pi another tool made it (parentToolCallId), and the result goes back to that tool. */
 export function isScriptCall(ev: CanonicalHookEvent): boolean {
+  if (ev.tool?.parentCallId !== undefined) return true;
   const id = ev.tool?.callId;
   return id !== undefined && SCRIPT_CALL_ID_PREFIXES.some((p) => id.startsWith(p));
 }

@@ -78,6 +78,8 @@ export function decode(raw: unknown): CanonicalHookEvent {
     const name = String(p.toolName ?? "");
     ev.tool = { name, canonicalName: Object.hasOwn(NATIVE_TO_CANONICAL, name) ? NATIVE_TO_CANONICAL[name] : name, input: record(p.input) };
     if (typeof p.toolCallId === "string") ev.tool.callId = p.toolCallId;
+    // D-1674-PI-NESTED-1 (#1674): Pi 1.12 sets parentToolCallId on a call another tool made (ctx.executeTool, codemode).
+    if (typeof p.parentToolCallId === "string" && p.parentToolCallId !== "") ev.tool.parentCallId = p.parentToolCallId;
   }
   if (row.event === "PostToolUse") ev.result = readResult(p);
   if (p.ctxTools === false) ev.ctxTools = false; // D-1558-NO-CTX-TOOLS-1: the entry names a host that refused ROUTE_TOOLS

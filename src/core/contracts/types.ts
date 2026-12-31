@@ -27,6 +27,7 @@ export interface ToolCall {
   canonicalName: string;   // "Bash" | "Read" | "Grep" | "WebFetch" | "ctx_execute" | ... | "mcp:<server>:<tool>"
   input: Record<string, unknown>;
   callId?: string;
+  parentCallId?: string;   // D-1674-PI-NESTED-1: the host's id of the tool call that made this one (Pi ctx.executeTool); the result goes back to that tool
 }
 
 // persistedPath (D-M2-SHAPE-2): the host kept the whole output in this file and `text` is only its head.

@@ -985,7 +985,7 @@ describe("ADR-0020 plugins", () => {
     // and tool_result handlers; each carries parentToolCallId and the id <parent>/<n> (Pi docs/extensions.md "Calling
     // Other Tools"). The result goes back to the calling tool, never to the model, as with Claude Code's repl_ calls
     // (D-1471-SCRIPT-CALL-1, -2): the nested result stays whole and a nested read of a large file is not denied.
-    test("[#1674] a nested call (parentToolCallId) gets its large result whole and is journaled; a nested read of a large file is allowed; the model's own calls are still replaced and denied", async () => {
+    test("[#1674] a nested call (parentToolCallId) gets its large result whole and it is indexed; a nested read of a large file is allowed; the model's own calls are still replaced and denied", async () => {
       const handlers = new Map();
       piExtension({ on: (n, f) => handlers.set(n, f), registerTool() {} });
       const sid = "pi-1674";
@@ -994,7 +994,13 @@ describe("ADR-0020 plugins", () => {
       const grep = (id, parent) => ({ toolName: "grep", toolCallId: id, ...(parent === undefined ? {} : { parentToolCallId: parent }),
         input: { pattern: "Section" }, content: [{ type: "text", text: PAGE }], isError: false });
       assert.equal(await handlers.get("tool_result")(grep("call_7/1", "call_7"), ctx), undefined, "the script gets the nested result whole");
-      assert.ok((await rowsOf(sid, "index")).length + (await rowsOf(sid, "cmd")).length > 0, "the nested call is journaled");
+      const db = await openDb(resolveProject("pi", { env: process.env, argv: [], cwd: repo, piCwd: repo }));
+      let src = [];
+      for (let i = 0; i < 100 && src.length === 0; i++) {
+        src = db.raw.prepare("SELECT label FROM sources WHERE session_id = ?").all(sid);
+        if (src.length === 0) await sleep(20);
+      }
+      assert.ok(src.length === 1 && src[0].label.includes("call_7/1"), "the nested output is indexed: " + JSON.stringify(src));
       const top = await handlers.get("tool_result")(grep("call_8"), ctx);
       assert.ok(top && Buffer.byteLength(top.content[0].text) < Buffer.byteLength(PAGE) / 2, "the model's own grep is still replaced");
       const big = join(repo, "nested-big.txt");

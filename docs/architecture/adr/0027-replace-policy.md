@@ -416,6 +416,7 @@ D3 lowers p for the rest of the session to near 0 for a key that lost once, so t
 | Subagent with no route to the store | Passes whole already (D-1382). |
 | Plugin MCP call | Passes whole already (D-1402). |
 | Code Mode script call (`repl_`, `toolu_cc_` id) | The result goes back to the script, not to the model: it passes whole for every tool and is indexed, and a script Read is not size-denied (D-1471). |
+| Pi nested call (`parentToolCallId` set, id `<parent>/<n>`) | Another tool made it (`ctx.executeTool`, codemode), and the result goes back to that tool: same as the row above (D-1674-PI-NESTED-1). |
 | Compaction | Marks end with the session step (state machine). |
 | Env var set in settings but not in the process | Doctor reads the settings env block too (FR4). |
 | Two sessions on one project | Marks are per session id. |
