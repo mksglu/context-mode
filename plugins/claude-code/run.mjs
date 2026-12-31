@@ -18,6 +18,10 @@ var INDEX_WRITE_CHUNK = 1048576;
 var RANGE_READ_TOOLS = Object.freeze(["Read", "view"]);
 var READ_RANGE_KEYS = Object.freeze(["offset", "limit", "view_range"]);
 var SKILL_LOAD_TOOLS = Object.freeze(["Skill"]);
+var OUTPUT_INCOMPLETE_LINE = "output incomplete";
+function JOB_RUNNING_LINE(jobId) {
+  return "running: job " + jobId;
+}
 function SEARCH_TWIN_CALL(searchPath, handle, terms, projectDir) {
   return "node " + shellWord(searchPath) + " " + handle + " " + shellWord(terms) + " " + shellWord(projectDir);
 }
@@ -323,6 +327,7 @@ var READ_MEDIA_BY_AGENT = Object.freeze({
   codex: [],
   kiro: []
 });
+var SHELL_TOOL = "Bash";
 var EDIT_TOOLS = Object.freeze(["Write", "Edit"]);
 var EDIT_PATH_KEYS = Object.freeze(["file_path", "path"]);
 var BET_META_PREFIX = "bet:";
@@ -389,6 +394,7 @@ var D1_REGISTRY_URL = NPM_DEFAULT_REGISTRY + D1_DIST_TAGS_PATH;
 var NPM_GLOBAL_RC = Object.freeze(["etc", "npmrc"]);
 var D2_NODE_FIX = `nvm install ${NODE_MIN.split(".")[0]}, or install it from https://nodejs.org; put it first on PATH, then restart the agent`;
 var D3_PARTS = Object.freeze(["MCP entry", "hook entries", "hook timeout"]);
+var PLUGIN_MARKETPLACE_NAME = "context-mode";
 var AGENT_HOME_DIR = Object.freeze({
   "claude-code": [".claude"],
   codex: [".codex"],
@@ -585,6 +591,7 @@ var MAX_CODE_POINT = 1114111;
 var MANAGED_SETTINGS_DIR_ENV = "CM_MANAGED_SETTINGS_DIR";
 var CODEX_HOME_ENV = "CODEX_HOME";
 var COPILOT_HOME_ENV = "COPILOT_HOME";
+var COPILOT_MARKET_UPDATE = `copilot plugin marketplace update ${PLUGIN_MARKETPLACE_NAME} && copilot plugin update ${SERVER_KEY}@${PLUGIN_MARKETPLACE_NAME}`;
 var GEMINI_CLI_HOME_ENV = "GEMINI_CLI_HOME";
 var KIRO_HOME_ENV = "KIRO_HOME";
 var OPENCODE_CONFIG_DIR_ENV = "OPENCODE_CONFIG_DIR";
@@ -639,6 +646,9 @@ var CODEX_OMIT_TOOLS_FROM_FIELD = "omit_tools_from";
 var CODEX_OMIT_DEFERRED = Object.freeze(["deferred"]);
 var CODEX_APPROVAL_MODE_FIELD = "default_tools_approval_mode";
 var CODEX_APPROVAL_APPROVE = "approve";
+var HOST_MCP_REMOVE = Object.freeze({
+  codex: Object.freeze(["codex", "mcp", "remove", SERVER_KEY])
+});
 var OWN_MCP_ENTRY = Object.freeze({
   codex: { file: [".codex", "config.toml"], key: ["mcp_servers", SERVER_KEY], fields: { [CODEX_OMIT_TOOLS_FROM_FIELD]: CODEX_OMIT_DEFERRED, [CODEX_APPROVAL_MODE_FIELD]: CODEX_APPROVAL_APPROVE } },
   vscode: { file: [VSCODE_MCP_FILE], key: ["servers", SERVER_KEY] },
@@ -1498,7 +1508,20 @@ function readResult6(p) {
   return info;
 }
 function decodeOmp(raw) {
-  return { ...decode9(raw), agent: "omp" };
+  const ev = { ...decode9(raw), agent: "omp" };
+  if (ev.result !== void 0 && ev.tool?.canonicalName === SHELL_TOOL) {
+    const status = ompBashStatus(raw.details);
+    if (status !== void 0) ev.result.status = status;
+  }
+  return ev;
+}
+function ompBashStatus(details) {
+  const d = record(details);
+  const job = record(d.async);
+  if (job.state === "running" && typeof job.jobId === "string" && job.jobId !== "") {
+    return { line: JOB_RUNNING_LINE(job.jobId), seen: ["ackgrounded as " + job.jobId, "ackgrounded as job " + job.jobId] };
+  }
+  return d.outputIncomplete === true ? { line: OUTPUT_INCOMPLETE_LINE, seen: [OUTPUT_INCOMPLETE_LINE] } : void 0;
 }
 function decode9(raw) {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error("pi: hook payload is not an object");
@@ -1513,6 +1536,7 @@ function decode9(raw) {
     const name = String(p.toolName ?? "");
     ev.tool = { name, canonicalName: Object.hasOwn(NATIVE_TO_CANONICAL6, name) ? NATIVE_TO_CANONICAL6[name] : name, input: record(p.input) };
     if (typeof p.toolCallId === "string") ev.tool.callId = p.toolCallId;
+    if (typeof p.parentToolCallId === "string" && p.parentToolCallId !== "") ev.tool.parentCallId = p.parentToolCallId;
   }
   if (row.event === "PostToolUse") ev.result = readResult6(p);
   if (p.ctxTools === false) ev.ctxTools = false;
@@ -1852,7 +1876,8 @@ var ERROR_TEXT = Object.freeze({
   // D-ORPHAN-WAL-1
   NO_PROJECT: "Project source <kind> is missing. Fix: run ctx_doctor.",
   UNKNOWN_FIELD: 'Unknown field "<f>". Fix: use "queries".',
-  TIMEOUT: "Timed out after <ms> ms. Fix: pass background: true.",
+  TIMEOUT: "Timed out after <ms> ms. Fix: pass ctx_execute a larger timeoutMs, or background: true if you need no output.",
+  // #1669 D-1669-EXEC-CEILING-1
   OUTPUT_TOO_LARGE: "Output passed <bytes> bytes, more than one call can index; the command was stopped. Fix: write the output to a file and read it in parts.",
   // #1611 D-1611-COLLECT-BOUND-1
   NO_GIT_BASH: "Git Bash not found. Fix: install Git for Windows.",
@@ -1880,8 +1905,13 @@ var ERROR_TEXT = Object.freeze({
   CONFIG_PARSE_FAILED: "<agent> config at <path> did not parse as <format>. Fix: fix the syntax error and re-run ctx_upgrade."
   // impl/07 §2 Errors
 });
+var SCHEMA_NEWER_TEXT = "context.db schema is version <found>, newer than the <want> this context-mode reads; your data stays as it is. Fix: update this context-mode with its agent's own update command (ctx_doctor D1 names it), then restart the agent.";
+function templateOf(code, vars) {
+  if (code === "SCHEMA_STALE" && Number(vars.found) > Number(vars.want)) return SCHEMA_NEWER_TEXT;
+  return ERROR_TEXT[code];
+}
 function formatError(code, vars) {
-  const template = ERROR_TEXT[code];
+  const template = templateOf(code, vars);
   let out = "";
   let i = 0;
   while (i < template.length) {
@@ -5688,6 +5718,7 @@ function isSubagentCall(ev) {
   return ev.agentId !== void 0 && ev.agentId !== "";
 }
 function isScriptCall(ev) {
+  if (ev.tool?.parentCallId !== void 0) return true;
   const id = ev.tool?.callId;
   return id !== void 0 && SCRIPT_CALL_ID_PREFIXES.some((p) => id.startsWith(p));
 }
@@ -6404,17 +6435,20 @@ function hasRuleFor(rules, tool) {
 }
 function readRuleHit(abs, rules, subject) {
   if (!hasRuleFor(rules, READ_TOOL)) return null;
-  const bases = basesOf({ tool: READ_TOOL, ...subject });
-  for (const b of [...bases]) {
-    const r = realDir(b);
-    if (r !== void 0 && !bases.includes(r)) bases.push(r);
-  }
-  const s = { ...subject, tool: READ_TOOL, projectDirs: bases };
+  const s = readSubject(subject);
   for (const p of resolvedForms(abs)) {
     const hit = matchesAnyDenyPattern(p, rules, s);
     if (hit !== null) return hit;
   }
   return null;
+}
+function readSubject(subject) {
+  const bases = basesOf({ tool: READ_TOOL, ...subject });
+  for (const b of [...bases]) {
+    const r = realDir(b);
+    if (r !== void 0 && !bases.includes(r)) bases.push(r);
+  }
+  return { ...subject, tool: READ_TOOL, projectDirs: bases };
 }
 function matchesAnyDenyPattern(text, patterns, subject = BASH_SUBJECT) {
   const read2 = subject.tool === READ_TOOL;
@@ -6461,7 +6495,7 @@ function lowerHead(text) {
 
 // src/prompt/_generated.ts
 var TOOL_DESCRIPTIONS = Object.freeze({
-  ctx_execute: 'Example: `ctx_execute({language:"shell",code:"git log --oneline -5"})`. Required: language, code.\nWrite code that prints only the answer, not the raw data. Runs code on the host as the user, in the project directory (shell, powershell, javascript, typescript, python, or another runtime on PATH); only what the code prints comes back. For a large file, set `file` to its local path: the code gets it in the CTX_FILE environment variable. Set `intent` when output may be large: the matching sections come back and the full output is indexed for ctx_search. `timeoutMs` defaults to and caps at 600000; then the whole process tree is killed.',
+  ctx_execute: 'Example: `ctx_execute({language:"shell",code:"git log --oneline -5"})`. Required: language, code.\nWrite code that prints only the answer, not the raw data. Runs code on the host as the user, in the project directory (shell, powershell, javascript, typescript, python, or another runtime on PATH); only what the code prints comes back. For a large file, set `file` to its local path: the code gets it in the CTX_FILE environment variable. Set `intent` when output may be large: the matching sections come back and the full output is indexed for ctx_search. `timeoutMs` defaults to 600000; then the whole process tree is killed.',
   ctx_batch: 'Example: `ctx_batch({commands:["git log --oneline -5"],queries:["recent changes"]})`. Required: commands, queries.\nRuns several shell commands, then answers several search queries over their combined output, in one call. Use it to collect facts from more than one command at once, for example test results plus recent commits, when you need specific answers rather than the full text. Returns the matching sections and a one-line footer.',
   ctx_index: 'Example: `ctx_index({path:"docs/api.md"})`. Required: one of path, content, url.\nStores content so it can be searched later: a local file or folder (nested .gitignore files are respected), raw text, or a URL, which is fetched and converted to Markdown. Use it for documentation or large files you will query more than once, then use ctx_search instead of reading the content again. Returns the source label and how many chunks were stored.',
   ctx_search: 'Example: `ctx_search({queries:["auth middleware"]})`. Required: queries.\nSearches content stored with ctx_index and earlier sandbox output in this project. Memory files such as AGENTS.md are searched too. Pass several queries in one call. By default it searches the current worktree; set `scope` to `project` for all worktrees or `session` for this session only. Results from the current session rank first, then by relevance, ranked with measurably better recall than plain keyword search. Set `sort` to `timeline` for oldest-first order across this session, prior sessions and memory, paged with `after`; `offset` is for relevance order only. Set `source` to `decision` to search only rows where the user answered a question. Every hit names its source. Set `source` with queries `[""]` to read that source whole, in order, a full page per call; `More:` gives the next `offset`. When nothing matches, the reply states the scope and how many sources are indexed.',
