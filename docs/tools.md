@@ -5,7 +5,7 @@ Each tool rejects an unknown input field with `UNKNOWN_FIELD`.
 
 | Tool | Inputs | What it does | Source |
 |---|---|---|---|
-| `ctx_execute` | `language`, `code`, `file?`, `intent?`, `timeoutMs?`, `background?`, `summary?` | Runs code or a shell command in a sandbox; returns only what it prints, up to `OUTPUT_CAP` (16,384 B). Default timeout: `EXEC_TIMEOUT_MS` (600,000 ms); a longer job passes a larger `timeoutMs`. `background: true` returns only a pid, no output | `src/core/tools/execute.ts` |
+| `ctx_execute` | `language`, `code`, `file?`, `intent?`, `timeoutMs?`, `background?`, `summary?` | Runs code or a shell command in a sandbox; returns only what it prints, up to `OUTPUT_CAP` (16,384 B). A warning on stderr is shown when short, else stored and named in one line. Default timeout: `EXEC_TIMEOUT_MS` (600,000 ms); a longer job passes a larger `timeoutMs`. `background: true` returns only a pid, no output | `src/core/tools/execute.ts` |
 | `ctx_batch` | `commands[]`, `queries[]` | Runs the commands, indexes the output, and searches it in one call | `src/core/tools/batch.ts` |
 | `ctx_index` | `path?`, `content?`, `url?`, `source?` | Indexes a file, a folder, a text or a URL into the project database. A path source is labelled relative to the project with forward slashes on every OS (`nested/notes.md`); `ctx_search` and `ctx_purge` take `source` in either slash form | `src/core/tools/index.ts` |
 | `ctx_search` | `queries[]`, `scope?` (`session`, `worktree`, `project`; default `worktree`), `source?`, `offset?`, `sort?` (`relevance`, `timeline`), `after?` | Searches the index; returns the matching parts only, `SEARCH_REPLY_HITS` (5) per reply; a `More:` line pages on with `offset` | `src/core/tools/search.ts` |

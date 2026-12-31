@@ -17,6 +17,10 @@ export const OUTPUT_CAP = 16384; // Q2, ADR-0008, ADR-0016: one cap for replies,
 // D-EXEC-PREVIEW-1: a ctx_execute reply for output that does not fit OUTPUT_CAP is a preview of at most this many bytes;
 // the whole output is indexed and the reply ends with the ctx_search call that reaches the rest.
 export const EXEC_PREVIEW_BYTES = 4096;
+// #1650 D-1650-STDERR-OK-1: stderr at exit 0 up to this many bytes comes back in the reply: no longer than the line that would name it.
+export const STDERR_INLINE_MAX_BYTES = 48;
+export const STDERR_LABEL_SUFFIX = " (stderr)"; // the label of a stored stderr
+export const STDERR_PREFIX = "stderr: "; // in front of stderr text in a reply
 export const STATE_BUDGET = 2048; // ADR-0009 §4
 export const RESUME_CAP = 2048; // ADR-0009, GP6
 export const REPORT_CAP = 4096; // ADR-0014

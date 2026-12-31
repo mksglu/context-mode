@@ -48,6 +48,7 @@ import { buildChildEnv } from "../sandbox/env.ts";
 import { findRuntime, noRuntimeError } from "../sandbox/runtimes.ts";
 import { runProcess } from "../sandbox/spawn.ts";
 import { closeDb, openDb } from "../store/db.ts";
+import { shortStderr, stderrLine, withStderr } from "../index/stderr.ts";
 import { indexText } from "../index/text.ts";
 
 const SHELL = "shell";
@@ -191,9 +192,13 @@ export async function runWrapperMain(argv: string[], env: NodeJS.ProcessEnv): Pr
     let text: string;
     try {
       const { sourceId } = indexText(db, project, sessionId, sourceLabel(command), combined, "text");
-      const more = moreLine(dirname(argv[1] ?? ""), sourceId, description);
-      const picked = selectChunks(db, sourceId, description, OUTPUT_CAP - bytes(head) - bytes(more) - 2);
-      text = head + "\n" + picked.text + (picked.more === null ? "" : "\n" + more);
+      const dir = dirname(argv[1] ?? "");
+      const more = moreLine(dir, sourceId, description);
+      // #1650 D-1650-STDERR-OK-1: as in ctx_execute; blank terms read the stored stderr in order.
+      const err = (exitCode === 0 ? shortStderr(r.stderr) : "") ??
+        stderrLine(db, project, sessionId, sourceLabel(command), r.stderr, (id) => "node " + shellWord(join(dir, SEARCH_WRAPPER_FILE)) + " " + id + " ''");
+      const picked = selectChunks(db, sourceId, description, OUTPUT_CAP - bytes(head) - bytes(more) - 2 - (err === "" ? 0 : bytes(err) + 1));
+      text = withStderr(head + "\n" + picked.text + (picked.more === null ? "" : "\n" + more), err);
     } finally {
       closeDb(db);
     }

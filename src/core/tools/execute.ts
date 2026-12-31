@@ -22,7 +22,9 @@ import { findRuntime, noRuntimeError } from "../sandbox/runtimes.ts";
 import { runProcess, type RunResult } from "../sandbox/spawn.ts";
 import { nodeLaunch } from "../sandbox/host-node.ts";
 import { closeDb, openDb } from "../store/db.ts";
+import { shortStderr, stderrLine, stderrNotStored, withStderr } from "../index/stderr.ts";
 import { indexText } from "../index/text.ts";
+import { sourceHandle } from "../store/fts.ts";
 import { unknownField } from "./search.ts";
 import { checkCall } from "./user-rules.ts";
 
@@ -143,27 +145,48 @@ function spawnFailed(argv0: string, cwd: string): string {
   return new CtxError("SPAWN_FAILED", { detail: argv0 + " gave no exit code in " + cwd }).toLine();
 }
 
+// D-1650-STDERR-OK-1: a store that cannot open or write never turns a command that succeeded into an error.
+async function storedStderr(ctx: ToolContext, label: string, stderr: Buffer): Promise<string> {
+  try {
+    const db = await openDb(ctx.project, { inCall: true });
+    try {
+      return stderrLine(db, ctx.project, ctx.sessionId, label, stderr, (id) => 'ctx_search({queries:[""], source:' + JSON.stringify(sourceHandle(id)) + "})");
+    } finally {
+      closeDb(db);
+    }
+  } catch (err) {
+    return stderrNotStored(stderr, err);
+  }
+}
+
 // Steps 12-17.
 async function finish(input: ExecuteInput, ctx: ToolContext, r: RunResult, exitCode: number, journal: JournalFacts): Promise<ToolReply> {
   const isError = exitCode !== 0 && !(input.language === "shell" && exitCode === SOFT_EXIT && r.stderr.length === 0);
   const combined = r.stdout.toString("utf8") + (exitCode !== 0 ? r.stderr.toString("utf8") : "") + (r.held === true ? "\n" + BACKGROUND_HOLD_NOTE + "\n" : "");
   const fullBytes = Buffer.byteLength(combined, "utf8");
+  const sandboxBytes = fullBytes + (exitCode === 0 ? r.stderr.length : 0);
   const head = summaryLine(exitCode, fullBytes);
   const intent = input.intent ?? "";
   // Step 14: the whole reply, summary and echo included, fits; nothing to index (D-M2-T10-6).
   // D-EXEC-BARE-1: exit 0 and the whole output in the reply, no echo: the head line says nothing the
   // reply does not already hold, so the reply is the output. Empty output keeps the head.
   const bare = exitCode === 0 && input.summary !== true && combined !== "";
+  // #1650 D-1650-STDERR-OK-1: stderr at exit 0 ends the reply: its text when short, else its size and the call that reads it.
+  const label = sourceLabel(input.code);
+  let err = exitCode === 0 ? shortStderr(r.stderr) : "";
+  if (err === null) {
+    err = await storedStderr(ctx, label, r.stderr);
+  }
+  const errBytes = err === "" ? 0 : Buffer.byteLength(err, "utf8") + 1;
   const direct = (bare ? "" : head + "\n") + (input.summary === true ? echoBlock(input.language, input.code) + "\n" : "") + combined;
-  const fits = Buffer.byteLength(head + "\n" + (input.summary === true ? echoBlock(input.language, input.code) + "\n" : "") + combined, "utf8") <= OUTPUT_CAP;
+  const fits = Buffer.byteLength(head + "\n" + (input.summary === true ? echoBlock(input.language, input.code) + "\n" : "") + combined, "utf8") + errBytes <= OUTPUT_CAP;
   if (intent === "" && fits) {
-    return { text: direct, isError, sandboxBytes: fullBytes, journal };
+    return { text: withStderr(direct, err), isError, sandboxBytes, journal };
   }
   // Steps 15-17: index the full output, then select whole chunks within what is left of the cap.
   // D-EXEC-PREVIEW-1: output that does not fit OUTPUT_CAP gets a preview of EXEC_PREVIEW_BYTES; a small
   // output with an intent keeps the whole OUTPUT_CAP budget.
-  const label = sourceLabel(input.code);
-  const budget = (fits ? OUTPUT_CAP : EXEC_PREVIEW_BYTES) - Buffer.byteLength(head, "utf8") - 2 - moreReserve(intent, label);
+  const budget = (fits ? OUTPUT_CAP : EXEC_PREVIEW_BYTES) - Buffer.byteLength(head, "utf8") - 2 - moreReserve(intent, label) - errBytes;
   const db = await openDb(ctx.project, { inCall: true }); // D-1457-INPROC-DEFER-4
   let picked: { text: string; more: string | null };
   try {
@@ -175,7 +198,7 @@ async function finish(input: ExecuteInput, ctx: ToolContext, r: RunResult, exitC
     closeDb(db);
   }
   const text = head + "\n" + picked.text + (picked.more === null ? "" : "\n" + picked.more);
-  return { text: capBytes(text, OUTPUT_CAP).text, isError, sandboxBytes: fullBytes, journal };
+  return { text: capBytes(withStderr(text, err), OUTPUT_CAP).text, isError, sandboxBytes, journal };
 }
 
 async function handler(raw: ExecuteInput, ctx: ToolContext): Promise<ToolReply> {
