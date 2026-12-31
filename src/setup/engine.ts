@@ -679,7 +679,12 @@ const HOST_BROKEN: Partial<Record<string, readonly HostBrokenEntry[]>> = {
   ],
   // #1467 D-1467-OMP-BUN-1: OMP 19.4.9 checks its Bun runtime before any command (plugin list, --version, plugin install):
   // "error: Bun runtime must be >= 1.4.4 (found v1.3.12). Please upgrade: bun upgrade", exit 1, nothing written.
-  omp: [{ text: "Bun runtime must be", prefix: "omp needs a newer Bun: run ", fix: "bun upgrade" }],
+  // #1678 D-1678-OMP-DIR-GONE-1: the omp launcher of a source checkout runs `bun --cwd=<checkout>`; with that folder gone Bun
+  // prints "ENOENT: ... Could not change directory to "<checkout>"" and exits 1 before OMP runs.
+  omp: [
+    { text: "Bun runtime must be", prefix: "omp needs a newer Bun: run ", fix: "bun upgrade" },
+    { text: "Could not change directory to", prefix: "omp starts in a folder that is gone: put it back, or run ", fix: "npm install -g @oh-my-pi/pi-coding-agent@latest" },
+  ],
   // #1475 D-1475-HOST-NO-START-1: Node stops each launcher before the host runs. @openai/codex bin/codex.js throws
   // "Missing optional dependency @openai/codex-<platform>. Reinstall Codex: <pm> install -g @openai/codex@latest" when its
   // platform package is gone; npm's gemini shim runs a @google/gemini-cli bundle/gemini.js that is gone (MODULE_NOT_FOUND).
