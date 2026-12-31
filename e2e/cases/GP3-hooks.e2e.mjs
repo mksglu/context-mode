@@ -535,8 +535,8 @@ process.stdout.write(JSON.stringify({ loaded, out }));
 
   // The regression guard: these bytes are main's before #1661.
   const PLAIN_STUB = (bytes) => "check build result\ncheck build result\n\ncheck build result\ncheck build result\n"
-    + `Cut, ${bytes} B. Call ctx_search({queries:["check build"], source:"s0"}) ([""] in order)`;
-  const CLAUDE_STUB = 'check build result\ncheck build result\nCut, 6840 B. Call mcp__plugin_context-mode_context-mode__ctx_search({queries:["check build"], source:"s1"}) ([""] in order) Or run: node ';
+    + `Cut, ${bytes} B. Call ctx_search({queries:["check build"], source:"s0"}) ([""] for all)`;
+  const CLAUDE_STUB = 'check build result\ncheck build result\nCut, 6840 B. Call mcp__plugin_context-mode_context-mode__ctx_search({queries:["check build"], source:"s1"}) ([""] for all) Or run: node ';
 
   test("[M7] GP3/omp-bash-status-others-unchanged: normal, failed and settled bash results, odd details and other tools keep their bytes (#1661)", (t) => {
     const settled = (state) => ({ async: { state, jobId: "demo-811", type: "bash" } });
@@ -551,7 +551,7 @@ process.stdout.write(JSON.stringify({ loaded, out }));
     const at = 1 + same.length;
     assert.equal(sameId(stubOf(out[at])), PLAIN_STUB(Buffer.byteLength(exit17)), "exit 17");
     assert.equal(out[at + 1], null, "a small output reaches the model whole, with OMP's notice");
-    assert.equal(sameId(stubOf(out[at + 2])), 'check build result\ncheck build result\nCut, 6840 B. Call ctx_search({queries:["check build"], source:"s0"}) ([""] in order)', "the state is read on bash only");
+    assert.equal(sameId(stubOf(out[at + 2])), 'check build result\ncheck build result\nCut, 6840 B. Call ctx_search({queries:["check build"], source:"s0"}) ([""] for all)', "the state is read on bash only");
   });
 
   test("[M5] GP3/pi-claude-bash-status-unchanged: Pi and Claude Code keep their bash stub byte for byte, whatever OMP's state fields say (#1661)", async (t) => {

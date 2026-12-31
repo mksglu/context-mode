@@ -101,7 +101,7 @@ function buildInput(totalBytes) {
 // which is not part of the chunked content and must not be checked against the input's lines. No pattern match: three fixed parts.
 function isHandleLine(line) {
   const at = line.indexOf("ctx_search({queries:[");
-  return at >= 0 && line.indexOf(", source:", at) > at && line.startsWith("Cut, ") && (line.endsWith(' ([""] in order)') || line.endsWith(" lines)") || line.endsWith(" line)"));
+  return at >= 0 && line.indexOf(", source:", at) > at && line.startsWith("Cut, ") && (line.endsWith(' ([""] for all)') || line.endsWith(" lines)") || line.endsWith(" line)"));
 }
 function stripMoreLine(output) {
   const lines = output.split("\n");
