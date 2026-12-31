@@ -16,7 +16,7 @@ import {
 import type {
   AdapterRow, CanonicalHookEvent, Decision, DbHandle, EventKind, HookOutput, ProjectContext, ToolCall, ToolResultInfo,
 } from "../contracts/types.ts";
-import { codexRunHead, modelRunExit } from "../../adapters/codex-run.ts";
+import { codexRunHead, modelRunExit } from "./codex-run.ts";
 import { getAdapter, hasRecall, hasReplace } from "../../adapters/table.ts";
 import { decide, ownFileDump, runWrapperCommand } from "../policy/decide.ts";
 import { substitutions } from "../policy/lexer.ts";
