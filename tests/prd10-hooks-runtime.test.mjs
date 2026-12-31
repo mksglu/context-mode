@@ -166,17 +166,18 @@ describe("PRD-v2 section 10: dispatch, replace and handle line (GP3, GP6)", () =
     assert.deepEqual(out, { stdout: "", exitCode: 0 });
   });
 
-  test("SessionStart startup: resume hint once per session (GP3/hint-once-per-session)", async () => {
-    const p = cc({ hook_event_name: "SessionStart", source: "startup" });
-    const first = parsed(await handleHook("claude-code", p, env));
-    assert.ok(first.additionalContext.includes("mcp__plugin_context-mode_context-mode__ctx_resume"));
-    assert.equal(await handleHook("claude-code", p, env).then((o) => o.stdout), "");
-  });
-
-  test("GP6/hint-names-platform-tool: Codex resume hint names mcp__context_mode__ctx_resume", async () => {
-    const out = await handleHook("codex", cc({ hook_event_name: "SessionStart", source: "startup" }), env);
-    assert.ok(parsed(out).additionalContext.includes("mcp__context_mode__ctx_resume"));
-  });
+  // D-1670-RESUME-ROWS-1 (#1670): the hint says "this session may have run before", so it goes out only when the journal
+  // holds a row of this session. ctx_resume reads this session only, so on a new session it had nothing to give.
+  for (const [agent, tool] of [["claude-code", "mcp__plugin_context-mode_context-mode__ctx_resume"], ["codex", "mcp__context_mode__ctx_resume"]]) {
+    test(`[#1670] ${agent}: a new session gets no resume hint, a session with rows gets it once (GP3/hint-once-per-session, GP6/hint-names-platform-tool)`, async () => {
+      const sid = "resume-rows-" + agent;
+      const start = (source) => handleHook(agent, { ...cc({ hook_event_name: "SessionStart", source }), session_id: sid }, env);
+      assert.equal((await start("startup")).stdout, "", "a new session has nothing to resume");
+      await handleHook(agent, { ...cc({ hook_event_name: "UserPromptSubmit", prompt: "fix the parser" }), session_id: sid }, env);
+      assert.ok(parsed(await start("resume")).additionalContext.includes("Call " + tool + " for a summary"), "a resumed session with rows gets the hint");
+      assert.equal((await start("resume")).stdout, "", "once per session");
+    });
+  }
 
   test("SessionStart compact on claude-code (compactSummary none, D-M7-CL-1): the renderState block, not the pointer", async () => {
     const out = await handleHook("claude-code", cc({ hook_event_name: "SessionStart", source: "compact" }), env);

@@ -378,19 +378,29 @@ test("[M4] GP6/no-resume-hint-mid-session", async (t) => {
   assert.equal(await f.hook("gemini", "gp6-mid-g", { hook_event_name: "BeforeAgent", prompt: "hi" }), null);
 });
 
-// D-FU-GCH-2: Gemini has no SessionStart hook (D-FU-GCH-1), so the resume hint rides the first BeforeAgent of a
-// session, once, keyed by the payload session id, and only when this worktree already holds a Gemini journal row.
-test("[M4] GP6/gemini-resume-hint-first-turn-only", async (t) => {
+// D-1670-RESUME-ROWS-1 (#1670, replaces D-FU-GCH-2): a first turn is a session with no journal row, and ctx_resume reads
+// this session only, so a resume hint there led to an empty answer. Gemini gets none; the host replays a resumed session.
+test("[M4] GP6/gemini-first-turn-no-resume-hint", async (t) => {
   const f = fixture(t);
-  const HINT = "This session may have run before. Call mcp_context-mode_ctx_resume for a summary of what happened.";
   const turn = (sid, prompt) => f.hook("gemini", sid, { hook_event_name: "BeforeAgent", prompt });
   assert.equal(await turn("gp6-g-seed", "first ever prompt"), null, "nothing to resume: no hint");
-  assert.equal(await turn("gp6-g-seed", "second prompt"), null, "mid-session: no hint");
-  assert.equal(await turn("gp6-g-one", "pick up the work"), HINT, "new session, rows to resume: first turn gets the hint");
-  assert.equal(await turn("gp6-g-one", "go on"), null, "second turn of the same session: no hint");
-  assert.equal(await turn("gp6-g-one", "and on"), null, "third turn of the same session: no hint");
-  assert.equal(await turn("gp6-g-two", "again"), HINT, "another new session: first turn gets the hint");
-  assert.equal(await turn("gp6-g-two", "more"), null, "its second turn: no hint");
+  assert.equal(await turn("gp6-g-one", "pick up the work"), null, "a new session: no hint, though the worktree has rows");
+  assert.equal(await turn("gp6-g-one", "go on"), null, "second turn: no hint");
+});
+
+// D-1670-RESUME-ROWS-1: the hint and ctx_resume agree. No hint when ctx_resume has no row; a hint when it has a state block.
+test("[M4] GP6/resume-hint-only-with-rows", async (t) => {
+  const f = fixture(t);
+  const c = await f.server();
+  const sid = "gp6-rows";
+  const start = (source) => f.hook("codex", sid, { hook_event_name: "SessionStart", source });
+  const resume = async () => textOf(await call(c, "ctx_resume", { session: sid }));
+  assert.equal(await start("startup"), null, "a new session: no hint");
+  assert.equal(await resume(), "ctx_resume: no journal rows for this session yet.");
+  await f.hook("codex", sid, { hook_event_name: "UserPromptSubmit", prompt: "fix the parser" });
+  assert.equal(await start("resume"), "This session may have run before. Call mcp__context_mode__ctx_resume for a summary of what happened.");
+  assertStateBlock(await resume(), sid);
+  assert.equal(await start("resume"), null, "once per session");
 });
 
 // ADR-0009 §8.2 decision tag, rule 1: an answered AskUserQuestion writes "Q: <question> → A: <label>".
