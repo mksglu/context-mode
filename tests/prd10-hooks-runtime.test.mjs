@@ -2753,9 +2753,14 @@ describe("PRD-v2 section 10: hook entry argv and stdin handling (GP7)", () => {
   // hook_event_name, cwd, session_id; exit 0 stdout is added to the agent's context. The hook prints the resume
   // line once per session id (E5, A20): empty stdout is the right answer for a repeat or a payload without session_id.
   const KIRO_RESUME = "This session may have run before. Call mcp_context_mode_ctx_resume for a summary of what happened.";
+  // D-1670-RESUME-ROWS-1: only a session with journal rows gets the line, so each of these has a prompt row first.
+  const kiroRan = (session_id) => {
+    assert.equal(run(["--agent", "kiro"], JSON.stringify({ hook_event_name: "UserPromptSubmit", cwd: repo, session_id, prompt: "earlier work" })).status, 0);
+    return session_id;
+  };
 
   test("kiro SessionStart: first call of a session prints the resume line with the kiro tool prefix, exit 0", () => {
-    const p = { hook_event_name: "SessionStart", cwd: repo, session_id: "kiro-ss-1" };
+    const p = { hook_event_name: "SessionStart", cwd: repo, session_id: kiroRan("kiro-ss-1") };
     const r = run(["--agent", "kiro"], JSON.stringify(p));
     assert.equal(r.status, 0);
     assert.equal(r.stdout, KIRO_RESUME);
@@ -2763,18 +2768,19 @@ describe("PRD-v2 section 10: hook entry argv and stdin handling (GP7)", () => {
   });
 
   test("kiro SessionStart: same session id again prints nothing (once per session, not a failure)", () => {
-    const p = { hook_event_name: "SessionStart", cwd: repo, session_id: "kiro-ss-2" };
+    const p = { hook_event_name: "SessionStart", cwd: repo, session_id: kiroRan("kiro-ss-2") };
     assert.equal(run(["--agent", "kiro"], JSON.stringify(p)).stdout, KIRO_RESUME);
     const again = run(["--agent", "kiro"], JSON.stringify(p));
     assert.equal(again.status, 0);
     assert.equal(again.stdout, "");
     assert.equal(again.stderr, "");
-    const other = run(["--agent", "kiro"], JSON.stringify({ ...p, session_id: "kiro-ss-3" }));
+    const other = run(["--agent", "kiro"], JSON.stringify({ ...p, session_id: kiroRan("kiro-ss-3") }));
     assert.equal(other.stdout, KIRO_RESUME);
+    assert.equal(run(["--agent", "kiro"], JSON.stringify({ ...p, session_id: "kiro-ss-new" })).stdout, "", "a new session has nothing to resume");
   });
 
   test("kiro SessionStart: legacy agentSpawn prints the same line; no session_id prints nothing (E5)", () => {
-    const spawn = { hook_event_name: "agentSpawn", cwd: repo, session_id: "kiro-ss-4" };
+    const spawn = { hook_event_name: "agentSpawn", cwd: repo, session_id: kiroRan("kiro-ss-4") };
     assert.equal(run(["--agent", "kiro"], JSON.stringify(spawn)).stdout, KIRO_RESUME);
     const none = run(["--agent", "kiro"], JSON.stringify({ hook_event_name: "SessionStart", cwd: repo }));
     assert.equal(none.status, 0);
