@@ -21,6 +21,7 @@ import { hostUpdateCommand } from "../src/core/project/config-dir.ts";
 import { openReadOnlyHandle } from "../src/core/store/open-read.ts";
 import { nodeLaunch } from "../src/core/sandbox/host-node.ts";
 import { getAdapter, ADAPTERS } from "../src/adapters/table.ts";
+import { checkIntegrity } from "../src/core/ops/integrity.ts";
 import { checkDb, checkIndex } from "../src/core/ops/doctor-db.ts";
 import { openDb, closeDb } from "../src/core/store/db.ts";
 import * as C from "../src/core/contracts/constants.ts";
@@ -1008,6 +1009,43 @@ describe("ADR-0010 doctor D8, D9: database and index checks", { concurrency: CON
     assert.equal(r.row.fixCommand, "doctor will heal context.db on the next run");
     assert.equal(r.integrityFailed, true);
     assert.equal(r.schemaStale, false);
+  });
+
+  // #1672 D-1672-INTEGRITY-CHILD-1: integrity_check reads the whole file (about 10 ms per MB) in one call that nothing can
+  // stop, so on a 3 GB store ctx_doctor held an in-process host for half a minute. A store over the inline size is checked
+  // by a process of its own; inlineMaxBytes 0 makes this small store a large one.
+  const CHILD = { env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot ?? "" }, inlineMaxBytes: 0 };
+
+  test("[#1672] D8 on a large store: a process of its own checks it, the result stays for the next call", async (t) => {
+    const p = project(t);
+    await freshDb(p);
+    const file = join(p.dbPath, "..", "integrity.json");
+    const first = await checkDb(p, undefined, { ...CHILD, waitMs: 30_000 });
+    assert.deepEqual([first.row.status, first.integrityFailed], ["PASS", false]);
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).ok, true, "the result is a file, so a host that restarts keeps it");
+    // The next call reads it: no second process, no wait.
+    const next = await checkDb(p, undefined, { ...CHILD, env: { PATH: "" }, waitMs: 0 });
+    assert.equal(next.row.status, "PASS");
+    // Old results do not count: with no time to wait, the call says the check runs and how to get the result.
+    writeFileSync(file, JSON.stringify({ ok: true, at: Date.now() - 11 * 60_000 }));
+    const r = await checkDb(p, undefined, { ...CHILD, waitMs: 0 });
+    assert.equal(r.row.status, "UNKNOWN");
+    assert.ok(r.row.detail.startsWith("integrity_check of ") && r.row.detail.endsWith(" MB runs in the background; call ctx_doctor again for its result"), r.row.detail);
+    assert.equal(r.integrityFailed, false, "no heal starts on a check that is not done");
+    assert.equal((await checkDb(p, undefined, { ...CHILD, waitMs: 30_000 })).row.status, "PASS", "the call after it has the result");
+  });
+
+  test("[#1672] D8 on a large store: a corrupt store FAILs through the child too, and a child that cannot run falls back to the check here", async (t) => {
+    const p = project(t);
+    writeFileSync(p.dbPath, Buffer.alloc(8192, 0x41));
+    const bad = await checkDb(p, undefined, { ...CHILD, waitMs: 30_000 });
+    assert.deepEqual([bad.row.status, bad.row.detail, bad.integrityFailed], ["FAIL", "integrity_check failed", true]);
+    const q = project(t);
+    await freshDb(q);
+    const db = new DatabaseSync(q.dbPath, { readOnly: true });
+    try {
+      assert.deepEqual(await checkIntegrity(db, q.dbPath, { ...CHILD, waitMs: 30_000, env: { ...CHILD.env, NODE_OPTIONS: "--no-such-option" } }), { ok: true });
+    } finally { db.close(); }
   });
 
   test("[M5] doctor-db/D8-not-a-database-is-integrity-cause-not-stale", async (t) => {

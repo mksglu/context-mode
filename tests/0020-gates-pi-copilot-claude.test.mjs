@@ -913,6 +913,29 @@ createInterface({ input: process.stdin }).on("line", (l) => {
       return other;
     };
 
+    // #1672 D-1672-OC-PROJECT-ENTRY-1: OpenCode merges <project>/opencode.json(c), so a native entry there loads the hooks and
+    // the tools in that project (ctx_doctor D3 reads it). Terminal doctor said "not set up" and named a second install.
+    test("a native entry in the project's opencode.json: doctor there passes and says it is this project only, in another project it is not set up (#1672)", SKIP_SH_OC, async (t) => {
+      const s = sandbox(t);
+      fakeOpencode(s, "opencode v2.7.0");
+      put(s, {});
+      const proj = inProject(s);
+      for (const name of ["opencode.json", "opencode.jsonc"]) {
+        const file = path.join(proj, name);
+        writeFileSync(file, '{\n  // ours\n  "plugins": ["other", "context-mode"]\n}\n');
+        const d = await runDoctor({ ...opts(s), cwd: proj });
+        assert.equal(d.agents[0].status, "PASS", JSON.stringify(d.agents[0]));
+        assert.deepEqual([d.exitCode, d.agents[0].reason, d.agents[0].checks.map((c) => [c.name, c.ok, c.warn])], [0, undefined, [["hook-registered", true, true]]]);
+        assert.ok(d.agents[0].checks[0].detail.includes(file) && d.agents[0].checks[0].detail.includes("this project only"), d.agents[0].checks[0].detail);
+        rmSync(file);
+      }
+      writeFileSync(path.join(proj, "opencode.json"), '{"plugins":["other"]}');
+      assert.equal((await runDoctor({ ...opts(s), cwd: proj })).agents[0].status, "FAIL", "another plugin is not ours");
+      writeFileSync(path.join(proj, "opencode.json"), '{"plugins":["context-mode"]}');
+      const other = await runDoctor({ ...opts(s), cwd: otherProject(s) });
+      assert.ok(other.agents[0].status === "FAIL" && other.agents[0].reason.startsWith("not set up"), JSON.stringify(other.agents[0]));
+    });
+
     test("a project .opencode/plugins file of ours: setup there keeps the global path entry, doctor in another project passes (#1349)", SKIP_SH_OC, async (t) => {
       const s = sandbox(t);
       fakeOpencode(s, "opencode v2.2.6");
