@@ -546,6 +546,17 @@ describe("ADR-0016: replace pointer the caller can call (#1342, #1358)", () => {
     }
   });
 
+  test("[#1651] D-1651-LAYOUT-1: a replaced Bash output reads back with its own blank lines and CR", async () => {
+    for (const text of [Array.from({ length: 600 }, (_, i) => "line " + i).join("\n\n\n") + "\n", Array.from({ length: 700 }, (_, i) => "row " + i + "\r\n").join("")]) {
+      const r = await replaced(bash1466(sid1466(), "cat gaps-" + text.length + ".txt", text));
+      const s = runTwin(twinOf(r), "");
+      assert.equal(s.status, 0, s.stderr);
+      const n = Buffer.byteLength(text);
+      assert.ok(s.stdout.slice(0, s.stdout.indexOf("\n")).endsWith(" in order, bytes 0-" + n + " of " + n + ":"), s.stdout.slice(0, 200));
+      assert.ok(s.stdout.slice(s.stdout.indexOf("\n") + 1) === text + "\n", JSON.stringify(s.stdout.slice(0, 200)));
+    }
+  });
+
   test("#1466 the agent's Bash call that runs the printed search.mjs twin passes whole; a search.mjs of another dir is still replaced", async () => {
     const text = big(400, "issue");
     const S1 = sid1466();
