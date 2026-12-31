@@ -427,6 +427,39 @@ describe("PRD-v2 section 9: ctx_execute", { concurrency: CONC }, () => {
     }
   });
 
+  // #1650: stderr of a command that exits 0 was dropped with no line and no way to fetch it.
+  test("[#1650] D-1650-STDERR-OK-1: stderr at exit 0 comes back when short, else one line names its size and the read; no stderr, no change", async () => {
+    if (process.platform === "win32") return;
+    const root = tmpRoot("err0");
+    try {
+      const run = (code, extra = {}) => ctxExecute.handler({ language: "shell", code, ...extra }, ctxFor(root));
+      const short = await run("echo built; echo 'WARN quaggawarn deprecated' >&2");
+      assert.deepEqual([short.isError, short.text], [false, "built\nstderr: WARN quaggawarn deprecated"]);
+      const cut = await run("printf built; echo 'WARN no newline before' >&2");
+      assert.equal(cut.text, "built\nstderr: WARN no newline before");
+      assert.equal((await run("echo only-err >&2")).text, "exit 0 \u00b7 0 B\nstderr: only-err");
+      const long = await run("echo built; for i in $(seq 1 40); do echo \"WARN $i zebrawarn\" >&2; done");
+      const m = long.text.match(/^built\nstderr, (\d+) B: ctx_search\(\{queries:\[""\], source:"(s\w+)"\}\)$/);
+      assert.ok(m, long.text);
+      const read = await ctxSearch.handler({ queries: [""], source: m[2] }, ctxFor(root));
+      assert.ok(read.text.includes("WARN 1 zebrawarn") && read.text.includes("WARN 40 zebrawarn"), read.text.slice(0, 300));
+      // Over the reply cap: the preview, its pointer and the stderr line fit together.
+      const big = await run("seq 1 20000; for i in $(seq 1 40); do echo \"WARN $i\" >&2; done");
+      assert.ok(big.text.startsWith("exit 0 \u00b7 ") && big.text.includes("\nstderr, ") && Buffer.byteLength(big.text) <= C.OUTPUT_CAP, big.text.slice(-300));
+      const broken = ctxFor(root);
+      writeFileSync(join(root, "not-a-dir"), "x");
+      broken.project = { ...broken.project, projectDir: join(root, "not-a-dir"), dbPath: join(root, "not-a-dir", "context.db") };
+      const kept = await ctxExecute.handler({ language: "shell", code: "echo built; seq 1 90 >&2" }, broken);
+      assert.ok(!kept.isError && kept.text.startsWith("built\nstderr, 261 B: not stored. "), kept.text);
+      // Unchanged replies: no stderr, blank stderr, and a failing command.
+      assert.equal((await run("echo built")).text, "built\n");
+      assert.equal((await run("echo built; echo >&2")).text, "built\n");
+      assert.equal((await run("echo out; echo bad >&2; exit 3")).text, "exit 3 \u00b7 8 B\nout\nbad\n");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("[M2] GP4/project-cwd-temp-dir-cleanup: runs in the project cwd, temp dir gone afterward", async () => {
     const root = tmpRoot("cwd");
     try {
@@ -596,6 +629,27 @@ describe("PRD-v2 section 9: ctx_batch", { concurrency: CONC }, () => {
       const out = await ctxBatch.handler({ commands: ["echo alpha", "echo beta"], queries: ["alpha"] }, ctxFor(root));
       assert.equal(out.isError, false);
       assert.ok(out.text.includes("alpha"));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("[#1650] D-1650-STDERR-OK-1: ctxBatch searches the stderr of a command that exits 0, and says when it was not shown", async () => {
+    if (process.platform === "win32") return;
+    const root = tmpRoot("berr0");
+    try {
+      const run = (commands, queries) => ctxBatch.handler({ commands, queries }, ctxFor(root));
+      const hit = await run(["echo built; echo 'WARN quaggawarn deprecated' >&2"], ["quaggawarn"]);
+      assert.ok(hit.text.includes("WARN quaggawarn deprecated") && !hit.text.includes("No hits."), hit.text);
+      assert.ok(hit.text.includes("stderr: WARN quagga"), hit.text);
+      const short = await run(["printf 'built-%s\\n' abc; echo 'WARN other' >&2"], ["built-abc"]);
+      assert.ok(short.text.startsWith("## built-abc\nbuilt-abc\n") && short.text.endsWith("\nstderr: WARN other"), short.text);
+      const long = await run(["printf 'built-%s\\n' abc; for i in $(seq 1 90); do echo \"WARN $i\" >&2; done"], ["built-abc"]);
+      const m = long.text.match(/\nmore, stderr too: ctx_search\(\{queries:\[\.\.\.\], source:"(ctx_batch:[\d:]+)"\}\)$/);
+      assert.ok(m, long.text);
+      const read = await ctxSearch.handler({ queries: [""], source: m[1] }, ctxFor(root));
+      assert.ok(read.text.includes("built-abc") && read.text.includes("WARN 90"), read.text.slice(0, 300));
+      assert.equal((await run(["echo plain-abc"], ["plain-abc"])).text, "## plain-abc\nplain-abc");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

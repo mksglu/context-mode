@@ -609,6 +609,17 @@ describe("ADR-0016: run wrapper", { concurrency: CONC }, () => {
     assert.equal(r.stdout, "exit 0 · 6 B\nhello\n");
   });
 
+  test("[#1650] D-1650-STDERR-OK-1: run.mjs names the stderr of a command that exits 0, and its search.mjs call reads it", (t) => {
+    const { run, search } = fixture(t);
+    const short = run([b64("echo hello; echo 'WARN old' >&2"), b64("[]")]);
+    assert.deepEqual([short.status, short.stdout], [0, "exit 0 · 6 B\nhello\nstderr: WARN old\n"]);
+    const long = run([b64("echo hello; i=0; while [ $i -lt 40 ]; do i=$((i+1)); echo \"WARN $i\" >&2; done"), b64("[]")]);
+    const m = long.stdout.match(/\nstderr, \d+ B: node .*search\.mjs\S* (\d+) ''\n$/);
+    assert.ok(long.status === 0 && m, long.stdout);
+    const read = search([m[1], ""]);
+    assert.ok(read.stdout.includes("WARN 1\n") && read.stdout.includes("WARN 40"), read.stdout);
+  });
+
   test("[M3] run.mjs: the subagent sees the command's own exit code", (t) => {
     const { run } = fixture(t);
     const r = run([b64("echo out; echo err >&2; exit 3"), b64("[]")]);
