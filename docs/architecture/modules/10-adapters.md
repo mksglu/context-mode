@@ -225,7 +225,7 @@ export function encode(ev: CanonicalHookEvent, d: Decision, extra?: string): Hoo
 | result (Post) | `tool_response.is_error` |
 | hint field | `hookSpecificOutput.additionalContext` |
 | deny field | `hookSpecificOutput.permissionDecision="deny"` + reason, or process exit `2` |
-| replace field | none — Codex has no `updatedToolOutput` equivalent; case C has no substitute (documented gap) |
+| replace field | top-level `decision="block"` + `reason`: the reason takes the place of the tool result (D-1666-CODEX-REPLACE-1). Only for a `Bash` call that the model itself made and whose exit code the transcript (`transcript_path`) holds. A Code Mode script's call and case C stay whole |
 
 Install note (DECISIONS-r9 R6): `--dangerously-bypass-hook-trust` and `sandbox_workspace_write.network_access = true` are live-harness flags for `codex exec` only (no trust prompt exists in `exec`; localhost fixtures need network) — never set for an interactive Codex session. A user approves hook trust once in the interactive CLI; `ctx_doctor` reports "Codex hooks not trusted" when the hooks file exists and no hook row was ever journaled for a Codex session (`probe-codex.md` Setup).
 

@@ -99,7 +99,7 @@
 - No model price table in the OSS. Prices change, and a stale table gives wrong answers silently (the Gateway had this exact bug on 2026-11-24 with two missing models).
 - No telemetry. All learning uses the local journal on the user's machine.
 - No Gateway change here (section 10.4).
-- No change for Codex: it has no replace row.
+- No change for Codex: it has no replace row. (Amended by D-1666-CODEX-REPLACE-1: a shell call that the model itself made is replaced; Codex still has no row in `REPLACE_ROWS`.)
 
 ## 6. Positioning and UVP
 

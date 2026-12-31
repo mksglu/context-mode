@@ -133,6 +133,7 @@ const BY_ID = new Map<AgentId, AdapterRow>(ADAPTERS.map((r) => [r.id, r]));
 // gemini: AfterTool decision deny + reason replaces the result (D-HA-GEMINI-REPLACE-1).
 // opencode: the plugin sets result.content (2.x) or output.output (1.19) in-process; both hosts read that object back
 // after the hook (D-R54-OC-REPLACE-1, #1347). Not in DUMP_REPLACE_ROWS: execute.before can deny a large cat first.
+// codex is out: its replace is per call, not per row (D-1666-CODEX-REPLACE-1, src/adapters/codex-run.ts), so its denies stay.
 const REPLACE_ROWS: ReadonlySet<AgentId> = new Set<AgentId>(["claude-code", "gemini", "copilot-cli", "pi", "opencode", "omp"]); // omp: the Pi tool_result rewrite (ADR-0026)
 
 export function hasReplace(row: AdapterRow): boolean {

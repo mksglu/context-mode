@@ -19,6 +19,8 @@ Check: `context-mode doctor`
 
 The plugin brings the MCP server, the hooks and the skills. Codex runs a hook only when it is trusted. After `codex plugin add`, Codex 0.156.1 lists the plugin hooks `untrusted` (`hooks/list`). Run `context-mode setup --agents codex` after the install and after each plugin update: it asks Codex (`codex app-server`, `hooks/list`) for the hooks of `context-mode@context-mode` and writes one `[hooks.state]` trust table per hook in `config.toml`, with the key and hash Codex reports. It trusts only our own plugin hooks, never user hooks or other plugins. Checked live on Codex 0.156.1 in a clean CODEX_HOME: 4 of 4 hooks `trusted`, and a `cat` of a 192 KB log in `codex exec` is blocked by the PreToolUse hook. Restart Codex after the install.
 
+When a shell output over 4 KB is replaced by its best lines and a `ctx_search` call, Codex shows the hook as "PostToolUse Blocked". The command did run, and its whole output is stored. A command that a Code Mode script runs keeps its output: it goes to the script.
+
 The trust step needs the `context-mode` command, so install it from npm first:
 
 ```sh

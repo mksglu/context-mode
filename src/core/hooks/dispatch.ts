@@ -16,6 +16,7 @@ import {
 import type {
   AdapterRow, CanonicalHookEvent, Decision, DbHandle, EventKind, HookOutput, ProjectContext, ToolCall, ToolResultInfo,
 } from "../contracts/types.ts";
+import { codexRunHead, modelRunExit } from "../../adapters/codex-run.ts";
 import { getAdapter, hasRecall, hasReplace } from "../../adapters/table.ts";
 import { decide, ownFileDump, runWrapperCommand } from "../policy/decide.ts";
 import { substitutions } from "../policy/lexer.ts";
@@ -579,7 +580,11 @@ async function postReplace(ev: CanonicalHookEvent, row: AdapterRow, project: Pro
   if (result.keep === true) return ALLOW; // D-M2-MCP-1: an MCP result with a non-text block stays as the host made it
   // ADR-0001: one path per row, no runtime fallback. A row with no replace channel gets no replace decision on
   // any path, the subagent one too (D-STATS-RET-2): its encoder drops it, so the model gets the whole output.
-  if (!hasReplace(row)) return ALLOW;
+  // D-1666-CODEX-REPLACE-1 (#1666): a Codex shell call is replaced only when its transcript says that the model made the
+  // call and how it ended. Else, and for a Codex subagent, the output stays whole.
+  const codexExit = ev.agent === "codex" && !isSubagentCall(ev) && tool.canonicalName === SHELL_TOOL && ev.transcript !== undefined && tool.callId !== undefined
+    ? modelRunExit(ev.transcript, tool.callId) : undefined;
+  if (!hasReplace(row) && codexExit === undefined) return ALLOW;
   // D-1558-NO-CTX-TOOLS-1 (#1558, as D-1382-NO-ROUTE-1): a host that did not take ctx_search has no call that opens the
   // handle, so the replace is a dead end: the output reaches it whole.
   if (ev.ctxTools === false) return ALLOW;
@@ -677,6 +682,7 @@ async function postReplace(ev: CanonicalHookEvent, row: AdapterRow, project: Pro
   const digest = shapeParts(text, rankQuery ?? intent, SHAPE_RETURN_BYTES); // D-M2-JSON-1
   const selected = digest !== null ? { text: digest.units, more: "" } : selectChunksInMemory(chunks, intent, budget, label, rankQuery);
   const output = selected.more !== null ? replaceOutput((digest?.header ?? "") + selected.text, pointer) : selected.text;
+  if (codexExit !== undefined) return { kind: "replace", output: codexRunHead(codexExit, text) + output };
   if (result.status === undefined || !caller.ctx) return { kind: "replace", output };
   const pointers = [handleLine, ...SHORT_HANDLE_LINES(intent, handle, result.bytes, row.toolNamePrefix, asked)];
   return { kind: "replace", output: withStatus(output, selected.text, result.status, pointers) };

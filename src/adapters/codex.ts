@@ -1,5 +1,6 @@
 // impl/10 §3: Codex CLI 0.156.1 uses the Claude hook shape (plus turn_id, model).
-// Own prefix is underscore (DECISIONS-r9 R1); source "fork" -> "resume" (impl/10 A4); no replace field.
+// Own prefix is underscore (DECISIONS-r9 R1); source "fork" -> "resume" (impl/10 A4).
+// replace is PostToolUse decision block + reason (D-1666-CODEX-REPLACE-1).
 import type { CanonicalHookEvent, Decision, HookOutput } from "../core/contracts/types.ts";
 import { decodeClaudeShape, encodeClaudeShape } from "./claude-code.ts";
 
@@ -19,10 +20,15 @@ export function decode(raw: unknown): CanonicalHookEvent {
     const p = raw as Record<string, unknown>;
     return { event: STOP_EVENT, agent: "codex", sessionId: String(p.session_id ?? ""), cwd: String(p.cwd ?? "") };
   }
-  return decodeClaudeShape(raw, "codex", TOOL_NAME_PREFIX, CODEX_SOURCES);
+  const ev = decodeClaudeShape(raw, "codex", TOOL_NAME_PREFIX, CODEX_SOURCES);
+  const file = (raw as Record<string, unknown>).transcript_path;
+  if (ev.event === "PostToolUse" && typeof file === "string" && file !== "") ev.transcript = file;
+  return ev;
 }
 
 export function encode(ev: CanonicalHookEvent, d: Decision, _extra?: string): HookOutput {
   if (ev.event === STOP_EVENT) return EMPTY; // D-1323-CODEX-STOP-1: Codex's Stop reply {continue, decision, ...} has no hookSpecificOutput
+  // D-1666-CODEX-REPLACE-1: "Codex records the feedback, replaces the tool result with that feedback" (Codex hooks docs, PostToolUse).
+  if (d.kind === "replace" && ev.event === "PostToolUse") return { stdout: JSON.stringify({ decision: "block", reason: d.output }), exitCode: 0 };
   return encodeClaudeShape(ev, d, false);
 }

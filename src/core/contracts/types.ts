@@ -20,6 +20,7 @@ export interface CanonicalHookEvent {
   tool?: ToolCall;         // Pre/PostToolUse
   result?: ToolResultInfo; // PostToolUse
   turn?: number;
+  transcript?: string;     // the host's session file, on a host whose hook reads the exit code from it (Codex, D-1666-CODEX-REPLACE-1)
 }
 
 export interface ToolCall {

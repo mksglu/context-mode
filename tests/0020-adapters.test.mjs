@@ -913,8 +913,9 @@ describe("ADR-0020 adapters", () => {
       });
     });
 
-    test("encode replace is a no-op on Codex (no replace field, documented gap)", () => {
-      assert.deepEqual(encode({ ...pre, event: "PostToolUse" }, { kind: "replace", output: "x" }), { stdout: "", exitCode: 0 });
+    test("encode replace is decision block + reason on PostToolUse only (D-1666-CODEX-REPLACE-1)", () => {
+      assert.deepEqual(encode({ ...pre, event: "PostToolUse" }, { kind: "replace", output: "x" }), { stdout: '{"decision":"block","reason":"x"}', exitCode: 0 });
+      assert.deepEqual(encode(pre, { kind: "replace", output: "x" }), { stdout: "", exitCode: 0 });
     });
 
     // D-NI-CODEX-TRUST-4 audit: tests/fixtures/host-schemas/codex.json holds Codex's own output schemas (rust-v0.166.0
