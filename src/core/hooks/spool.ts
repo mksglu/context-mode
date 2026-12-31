@@ -16,6 +16,7 @@ import { appendEvent, tagSubagent } from "../journal/append.ts";
 import { parseCompactBoundary } from "../journal/read.ts";
 import { deleteChunkRows, insertChunks, insertUnits, reserveSource, type SourceDraft } from "../store/fts.ts";
 import { chunkText } from "../index/chunk.ts";
+import { layoutOf } from "../index/layout.ts";
 import { buildUnits } from "../index/units.ts";
 import { reportDetached } from "./fallback.ts";
 
@@ -287,10 +288,16 @@ function noteLate(db: DbHandle, sessionId: string, at: number, seq: number): voi
   metaSet(db, key, JSON.stringify({ seq: b.seq, source: b.source, at: b.at, late: [...b.late, seq] }));
 }
 
+// D-1651-LAYOUT-1: the source row of an output with what its chunks leave out of the text.
+function withLayout(op: SpoolOp & { t: "src" }, chunks: Chunk[]): SourceDraft {
+  const layout = layoutOf(op.text, chunks);
+  return layout === undefined ? op.src : { ...op.src, layout };
+}
+
 function storeSrc(db: DbHandle, op: SpoolOp & { t: "src" }, c: Chunk[], units: Units, spooled: boolean, cur: Cur): number | null {
   let id = op.id;
   if (id === null) {
-    id = reserveSource(db, op.src, c);
+    id = reserveSource(db, withLayout(op, c), c);
     cur.op = { ...op, id };
   } else if (spooled) {
     // A spooled finish: the source may hold part of its chunks from the busy try, and a purge may have removed it.
@@ -347,7 +354,7 @@ function storeSpooled(db: DbHandle, op: SpoolOp & { t: "src" }, parts: Parts, cu
     const id = kept?.id ?? op.id;
     if (id === null) {
       const c = parts.chunks();
-      const fresh = { id: reserveSource(h, op.src, c), c: 0, u: 0 };
+      const fresh = { id: reserveSource(h, withLayout(op, c), c), c: 0, u: 0 };
       metaSet(h, key, JSON.stringify(fresh));
       return { ...fresh, n: c.length };
     }
@@ -555,7 +562,7 @@ export function indexAfterAnswer(project: ProjectContext, db: DbHandle, op: Spoo
   let id: number;
   try {
     id = withWrite(db, (h) => {
-      const sid = reserveSource(h, op.src, chunks);
+      const sid = reserveSource(h, withLayout(op, chunks), chunks);
       metaSet(h, key, JSON.stringify({ id: sid, c: 0, u: 0 }));
       return sid;
     });

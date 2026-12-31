@@ -23,7 +23,7 @@ import {
 import { CtxError } from "../contracts/errors.ts";
 import type { DbHandle } from "../contracts/types.ts";
 import { closeDb, withWrite } from "./db.ts";
-import { setChunkDeletes } from "./fts.ts";
+import { LAYOUT_SWEEP, setChunkDeletes } from "./fts.ts";
 import { hostSessions } from "./host-session.ts";
 import { isLive, listLiveOwners, liveOwnersSince } from "./owners.ts";
 import { applyMigrations } from "./schema.ts";
@@ -96,6 +96,7 @@ export function retentionStatements(now: number, warm?: { since: number; session
     ...select,
     ...setChunkDeletes(GONE).map((sql) => ({ sql, args: [] })),
     { sql: DELETE_SOURCES, args: [] },
+    { sql: LAYOUT_SWEEP, args: [] },
     { sql: "DROP TABLE " + GONE, args: [] },
   ];
 }

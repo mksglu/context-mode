@@ -1,27 +1,15 @@
 // D-1372-ORDERED-READ-1 (#1372) and D-1466-TWIN-READ-1 (#1466): the in-order read of one stored source, shared by the
 // ctx_search ordered read and the search.mjs twin with blank terms. The pages put together are the source text.
-import { MAX_CHUNK_BYTES } from "../contracts/constants.ts";
 import type { DbHandle } from "../contracts/types.ts";
-import { sourceChunkRows } from "./fts.ts";
+import { joinChunks } from "../index/layout.ts";
+import { sourceChunkRows, sourceLayout } from "./fts.ts";
 
 const ORDERED_LINE_BACK = 512; // a page ends after its last newline when one is this close to the cut
 
-function bytes(s: string): number {
-  return Buffer.byteLength(s, "utf8");
-}
-
-/** The stored text of a source: chunks are spans of it, so they join with nothing, except after a block end (a chunk
- * that is neither line-ended nor a full-size cut of a long line), where the chunker dropped the blank-line gap; that
- * gap comes back as one blank line. */
+/** The stored text of a source: its chunks in order, with the line ends the chunker left out (index/layout.ts,
+ * D-1651-LAYOUT-1). */
 export function sourceText(db: DbHandle, id: number): string {
-  const rows = sourceChunkRows(db.raw, id); // D-1572-CHUNK-SPAN-1
-  const parts: string[] = [];
-  for (let i = 0; i < rows.length; i++) {
-    const body = rows[i].body;
-    parts.push(body);
-    if (i + 1 < rows.length && !body.endsWith("\n") && bytes(body) < MAX_CHUNK_BYTES - 3) parts.push("\n\n");
-  }
-  return parts.join("");
+  return joinChunks(sourceChunkRows(db.raw, id).map((r) => r.body), sourceLayout(db, id)); // D-1572-CHUNK-SPAN-1
 }
 
 /** The first byte of a page asked at `offset`: on a code-point start, at most the source size. */

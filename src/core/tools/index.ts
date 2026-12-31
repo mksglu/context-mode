@@ -14,9 +14,10 @@ import { capBytes } from "../sandbox/cap.ts";
 import { bodyText, safeFetch } from "../sandbox/fetch.ts";
 import { unknownField } from "./search.ts";
 import { closeDb, openDb } from "../store/db.ts";
-import { documentSources, dropSources, indexedLabelLine, pathLabel, sameChunks, shownLabel, sourceHandle, touchSource, type DocumentSource } from "../store/fts.ts";
+import { documentSources, dropSources, indexedLabelLine, pathLabel, sameText, shownLabel, sourceHandle, touchSource, type DocumentSource } from "../store/fts.ts";
 import { indexText, storeText, type ChunkKind } from "../index/text.ts";
 import { chunkText, hasMdStructure } from "../index/chunk.ts";
+import { layoutOf } from "../index/layout.ts";
 import { htmlToReadable } from "../index/html-text.ts";
 import { RAW_LABEL_SUFFIX } from "../store/fts.ts";
 import { readRuleHit, ruleDirsOf, webFetchRuleHit, type UserRules } from "../policy/user-deny.ts";
@@ -194,7 +195,7 @@ async function handler(input: CtxIndexInput, ctx: ToolContext): Promise<ToolRepl
       const prior = byLabel.get(label) ?? [];
       const chunks = chunkText(text, kind);
       const last = prior[0];
-      if (last !== undefined && last.session === ctx.sessionId && sameChunks(db.raw, last, chunks)) {
+      if (last !== undefined && last.session === ctx.sessionId && sameText(db, last, chunks, layoutOf(text, chunks))) {
         touchSource(db, last.id, Date.now());
         dropSources(db, prior.slice(1).map((r) => r.id));
         byLabel.set(label, [last]);

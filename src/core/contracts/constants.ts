@@ -19,6 +19,7 @@ export const OUTPUT_CAP = 16384; // Q2, ADR-0008, ADR-0016: one cap for replies,
 export const EXEC_PREVIEW_BYTES = 4096;
 // #1650 D-1650-STDERR-OK-1: stderr at exit 0 up to this many bytes comes back in the reply: no longer than the line that would name it.
 export const STDERR_INLINE_MAX_BYTES = 48;
+export const LAYOUT_META_PREFIX = "layout:"; // D-1651-LAYOUT-1: + sources.id
 export const STDERR_LABEL_SUFFIX = " (stderr)"; // the label of a stored stderr
 export const STDERR_PREFIX = "stderr: "; // in front of stderr text in a reply
 export const STATE_BUDGET = 2048; // ADR-0009 §4

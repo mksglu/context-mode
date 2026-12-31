@@ -10,6 +10,7 @@ import {
 import { CtxError, formatError } from "../contracts/errors.ts";
 import type { BatchInput, Chunk, DbHandle, ToolContext, ToolReply } from "../contracts/types.ts";
 import { chunkText } from "../index/chunk.ts";
+import { layoutOf } from "../index/layout.ts";
 import { canonicalKey } from "../journal/append.ts";
 import { capBytes } from "../sandbox/cap.ts";
 import { buildChildEnv } from "../sandbox/env.ts";
@@ -141,7 +142,8 @@ function shown(chunks: Chunk[], heads: string[]): string[] {
 // Whole chunks only, in output order: the first chunk that would pass the budget ends the ingest and
 // the reply says how many bytes were indexed. No chunk is cut.
 function indexCombined(db: DbHandle, ctx: ToolContext, label: string, ran: ReadonlyArray<{ head: string; block: string }>, deadline: number, budgetBytes: number): Indexed {
-  const chunks = chunkText(ran.map((r) => r.block).join(BLOCK_SEP), "text");
+  const text = ran.map((r) => r.block).join(BLOCK_SEP);
+  const chunks = chunkText(text, "text");
   const display = shown(chunks, ran.map((r) => r.head));
   const bodies = new Map<string, string>();
   const raw = new Map<string, string>(); // the indexed text with its `$ <command>` marker, for output no query showed
@@ -167,6 +169,7 @@ function indexCombined(db: DbHandle, ctx: ToolContext, label: string, ran: Reado
       bytes: groupBytes,
       chunkCount: group.length,
       createdAt: Date.now(),
+      layout: group.length === chunks.length ? layoutOf(text, chunks) : undefined, // D-1651-LAYOUT-1: a text stored as one source
     }, group);
     ids.push(id);
     for (const c of group) { bodies.set(chunkKey(id, c.ord), display[c.ord]); raw.set(chunkKey(id, c.ord), c.text); }

@@ -14,7 +14,7 @@ import {
 } from "../contracts/constants.ts";
 import type { CtxPurgeInput, DbHandle, ToolContext, ToolReply } from "../contracts/types.ts";
 import { closeDb, openDb, withWrite } from "../store/db.ts";
-import { deleteChunkRows, pickSource } from "../store/fts.ts";
+import { deleteChunkRows, LAYOUT_SWEEP, pickSource } from "../store/fts.ts";
 import { unknownField } from "./search.ts";
 
 export type { CtxPurgeInput } from "../contracts/types.ts";
@@ -86,7 +86,11 @@ async function handler(input: CtxPurgeInput, ctx: ToolContext): Promise<ToolRepl
     const db = await openDb(ctx.project, { inCall: true }); // D-1457-INPROC-DEFER-4
     try {
       // Steps 2 and 6: one BEGIN IMMEDIATE; withWrite commits or rolls back.
-      const rows = withWrite(db, (h) => purgeScope(h, scope, input));
+      const rows = withWrite(db, (h) => {
+        const n = purgeScope(h, scope, input);
+        h.raw.exec(LAYOUT_SWEEP); // D-1651-LAYOUT-1
+        return n;
+      });
       return reply(PURGE_SUMMARY(rows, scope), false); // steps 7-8
     } finally {
       closeDb(db);

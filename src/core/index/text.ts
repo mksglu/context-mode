@@ -3,6 +3,7 @@
 import type { Chunk, DbHandle, ProjectContext, SourceKind } from "../contracts/types.ts";
 import { ftsInsert } from "../store/fts.ts";
 import { chunkText } from "./chunk.ts";
+import { layoutOf } from "./layout.ts";
 
 export type ChunkKind = "md" | "html" | "text";
 
@@ -22,6 +23,7 @@ export function storeText(db: DbHandle, project: ProjectContext, sessionId: stri
     bytes: Buffer.byteLength(text, "utf8"),
     chunkCount: chunks.length,
     createdAt: Date.now(),
+    layout: layoutOf(text, chunks), // D-1651-LAYOUT-1
   }, chunks);
   return { sourceId, chunks: chunks.length };
 }

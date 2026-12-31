@@ -6,10 +6,10 @@
 // M2: ftsInsert returns the new id (D-M2-1); ftsQueryTimeline (ADR-0009 §8.1, DECISIONS-r9 M14-M18,
 // D-M2-3, D-M2-T3-1); rankTexts, the in-memory BM25 form selectChunksInMemory calls (impl/05 §5 step 2).
 import { CtxError } from "../contracts/errors.ts";
-import { CHUNK_SPAN_SCAN_SHARE, DECISION_SOURCE, ECHO_MAX_BYTES, INDEX_WRITE_CHUNK, LABEL_PREVIEW_BYTES, MEMORY_LABEL_PREFIX, RECALL_QUERY_MAX_TERMS, RRF_K, SNIPPET_CODE_MAX_BYTES, SNIPPET_MAX_BYTES, SOURCE_HANDLE_MAX_DIGITS } from "../contracts/constants.ts";
+import { CHUNK_SPAN_SCAN_SHARE, DECISION_SOURCE, ECHO_MAX_BYTES, INDEX_WRITE_CHUNK, LABEL_PREVIEW_BYTES, LAYOUT_META_PREFIX, MEMORY_LABEL_PREFIX, RECALL_QUERY_MAX_TERMS, RRF_K, SNIPPET_CODE_MAX_BYTES, SNIPPET_MAX_BYTES, SOURCE_HANDLE_MAX_DIGITS } from "../contracts/constants.ts";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import type { Chunk, DbHandle, Hit, ProjectContext, SearchScope, SourceRow, TimelineRow, UnitCandidate } from "../contracts/types.ts";
-import { withWrite } from "./db.ts";
+import { metaGet, metaSet, withWrite } from "./db.ts";
 import { noteBet } from "./lost-bet.ts";
 import { FTS_TOKENIZE } from "./schema.ts";
 import { buildSnippet, snippetTerms } from "./snippet.ts";
@@ -96,14 +96,15 @@ const INSERT_TRI = "INSERT INTO chunks_tri(rowid, body, title) VALUES (?, ?, ?)"
 const TRI_DELETE = "INSERT INTO chunks_tri(chunks_tri, rowid, body, title) SELECT 'delete', rowid, body, title FROM chunks";
 
 // The source fields a write stores. The id is the DB's own AUTOINCREMENT id; bytes_total and chunk_count come from the chunks.
+// D-1651-LAYOUT-1: `layout` is what the chunks leave out of the text (index/layout.ts), kept in meta next to the row.
 // D-1507-READ-BACK-1: `bet` is the file key of a full Read to the model; the row's write notes the bet under its handle.
-export type SourceDraft = Pick<SourceRow, "sessionId" | "worktree" | "agent" | "kind" | "label" | "createdAt"> & { bet?: string };
+export type SourceDraft = Pick<SourceRow, "sessionId" | "worktree" | "agent" | "kind" | "label" | "createdAt"> & { bet?: string; layout?: string };
 
 
 // impl/02 §9.1, impl/05 step 4, D-M2-1: one sources INSERT + chunk INSERTs, each withWrite holding at
 // most INDEX_WRITE_CHUNK bytes of chunk text (ADR-0002 decision 2). The source row rides the first
 // batch; its new id is returned.
-export function ftsInsert(db: DbHandle, src: Omit<SourceRow, "id">, chunks: Chunk[]): number {
+export function ftsInsert(db: DbHandle, src: Omit<SourceRow, "id"> & { layout?: string }, chunks: Chunk[]): number {
   const id = reserveSource(db, src, chunks);
   insertChunks(db, id, src, chunks);
   return id;
@@ -131,9 +132,18 @@ export function reserveSource(db: DbHandle, src: SourceDraft, chunks: Chunk[]): 
     }) as { id: number };
     const id = Number(row.id);
     if (src.bet !== undefined) noteBet(h, src.sessionId, src.bet, sourceHandle(id)); // D-1507-READ-BACK-1: same transaction
+    if (src.layout !== undefined) metaSet(h, LAYOUT_META_PREFIX + id, src.layout);
     return id;
   });
 }
+
+/** D-1651-LAYOUT-1: the record of a source's text that its chunks do not hold, or null. */
+export function sourceLayout(db: DbHandle, id: number): string | null {
+  return metaGet(db, LAYOUT_META_PREFIX + id);
+}
+
+/** D-1651-LAYOUT-1: the records whose source is gone. Retention and ctx_purge run it; ids are never used again. */
+export const LAYOUT_SWEEP = "DELETE FROM meta WHERE key >= '" + LAYOUT_META_PREFIX + "' AND key < '" + LAYOUT_META_PREFIX.slice(0, -1) + ";' AND NOT EXISTS (SELECT 1 FROM sources WHERE id = CAST(substr(key, " + (LAYOUT_META_PREFIX.length + 1) + ") AS INTEGER))";
 
 // D-R4-RESERVE-1: the detached write of a reserved source. When the chunk or unit write throws, the reserved
 // row and whatever part of it landed are deleted, so no 0-chunk orphan stays in sources; the error is rethrown.
@@ -241,8 +251,12 @@ export function documentSources(raw: DatabaseSync, worktree: string, kind: "path
   return out;
 }
 
-/** The source holds exactly these chunks: same bytes, same count, same text in the same order. */
-export function sameChunks(raw: DatabaseSync, src: DocumentSource, chunks: Chunk[]): boolean {
+/** The source holds exactly this text: same chunk bytes, count, text and order, and the same layout record. */
+export function sameText(db: DbHandle, src: DocumentSource, chunks: Chunk[], layout: string | undefined): boolean {
+  return sameChunks(db.raw, src, chunks) && sourceLayout(db, src.id) === (layout ?? null);
+}
+
+function sameChunks(raw: DatabaseSync, src: DocumentSource, chunks: Chunk[]): boolean {
   let bytes = 0;
   for (const c of chunks) bytes += c.bytes;
   if (src.bytes !== bytes || src.n !== chunks.length) return false;
