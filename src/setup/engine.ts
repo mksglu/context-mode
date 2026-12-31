@@ -22,9 +22,9 @@ import { nodeTooOld } from "../core/hooks/fallback.ts";
 import { ADAPTERS, getAdapter } from "../adapters/table.ts";
 import type { AgentId, HostConfigFormat, V1Finding } from "../core/contracts/types.ts";
 import { detectV1, opencodeBareLoadsV1 } from "../core/ops/detect-v1.ts";
-import { liveClaudeInstall } from "../core/ops/plugin-root.ts";
+import { copilotMarketRoot, liveClaudeInstall } from "../core/ops/plugin-root.ts";
 import { channelOf, compareVersions } from "../core/ops/doctor-env.ts";
-import { isNativeOpencodeEntry, opencodeMcpOwn, OPENCODE_PACKAGE_DIR_HINT, opencodeDirPlugin, opencodeDirPlugins, opencodePluginDirs, opencodeProjectDir } from "../core/ops/doctor-config.ts";
+import { checkHostConfig, isNativeOpencodeEntry, opencodeMcpOwn, OPENCODE_PACKAGE_DIR_HINT, opencodeDirPlugin, opencodeDirPlugins, opencodePluginDirs, opencodeProjectDir } from "../core/ops/doctor-config.ts";
 import { atomicWriteFile, renameWithRetry, unlinkWithRetry } from "../core/ops/atomic-file.ts";
 import { editHostConfigText, hostConfigValueAt, parseHostConfig, parseReason, type HostGate } from "../core/ops/host-config.ts";
 import { OMP_DISABLED_SERVERS_KEY, ompImportFiles, ompImportsUs } from "../core/ops/omp-import.ts";
@@ -1647,6 +1647,23 @@ function withHookTrust(checks: Check[], hooks: PluginHook[] | undefined, dryRun:
   return checks.map((c) => c.name === "hook-registered" ? { name: c.name, ok: false, detail } : c);
 }
 
+function copilotHooksOff(settings: string): string | undefined {
+  let doc: unknown;
+  try { const t = readOr(settings); doc = t === undefined ? {} : parseHostConfig("copilot-cli", settings, t, "jsonc"); } catch { doc = {}; }
+  return isObjSetup(doc) && doc.disableAllHooks === true ? `${settings} sets disableAllHooks, so copilot runs no hook; set it to false` : undefined;
+}
+
+/** D-1664-COPILOT-MARKET-DOCTOR-1 (#1664): the check rows of a Marketplace copy that Copilot loads (the enabled record in its
+ *  config.json, judged as ctx_doctor D3 judges it), or undefined. Setup entries next to it would run every hook twice. */
+function copilotMarketChecks(row: CheckRow, ctx: SetupContext): Check[] | undefined {
+  if (row.id !== "copilot-cli") return undefined;
+  const env = { ...ctx.env, HOME: ctx.home, USERPROFILE: ctx.home };
+  const copy = copilotMarketRoot(env, ctx.home);
+  if (copy === undefined || checkHostConfig(getAdapter("copilot-cli"), env, ctx.cwd ?? ctx.home).status !== "PASS") return undefined;
+  const off = row.copilotSettings === undefined ? undefined : copilotHooksOff(row.copilotSettings);
+  return [off === undefined ? { name: "hook-registered", ok: true, detail: `Copilot loads its Marketplace copy ${copy}` } : { name: "hook-enabled", ok: false, detail: off }];
+}
+
 /** D-HF-COPILOT-ENABLED-1: Copilot CLI lists our hooks (hooks.discover) with `enabled`; a hook whose key is in settings.json
  *  `disabledHooks`, or any hook under `disableAllHooks`, never runs. A host that gives no answer is a WARN. */
 async function copilotEnabledCheck(row: CheckRow, ctx: SetupContext): Promise<Check> {
@@ -1659,9 +1676,8 @@ async function copilotEnabledCheck(row: CheckRow, ctx: SetupContext): Promise<Ch
   if (!hooks.length) return { name, ok: false, detail: `copilot lists no context-mode hook from ${h.file}; ${UNTRUSTED_FIX}` };
   const bad = hooks.filter((x) => !x.enabled);
   if (!bad.length) return { name, ok: true };
-  let doc: unknown;
-  try { const t = readOr(settings); doc = t === undefined ? {} : parseHostConfig(row.id, settings, t, "jsonc"); } catch { doc = {}; }
-  if (isObjSetup(doc) && doc.disableAllHooks === true) return { name, ok: false, detail: `${settings} sets disableAllHooks, so copilot runs no hook; set it to false` };
+  const off = copilotHooksOff(settings);
+  if (off !== undefined) return { name, ok: false, detail: off };
   if (bad.every((x) => x.disableKey !== undefined)) return { name, ok: false, detail: `${bad.length} of ${hooks.length} context-mode hooks disabled in ${settings} disabledHooks, so they do not run; ${UNTRUSTED_FIX}` };
   return { name, ok: false, detail: `copilot lists ${bad.length} of ${hooks.length} context-mode hooks disabled by a policy, so they do not run` };
 }
@@ -2164,7 +2180,12 @@ export async function runDoctor(opts: SetupOptions): Promise<SetupResult> {
       else if (forms.length) { res.status = "FAIL"; res.reason = V1_FORM_REASON; }
       else if (res.changes.length && !onlyTrust(row, res.changes) && !hasPluginIssue(row)) {
         const here = projectNativeFile(row.hookInstall);
-        if (here !== undefined) res.checks = [{ name: "hook-registered", ok: true, warn: true, detail: `context-mode loads in this project only, from ${here}` }];
+        const market = copilotMarketChecks(row, ctx);
+        if (market !== undefined) {
+          res.checks = market;
+          const bad = market.find((c) => !c.ok);
+          if (bad) { res.status = "FAIL"; res.reason = `${bad.name}: ${bad.detail}`; }
+        } else if (here !== undefined) res.checks = [{ name: "hook-registered", ok: true, warn: true, detail: `context-mode loads in this project only, from ${here}` }];
         else {
           const gone = qwenGone(row, ctx); // D-1467-QWEN-LINK-GONE-1: setup again would hit the same refused link
           res.status = "FAIL"; res.reason = gone?.reason ?? notSetUpReason(row, res, ctx.env);
