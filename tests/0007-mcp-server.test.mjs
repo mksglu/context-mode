@@ -1131,6 +1131,36 @@ describe("ADR-0007 call shape on every host", () => {
     await client.close();
   });
 
+  // #1652: codex-cli 0.180.0 with sandbox_mode = "danger-full-access" sends permissionProfile {type: "disabled"} on each call.
+  const codexProfile = (permissionProfile) => ({ [SANDBOX_META]: { sandboxCwd: pathToFileURL(repo).href, permissionProfile } });
+  test("#1652 codex: with Full Access, ctx_index and ctx_execute(file=) read one file outside the project; a folder stays outside", async (t) => {
+    const shared = outsideDir(t, "guide.md", "# Guide\n\nr1652 shared instructions\n");
+    const file = join(shared, "guide.md");
+    const client = spawnBundle(join(bundleDir, "server.mjs"), { HOME: root, USERPROFILE: root, PATH: process.env.PATH }, ["--agent", "codex"], { cwd: repo });
+    t.after(() => client.kill());
+    await hello(client);
+    const call = async (name, args, profile) => (await client.request("tools/call", { name, arguments: args, _meta: codexProfile(profile) }));
+    const full = { type: "disabled" };
+    const run = { file, language: "javascript", code: "console.log(require('fs').readFileSync(process.env.CTX_FILE, 'utf8').length)" };
+    const read = await call("ctx_execute", run, full);
+    assert.notEqual(read.isError, true, read.content[0].text);
+    assert.ok(read.content[0].text.includes("35"), read.content[0].text);
+    const indexed = await call("ctx_index", { path: file }, full);
+    assert.ok(indexed.content[0].text.startsWith("Indexed "), indexed.content[0].text);
+    const missing = await call("ctx_index", { path: join(shared, "gone.md") }, full);
+    assert.ok(missing.isError === true && missing.content[0].text.includes("pass an existing file"), missing.content[0].text);
+    const folder = await call("ctx_index", { path: shared }, full);
+    assert.ok(folder.isError === true && folder.content[0].text.includes("pass one file"), "a folder walk has no limit: " + folder.content[0].text);
+    // Any other profile, or none, grants nothing more than before.
+    for (const profile of [undefined, null, "disabled", {}, { type: "external" }, { type: "managed" }, { type: "managed", file_system: { type: "restricted", entries: [{ path: { type: "special", value: { kind: "root" } }, access: "read" }] } }]) {
+      for (const [name, args] of [["ctx_index", { path: file }], ["ctx_execute", run]]) {
+        const r = await call(name, args, profile);
+        assert.ok(r.isError === true && r.content[0].text.includes("is outside the project"), name + " " + JSON.stringify(profile) + ": " + r.content[0].text);
+      }
+    }
+    await client.close();
+  });
+
   // #1411: a zcode hook row and a zcode MCP call from the same ZCode session land in one session, so ctx_stats
   // reports "This session" with the hook-journaled shell call.
   test("zcode: a hook row and an MCP call with ZCode's _meta session_id share one session (ctx_stats This session)", async (t) => {
