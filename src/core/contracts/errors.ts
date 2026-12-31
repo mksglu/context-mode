@@ -34,9 +34,19 @@ export const ERROR_TEXT: Readonly<Record<ErrorCode, string>> = Object.freeze({
   CONFIG_PARSE_FAILED: "<agent> config at <path> did not parse as <format>. Fix: fix the syntax error and re-run ctx_upgrade.", // impl/07 §2 Errors
 });
 
+// #1671 D-1671-NEWER-STORE-1: SCHEMA_STALE with found above want is a store a newer context-mode wrote (every harness copy
+// shares one store per checkout). The store never downgrades and ctx_doctor D8 only names this copy, so "run ctx_doctor"
+// was a dead end there; this line names the update of this copy. Same code, so hook error labels and D5 read as before.
+export const SCHEMA_NEWER_TEXT = "context.db schema is version <found>, newer than the <want> this context-mode reads; your data stays as it is. Fix: update this context-mode with its agent's own update command (ctx_doctor D1 names it), then restart the agent.";
+
+function templateOf(code: ErrorCode, vars: Record<string, string | number>): string {
+  if (code === "SCHEMA_STALE" && Number(vars.found) > Number(vars.want)) return SCHEMA_NEWER_TEXT;
+  return ERROR_TEXT[code];
+}
+
 // impl/01 §4.3: one left-to-right scan for <name> tokens, no regex.
 export function formatError(code: ErrorCode, vars: Record<string, string | number>): string {
-  const template = ERROR_TEXT[code];
+  const template = templateOf(code, vars);
   let out = "";
   let i = 0;
   while (i < template.length) {

@@ -181,7 +181,7 @@ Output: none (mutates `db`); on return, `PRAGMA user_version` equals `SCHEMA_VER
 
 Steps:
 1. If `fromVersion === SCHEMA_VERSION`, return immediately (no transaction opened).
-2. If `fromVersion > SCHEMA_VERSION`, throw `CtxError(ERR_SCHEMA_STALE, { found: fromVersion })` — a newer DB than this server understands is the same stale-schema class, never silently accepted.
+2. If `fromVersion > SCHEMA_VERSION`, throw `CtxError(ERR_SCHEMA_STALE, { found: fromVersion })` — a newer DB than this server understands is the same stale-schema class, never silently accepted. Its line names the update of this copy, not ctx_doctor, which cannot change a newer store (#1671, D-1671-NEWER-STORE-1).
 3. `db.exec('BEGIN IMMEDIATE')`.
 4. For each migration step with `version > fromVersion`, in ascending order, run its SQL (version 1's step is the full `DDL` above; future versions append `ALTER`/`CREATE` steps here, never edit the v1 block).
 5. `db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)`.
