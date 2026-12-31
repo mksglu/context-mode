@@ -22,6 +22,7 @@ import { bundleVersion, npmRegistryUrl, checkMcp, checkMode, checkNode, checkPro
 import { checkHookRoundTrip } from "../ops/doctor-hook.ts";
 import { lastHookError } from "../hooks/fallback.ts";
 import { healD8, healOrphan } from "../ops/db-heal.ts";
+import { forgetIntegrity } from "../ops/integrity.ts";
 import { buildReport, buildReportHead } from "../ops/report.ts";
 import { unsupportedHostOf } from "../ops/unsupported-host.ts";
 import type { UnsupportedHost } from "../contracts/constants.ts";
@@ -137,7 +138,7 @@ export async function runDoctorChecks(ctx: ToolContext, adapter: AdapterRow, hos
     D6: () => checkMcp(ctx, adapter),
     D7: () => checkProject({ project, adapter, piCwd: host.piCwd }),
     D8: async () => {
-      const r = await checkDb(project, { bundleDir: host.bundleDir, version: bundleVersion(host.bundleDir), sha: BUNDLE_SHA }); // D-1425-D8-NEWER-1
+      const r = await checkDb(project, { bundleDir: host.bundleDir, version: bundleVersion(host.bundleDir), sha: BUNDLE_SHA }, { env: buildChildEnv(env), signal: ctx.signal }); // D-1425-D8-NEWER-1, D-1672-INTEGRITY-CHILD-1
       integrityFailed = r.integrityFailed;
       orphan = r.orphan;
       return r.row;
@@ -157,6 +158,7 @@ export async function runDoctorChecks(ctx: ToolContext, adapter: AdapterRow, hos
   }
   if (!integrityFailed) return rows;
   // Step 7: the sole write. healD8 returns the updated D8 row (PASS lossless, or FAIL recreate).
+  forgetIntegrity(project.dbPath); // the heal changes the store (D-1672-INTEGRITY-CHILD-1)
   rows[at] = await guard("D8", () => {
     const configDir = resolveConfigDir(env);
     return healD8({ project, configDir, serverId: ownServerId(configDir, project.projectKey), row: rows[at] as DoctorRow });

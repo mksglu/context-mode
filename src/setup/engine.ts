@@ -391,14 +391,18 @@ function wantedPluginList(list: unknown[], entry: string, nativeElsewhere: boole
   const kept = list.filter((e) => !(native && e === entry) && !isStaleOwnPlugin(e, entry));
   return native || kept.includes(entry) ? kept : [...kept, entry];
 }
+/** True when an OpenCode config names our package under "plugins" (2.x) or "plugin" (1.19). */
+function nativeListed(doc: unknown, bareV1: boolean): boolean {
+  return isObj(doc) && [OPENCODE_PLUGINS_KEY, OPENCODE_PLUGIN_KEY].some((k) => {
+    const v = doc[k];
+    return Array.isArray(v) && v.some((e) => isNativeOpencodeEntry(e, k, bareV1));
+  });
+}
 /** D-OC2-NATIVE-CMD-1: `opencode plugin add context-mode` on OpenCode 2 writes the spec to a "plugins" key (1.19 writes "plugin").
  *  D-R54-OC2-BARE-NATIVE-1 (#1344): 2.2.6 writes the bare name there, and OpenCode merges every config file of its
  *  config dir (D-R49-DOCTOR-1339-2), so a native entry in opencode.jsonc counts for the opencode.json list too. */
 function nativePluginsKey(doc: unknown, file: string, bareV1: boolean): boolean {
-  const native = (d: unknown) => isObj(d) && [OPENCODE_PLUGINS_KEY, OPENCODE_PLUGIN_KEY].some((k) => {
-    const v = d[k];
-    return Array.isArray(v) && v.some((e) => isNativeOpencodeEntry(e, k, bareV1));
-  });
+  const native = (d: unknown) => nativeListed(d, bareV1);
   if (native(doc)) return true;
   // D-R54-OC-PLUGINS-DIR-1 (#1349): a plugin file of ours in <config dir>/plugins loads the hooks with no list entry.
   // A file whose package OpenCode cannot find loads nothing. Review round 2: only the config dir counts here, because
@@ -413,6 +417,18 @@ function nativePluginsKey(doc: unknown, file: string, bareV1: boolean): boolean 
 /** D-R54-OC-PLUGINS-DIR-1 (review round 2): a <project>/.opencode/plugins file of ours that OpenCode loads. */
 function projectPluginFile(h: Extract<HookInstall, { kind: "plugin-list" }>): string | undefined {
   return opencodeDirPlugin([opencodeProjectDir(h.worktree)]);
+}
+
+/** D-1672-OC-PROJECT-ENTRY-1 (#1672): the project's own opencode.json(c) that lists our native entry. OpenCode merges it, so
+ *  the plugin loads in this project; setup never edits it. A file that does not parse lists nothing. */
+function projectNativeFile(h: HookInstall): string | undefined {
+  if (h.kind !== "plugin-list") return undefined;
+  const bareV1 = opencodeBareLoadsV1(h.cache);
+  return OPENCODE_CONFIG_FILES.map((n) => path.join(h.worktree, n)).find((f) => {
+    const text = readOr(f);
+    if (text === undefined || text.trim() === "") return false;
+    try { return nativeListed(parseHostConfig("opencode", f, text, "jsonc"), bareV1); } catch { return false; }
+  });
 }
 
 /** The fix line for an agent FAIL when setup is not the fix: our global entry next to a project plugins file of ours
@@ -2113,9 +2129,13 @@ export async function runDoctor(opts: SetupOptions): Promise<SetupResult> {
       if (piFix) { res.status = "FAIL"; res.reason = V1_REASON.piNpm; res.fix = [row.cli!.bin, ...piFix].join(" "); }
       else if (forms.length) { res.status = "FAIL"; res.reason = V1_FORM_REASON; }
       else if (res.changes.length && !onlyTrust(row, res.changes) && !hasPluginIssue(row)) {
-        const gone = qwenGone(row, ctx); // D-1467-QWEN-LINK-GONE-1: setup again would hit the same refused link
-        res.status = "FAIL"; res.reason = gone?.reason ?? notSetUpReason(row, res, ctx.env);
-        if (gone) res.fix = gone.fix;
+        const here = projectNativeFile(row.hookInstall);
+        if (here !== undefined) res.checks = [{ name: "hook-registered", ok: true, warn: true, detail: `context-mode loads in this project only, from ${here}` }];
+        else {
+          const gone = qwenGone(row, ctx); // D-1467-QWEN-LINK-GONE-1: setup again would hit the same refused link
+          res.status = "FAIL"; res.reason = gone?.reason ?? notSetUpReason(row, res, ctx.env);
+          if (gone) res.fix = gone.fix;
+        }
       }
       else {
         res.checks = await verifyRow(row, ctx, list);

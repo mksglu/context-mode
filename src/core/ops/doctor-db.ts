@@ -7,13 +7,14 @@ import { existsSync, statSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import {
   D2_SQLITE_DETAIL, D8_INTEGRITY_DETAIL, D8_ORPHAN_DETAIL, D8_ORPHAN_FIX, DB_SHM_SUFFIX, DB_WAL_SUFFIX, D8_INTEGRITY_FIX, D8_NEWER_SCHEMA_DETAIL, D8_NEWER_SCHEMA_FIX, D8_INDEX_PENDING_DETAIL, D8_STALE_SCHEMA_DETAIL, D9_INDEX_DETAIL,
-  DB_TIMEOUT_MS, DOCTOR_FIX_UPGRADE, DOCTOR_LABEL, DOCTOR_PASS_DETAIL, INTEGRITY_OK, PRAGMA_INTEGRITY_CHECK,
-  SCHEMA_VERSION, SQLITE_CORRUPT_CODE, SQLITE_MODULE, SQLITE_NOTADB_CODE, SQLITE_PRIMARY_CODE_MASK,
+  D8_INTEGRITY_RUNNING_DETAIL, DOCTOR_FIX_UPGRADE, DOCTOR_LABEL, DOCTOR_PASS_DETAIL, SCHEMA_VERSION, SQLITE_MODULE,
 } from "../contracts/constants.ts";
 import type { DbSelf, OrphanFile } from "../contracts/constants.ts";
 import type { DoctorRow, ProjectContext } from "../contracts/types.ts";
 import { openReadOnlyHandle } from "../store/open-read.ts";
 import { readable } from "../store/schema.ts";
+import { checkIntegrity, isCorrupt } from "./integrity.ts";
+import type { IntegrityOptions } from "./integrity.ts";
 
 type SqliteModule = typeof import("node:sqlite");
 
@@ -23,15 +24,6 @@ export interface DbCheck { row: DoctorRow; schemaStale: boolean; integrityFailed
 const unknown = (id: "D8" | "D9", detail: string): DoctorRow => ({ id, label: DOCTOR_LABEL[id], status: "UNKNOWN", detail });
 const pass = (id: "D8" | "D9", detail: string): DoctorRow => ({ id, label: DOCTOR_LABEL[id], status: "PASS", detail });
 const fail = (detail: string, fixCommand: string): DoctorRow => ({ id: "D8", label: DOCTOR_LABEL.D8, status: "FAIL", detail, fixCommand });
-
-// SQLITE_CORRUPT or SQLITE_NOTADB (primary code of node:sqlite's `errcode`), same test as store/db.ts.
-function isCorrupt(err: unknown): boolean {
-  if (typeof err !== "object" || err === null) return false;
-  const code = (err as { errcode?: unknown }).errcode;
-  if (typeof code !== "number") return false;
-  const primary = code & SQLITE_PRIMARY_CODE_MASK;
-  return primary === SQLITE_CORRUPT_CODE || primary === SQLITE_NOTADB_CODE;
-}
 
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
@@ -55,22 +47,6 @@ function readSchema(raw: DatabaseSync): number {
   return Number(cell(raw.prepare("PRAGMA user_version").get()));
 }
 
-/** Sub-check 2: PRAGMA integrity_check passes only as the single row "ok". */
-function integrityOk(raw: DatabaseSync): boolean {
-  const rows = raw.prepare(PRAGMA_INTEGRITY_CHECK).all();
-  return rows.length === 1 && cell(rows[0]) === INTEGRITY_OK;
-}
-
-/** Runs `step`; a corrupt/not-a-db error is the answer `true` (failed), any other error propagates. */
-function failsOnCorrupt(step: () => boolean): boolean {
-  try {
-    return step();
-  } catch (err) {
-    if (isCorrupt(err)) return true;
-    throw err;
-  }
-}
-
 // D-ORPHAN-WAL-1: the -wal/-shm siblings of a missing context.db, same order as openDb (siblings first, D-M3-F-2).
 function orphanFiles(dbPath: string): OrphanFile[] {
   const files: OrphanFile[] = [];
@@ -81,8 +57,9 @@ function orphanFiles(dbPath: string): OrphanFile[] {
   return files.length > 0 && !existsSync(dbPath) ? files : [];
 }
 
-/** `self` is the running copy (bundleDir, package.json version, build sha); D8 names it when the db is newer (D-1425-D8-NEWER-1). */
-export async function checkDb(project: ProjectContext, self?: DbSelf): Promise<DbCheck> {
+/** `self` is the running copy (bundleDir, package.json version, build sha); D8 names it when the db is newer (D-1425-D8-NEWER-1).
+ *  `integrity` lets a process of its own check a large store (D-1672-INTEGRITY-CHILD-1); without it the check runs here. */
+export async function checkDb(project: ProjectContext, self?: DbSelf, integrity?: IntegrityOptions): Promise<DbCheck> {
   const clean = { schemaStale: false, integrityFailed: false, orphan: [] as OrphanFile[] };
   // D-ORPHAN-WAL-1: openDb answers DB_GONE in this state, so D8 names it; the doctor run then moves the files aside.
   const orphan = orphanFiles(project.dbPath);
@@ -102,13 +79,15 @@ export async function checkDb(project: ProjectContext, self?: DbSelf): Promise<D
       if (!isCorrupt(err)) throw err; // a corrupt header is the integrity cause, not a stale schema
     }
     const schemaStale = got !== null && got !== SCHEMA_VERSION;
-    const integrityFailed = failsOnCorrupt(() => !integrityOk(db));
+    const checked = await checkIntegrity(db, project.dbPath, integrity);
+    const integrityFailed = "ok" in checked && !checked.ok;
     // Both failed: the integrity cause shows, because the heal runs first; stale shows next run (D-M5-D4-3).
     if (integrityFailed) return { row: fail(D8_INTEGRITY_DETAIL, D8_INTEGRITY_FIX), schemaStale, integrityFailed, orphan: [] };
     if (schemaStale && got !== null && got > SCHEMA_VERSION) return { row: fail(D8_NEWER_SCHEMA_DETAIL(got, SCHEMA_VERSION, self), D8_NEWER_SCHEMA_FIX(self)), schemaStale, integrityFailed, orphan: [] };
+    if (schemaStale && got !== null && !readable(got)) return { row: fail(D8_STALE_SCHEMA_DETAIL(got, SCHEMA_VERSION), DOCTOR_FIX_UPGRADE), schemaStale, integrityFailed, orphan: [] };
+    if ("running" in checked) return { row: unknown("D8", D8_INTEGRITY_RUNNING_DETAIL(checked.bytes)), ...clean, schemaStale };
     // D-1457-AFTER-REPLY-1: only the state index is pending; every read works, the next ctx_* reply builds it.
-    if (schemaStale && got !== null && readable(got)) return { row: pass("D8", D8_INDEX_PENDING_DETAIL(got, SCHEMA_VERSION)), schemaStale, integrityFailed, orphan: [] };
-    if (schemaStale && got !== null) return { row: fail(D8_STALE_SCHEMA_DETAIL(got, SCHEMA_VERSION), DOCTOR_FIX_UPGRADE), schemaStale, integrityFailed, orphan: [] };
+    if (schemaStale && got !== null) return { row: pass("D8", D8_INDEX_PENDING_DETAIL(got, SCHEMA_VERSION)), schemaStale, integrityFailed, orphan: [] };
     return { row: pass("D8", DOCTOR_PASS_DETAIL), ...clean };
   } catch (err) {
     // Neither sub-check could run (busy, permission): reported, not guessed (D-M5-D4-4).

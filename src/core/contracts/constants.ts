@@ -804,6 +804,16 @@ export const D8_INTEGRITY_FIX = "doctor will heal context.db on the next run";
 export const D8_HEALED_LOSSLESS_DETAIL = "healed (lossless)";
 export function D8_HEALED_RECREATE_DETAIL(ts: string): string { return `healed by recreate — old data kept at context.db.${ts}.bak`; }
 export const INTEGRITY_OK = "ok"; // PRAGMA integrity_check single-row pass value
+// D-1672-INTEGRITY-CHILD-1 (#1672, ops/integrity.ts): a store over this size is checked by a process of its own.
+export const INTEGRITY_INLINE_MAX_BYTES = 128 * 1024 * 1024; // about 1.5 s of integrity_check in this process
+export const INTEGRITY_WAIT_MS = 2_000; // what one ctx_doctor call waits for that process
+export const INTEGRITY_POLL_MS = 50;
+export const INTEGRITY_FRESH_MS = 600_000; // a result counts this long, so the next call reads it
+export const INTEGRITY_RUN_MAX_MS = 3_600_000; // past this a pid in the file is another process's
+export const INTEGRITY_FILE_NAME = "integrity.json"; // <projectDir>/integrity.json
+export function D8_INTEGRITY_RUNNING_DETAIL(bytes: number): string {
+  return `integrity_check of ${Math.round(bytes / 1e6)} MB runs in the background; call ctx_doctor again for its result`;
+}
 export const HEAL_BACKUP_SUFFIX = ".bak"; // <file>.<ts>.bak
 // D-ORPHAN-WAL-1: context.db missing, its -wal/-shm left. D8 names each file and its size; the heal moves them whole
 // into <projectDir>/orphan-<UTC stamp>/ and starts a new context.db. Nothing is deleted or cut (D-NO-TRUNCATE-1).
