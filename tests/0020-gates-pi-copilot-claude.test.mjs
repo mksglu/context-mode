@@ -432,6 +432,28 @@ createInterface({ input: process.stdin }).on("line", (l) => {
       assert.equal(c.warn, true);
       assert.match(c.detail, /copilot did not report hook state/);
     });
+
+    // D-1664-COPILOT-MARKET-DOCTOR-1: `copilot plugin install` keeps the plugin in its own copy and writes no setup entry.
+    test("a Copilot Marketplace install: doctor passes and names the copy; disabled, or with every hook off, it fails (#1664)", async (t) => {
+      const s = sandbox(t);
+      const dir = path.join(s.home, ".copilot", "installed-plugins", "context-mode", "context-mode");
+      mkdirSync(path.join(s.home, ".copilot"), { mode: 0o700 }); // as Copilot makes it
+      mkdirSync(path.dirname(dir), { recursive: true });
+      cpSync(s.pkgDir, dir, { recursive: true });
+      const record = (enabled) => writeFileSync(path.join(s.home, ".copilot", "config.json"), "// managed by Copilot\n" + JSON.stringify({ installedPlugins: [{ name: "context-mode", marketplace: "context-mode", cache_path: dir, enabled }] }));
+      record(true);
+      const d = await runDoctor(opts(s));
+      assert.equal(d.exitCode, 0, why(d));
+      assert.deepEqual(d.agents[0].checks.map((c) => [c.name, c.ok]), [["hook-registered", true]]);
+      assert.ok(d.agents[0].checks[0].detail.includes(dir), d.agents[0].checks[0].detail);
+      writeFileSync(s.settings, JSON.stringify({ disableAllHooks: true }));
+      const off = await runDoctor(opts(s));
+      assert.ok(off.exitCode === 1 && off.agents[0].reason.includes("disableAllHooks"), why(off));
+      rmSync(s.settings);
+      record(false);
+      const gone = await runDoctor(opts(s));
+      assert.ok(gone.exitCode === 1 && gone.agents[0].reason.startsWith("not set up"), why(gone));
+    });
   });
 
   describe("ADR-0020 Claude Code hooks run", { concurrency: 1 }, () => {
