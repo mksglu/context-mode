@@ -2304,15 +2304,25 @@ export function runRemove(opts: { home: string; env?: SetupContext["env"] }): { 
   const held = takeLock(root, "remove", "context-mode setup --remove --yes again");
   if (held) return { exitCode: 1, restored: 0, kept, error: held };
   let restored = 0;
+  const pending: string[] = [];
   try {
     const runs = readdirSync(base).map((r) => path.join(base, r)).filter((d) => existsSync(path.join(d, MANIFEST)))
       .sort().reverse();
     for (const dir of runs) {
       const m = JSON.parse(readFileSync(path.join(dir, MANIFEST), "utf8")) as Manifest;
-      undo(dir, m.entries, env, kept);
-      restored += m.entries.length;
+      // #1679 D-1679-REMOVE-LEFT-1: a host undo that did not finish (D-1476-PI-UNDO-1) keeps its entry, and only it, in
+      // the run's manifest, so the next --remove runs it again; the result names it and exits 1.
+      const left = undo(dir, m.entries, env, kept);
+      const open = m.entries.filter((e) => e.undo !== undefined && left.includes([e.undo.bin, ...e.undo.args].join(" ")));
+      restored += m.entries.length - open.length;
+      if (open.length > 0) {
+        atomicWrite(path.join(dir, MANIFEST), JSON.stringify({ ...m, entries: open }, null, 2));
+        pending.push(...left);
+        continue;
+      }
       renameWithRetry(path.join(dir, MANIFEST), path.join(dir, MANIFEST_DONE));
     }
   } finally { dropLock(root, "remove"); }
+  if (pending.length > 0) return { exitCode: 1, restored, kept, error: `to finish --remove, run: ${pending.join("; ")}` };
   return { exitCode: 0, restored, kept };
 }
