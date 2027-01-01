@@ -169,6 +169,21 @@ rl.on("line", (l) => {
     assert.doesNotThrow(() => assertWritable(reg.find((r) => r.id === "codex"), path.join("/h", ".codex", "config.toml")));
   });
 
+  // #1679 finding 7 (D-1679-EMPTY-GROUP-1): the v1 entry pass deleted every hook group with an empty inner list, also one
+  // the user or another tool left empty before setup, where setup removed nothing. ADR-0019: setup touches only its own keys.
+  test("[#1679] setup: a hook group that was empty before setup stays; only a group setup emptied goes", async (t) => {
+    const s = sandbox(t);
+    put(path.join(s.home, ".codex", "config.toml"), CODEX_V1);
+    const doc = JSON.parse(CODEX_HOOKS_V1);
+    doc.hooks.Stop.push({ matcher: "user-kept", hooks: [] });
+    const codexHooks = put(path.join(s.home, ".codex", "hooks.json"), JSON.stringify(doc, null, 2) + "\n");
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["codex"], runId: "r1679g" });
+    assert.equal(res.agents[0].status, "PASS", JSON.stringify(res.agents[0], null, 2));
+    const hooks = JSON.parse(readFileSync(codexHooks, "utf8"));
+    assert.deepEqual(hooks.hooks.Stop.find((g) => g.matcher === "user-kept"), { matcher: "user-kept", hooks: [] }, JSON.stringify(hooks.hooks.Stop));
+    assert.equal(hooks.hooks.Stop[0].hooks[0].command, "my-own-hook");
+  });
+
   test("setup: replaces v1 entries, keeps user keys, verifies, backs up, releases the lock", async (t) => {
     const s = sandbox(t);
     const codexToml = put(path.join(s.home, ".codex", "config.toml"), CODEX_V1);
