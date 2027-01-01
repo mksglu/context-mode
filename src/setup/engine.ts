@@ -310,14 +310,16 @@ function planHookFile(row: CheckRow, hf: HookFile): FileEdit | undefined {
       }
       const list = isObj(group) ? group.hooks : undefined;
       if (!Array.isArray(list)) continue;
+      let dropped = 0;
       for (let h = list.length - 1; h >= 0; h--) {
         const cmd = isObj(list[h]) ? (list[h] as Json).command : undefined;
         if (typeof cmd !== "string" || !cmd.includes(V1_HOOK_MARK)) continue;
         const at = `hooks.${event}[${g}].hooks[${h}].command`;
         if (hf.mode === "rewrite") { (list[h] as Json).command = want; changes.push({ file: hf.file, path: at, before: cmd, after: want }); }
-        else { list.splice(h, 1); changes.push({ file: hf.file, path: at, before: cmd, after: null }); }
+        else { list.splice(h, 1); dropped++; changes.push({ file: hf.file, path: at, before: cmd, after: null }); }
       }
-      if (list.length === 0) groups.splice(g, 1);
+      // #1679 D-1679-EMPTY-GROUP-1: only a group this pass emptied goes; one that was empty before is not setup's.
+      if (dropped > 0 && list.length === 0) groups.splice(g, 1);
     }
   }
   if (!changes.length) return undefined;
