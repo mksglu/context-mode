@@ -1180,6 +1180,8 @@ export const COPILOT_INSTALLED_DIR = "installed-plugins";
 export const COPILOT_DIRECT_DIR = "_direct";
 export const COPILOT_PLUGIN_SUBDIR = "plugin"; // <plugin>/.github/plugin/{plugin,hooks}.json (D-1646-COPILOT-MARKET-1)
 export const COPILOT_PLUGIN_MANIFEST = "plugin.json";
+// #1679 D-1679-CODEX-ACTIVE-1: the cache version dir Codex loads before any other (codex-rs DEFAULT_PLUGIN_VERSION).
+export const CODEX_LOCAL_PLUGIN_VERSION = "local";
 // Copilot's own verbs (1.0.129 --help): refresh the catalog, then update the plugin; npm + setup adds a second, standalone install.
 export const COPILOT_MARKET_UPDATE = `copilot plugin marketplace update ${PLUGIN_MARKETPLACE_NAME} && copilot plugin update ${SERVER_KEY}@${PLUGIN_MARKETPLACE_NAME}`;
 export const COPILOT_SESSION_CWD_ENV = "COPILOT_SESSION_CWD"; // D-1646-COPILOT-SESSION-CWD-1: the session folder Copilot CLI (1.0.129) gives a plugin server it starts in the plugin dir

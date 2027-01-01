@@ -13,7 +13,7 @@ import {
   OPENCODE_BASE_CONFIG_FILE, OPENCODE_CONFIG_FILES, OPENCODE_GIT_SPEC, OPENCODE_NPM_SPEC_PREFIX, OPENCODE_MCP_COMMAND_FIELD, OPENCODE_PACKAGE_FIELD, OPENCODE_PLUGIN_KEY, OPENCODE_PLUGIN_PATH, OPENCODE_PLUGINS_KEY, OWN_MCP_ENTRY, OWN_TOOL_PREFIX, REGEX_ESCAPE,
   REGEX_SPECIAL_CHARS, SETTINGS_FILE, SHELL_QUOTE, TOOL_HOOK_EVENTS, V1_PATH_SEPS, VSCODE_CLAUDE_HOOKS_SETTING,
   VSCODE_DIR_NAME, VSCODE_SETTINGS_FILE, OMP_CONTENT_INFO, OMP_ENABLE_COMMAND, OMP_MARKET_INSTALL, OMP_FLOOR_INFO, OMP_IMPORT_INFO, OMP_MIN_VERSION, OMP_PRINT_MODE_INFO,
-  OMP_SCRIPTS_INFO, PI_PACKAGE_JSON_FILE, REPLACE_TRIGGER_ENV, REPLACE_TRIGGER_RETIRED_INFO, GITHUB_DIR_NAME, COPILOT_PLUGIN_SUBDIR, COPILOT_PLUGIN_MANIFEST,
+  OMP_SCRIPTS_INFO, PI_PACKAGE_JSON_FILE, REPLACE_TRIGGER_ENV, REPLACE_TRIGGER_RETIRED_INFO, GITHUB_DIR_NAME, COPILOT_PLUGIN_SUBDIR, COPILOT_PLUGIN_MANIFEST, CODEX_LOCAL_PLUGIN_VERSION,
 } from "../contracts/constants.ts";
 import type { AdapterRow, AgentId, DoctorRow } from "../contracts/types.ts";
 import { hasReplace } from "../../adapters/table.ts";
@@ -167,12 +167,23 @@ function codexNativeDir(env: NodeJS.ProcessEnv, home: string): string | null {
   for (const market of readdirSync(cache)) {
     const plugin = join(cache, market, SERVER_KEY);
     if (!existsSync(plugin)) continue;
-    for (const version of readdirSync(plugin).sort()) {
-      const dir = join(plugin, version, CODEX_PLUGIN_SUBDIR);
-      if (existsSync(join(dir, CODEX_PLUGIN_MCP_FILE))) found.push(dir);
-    }
+    const version = codexActiveVersion(readdirSync(plugin, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name));
+    const dir = version === undefined ? undefined : join(plugin, version, CODEX_PLUGIN_SUBDIR);
+    if (dir !== undefined && existsSync(join(dir, CODEX_PLUGIN_MCP_FILE))) found.push(dir);
   }
   return found.length === 0 ? null : found[found.length - 1];
+}
+
+/** #1679 D-1679-CODEX-ACTIVE-1: the version dir Codex loads of the ones its cache keeps (a local upgrade leaves the old
+ *  dirs; codex-rs core-plugin-common installed.rs active_plugin_version): "local" when present, else the highest by
+ *  semver, with string order for a name that does not parse, as compare_plugin_versions. */
+function codexActiveVersion(names: readonly string[]): string | undefined {
+  if (names.includes(CODEX_LOCAL_PLUGIN_VERSION)) return CODEX_LOCAL_PLUGIN_VERSION;
+  let best: string | undefined;
+  for (const v of names) {
+    if (best === undefined || (compareVersions(v, best) ?? (v > best ? 1 : -1)) === 1) best = v;
+  }
+  return best;
 }
 
 /** #1664 D-1664-COPILOT-MARKET-D3-1: the .github/plugin dir of the Marketplace copy Copilot CLI has enabled (plugin.json
