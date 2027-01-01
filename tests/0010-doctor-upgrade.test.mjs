@@ -167,6 +167,31 @@ describe("ADR-0010 doctor D3, D4, D5b: host config, double fire, v1 leftovers", 
     assert.equal(d3.status, "PASS", d3.detail);
   });
 
+  // #1679 finding 3 (D-1679-CODEX-ACTIVE-1): a Codex local upgrade moves only the new version dir into the cache and keeps
+  // the old ones (codex-rs plugin-materialization store.rs replace_local_plugin_root). Codex loads the version
+  // active_plugin_version picks: "local" when present, else the highest by semver (core-plugin-common installed.rs). D3
+  // took the last name in string order, so with 2.2.9 next to 2.2.10 it read 2.2.9, a copy Codex does not load.
+  test("[#1679] D3 codex native plugin reads the version Codex loads: semver order (2.2.10 after 2.2.9), and local when present", (t) => {
+    const bad = editJson("mcp.json", (v) => { v.mcpServers["context-mode"].args = ["./server.mjs", "--agent", "gemini"]; });
+    const cases = [
+      { name: "2.2.9 wrong, 2.2.10 good", good: "2.2.10", wrong: ["2.2.9"], want: "PASS" },
+      { name: "2.2.9 good, 2.2.10 wrong", good: "2.2.9", wrong: ["2.2.10"], want: "FAIL" },
+      { name: "local good, 2.2.30 wrong", good: "local", wrong: ["2.2.30"], want: "PASS" },
+    ];
+    for (const c of cases) {
+      const home = tmp(t);
+      const row = codexNative(home);
+      const base = path.join(home, ".codex", "plugins", "cache", "context-mode", "context-mode");
+      renameSync(path.join(base, "1.0.0"), path.join(base, c.good));
+      for (const v of c.wrong) {
+        cpSync(path.join(base, c.good), path.join(base, v), { recursive: true });
+        bad(path.join(base, v, ".codex-plugin"));
+      }
+      const d3 = checkHostConfig(row, { HOME: home, USERPROFILE: home }, home);
+      assert.equal(d3.status, c.want, c.name + ": " + d3.detail);
+    }
+  });
+
   test("D3 codex native plugin: CODEX_HOME moves where the plugin cache is read", (t) => {
     const home = tmp(t);
     const row = codexNative(home);
