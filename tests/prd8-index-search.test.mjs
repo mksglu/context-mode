@@ -1589,6 +1589,43 @@ describe("PRD-v2 section 8: stage 1 (concurrent)", { concurrency: CONC }, () => 
           rmSync(root, { recursive: true, force: true });
         }
       });
+      // #1683 (OMP, Windows): one seven-letter miss took a 46 B no-hit reply from 27 to 76 ms after 24,000 unrelated words
+      // were indexed: the typo step took every vocabulary term in the length window into JS (24,001 rows) and ran an edit
+      // distance on each, though none was within two edits. Within two edits, one of three disjoint parts of the stem is
+      // still whole in the term (each edit breaks at most one part), so the read keeps only the terms that hold one.
+      test("[#1683] D-1683-TYPO-PARTS-1: a miss takes from the vocabulary only terms that can be within two edits; every correction stays", async () => {
+        const { db, root, project } = await freshDb("1683".repeat(4));
+        try {
+          const id = ftsInsert(db, src({ sessionId: "s1", worktree: project.worktree }), [{ ord: 0, text: "Open a connection to the PostgreSQL database needle", bytes: 51 }]);
+          const words = Array.from({ length: 24000 }, (_, i) => "w" + String(100000 + i));
+          ftsInsert(db, src({ sessionId: "s1", worktree: project.worktree }), [{ ord: 0, text: words.join(" "), bytes: 24000 * 8 }]);
+          let rows = 0;
+          const raw = db.raw;
+          const counted = new Proxy(raw, {
+            get(target, key) {
+              if (key !== "prepare") { const v = Reflect.get(target, key, target); return typeof v === "function" ? v.bind(target) : v; }
+              return (sql) => {
+                const st = target.prepare(sql);
+                if (!sql.includes("chunks_vocab") || sql.includes("term = ?")) return st;
+                return { all: (...a) => { const r = st.all(...a); rows += r.length; return r; } };
+              };
+            },
+          });
+          const cdb = { ...db, raw: counted };
+          assert.deepEqual(ftsQuery(cdb, "zzzzzzz", "session", project, "s1", 10, 0), []);
+          assert.equal(rows, 0, "vocabulary rows read for a stem no term is within two edits of");
+          for (const q of ["postgress conection", "needel", "databse", "w10001x", "xw100017"]) {
+            rows = 0;
+            const hits = ftsQuery(cdb, q, "session", project, "s1", 10, 0).map((h) => h.sourceId);
+            assert.equal(hits.length, 1, q);
+            assert.ok(rows < 200, q + ": " + rows + " vocabulary rows read");
+            if (!q.includes("w1")) assert.deepEqual(hits, [id], q);
+          }
+        } finally {
+          closeDb(db);
+          rmSync(root, { recursive: true, force: true });
+        }
+      });
     });
 
     // Moved from tests/store/snippet.test.mjs
