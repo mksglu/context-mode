@@ -14,7 +14,7 @@ import {
 } from "../contracts/constants.ts";
 import type { CtxPurgeInput, DbHandle, ToolContext, ToolReply } from "../contracts/types.ts";
 import { closeDb, openDb, withWrite } from "../store/db.ts";
-import { deleteChunkRows, LAYOUT_SWEEP, pickSource } from "../store/fts.ts";
+import { countGone, deleteChunkRows, LAYOUT_SWEEP, pickSource } from "../store/fts.ts";
 import { unknownField } from "./search.ts";
 
 export type { CtxPurgeInput } from "../contracts/types.ts";
@@ -45,6 +45,12 @@ function changes(raw: DatabaseSync, sql: string, ...args: Array<string | number>
   return Number(raw.prepare(sql).run(...args).changes);
 }
 
+// The rows of the sources go last; their text stays in the indexes until the upkeep after the reply (#1424 D-1424-UPKEEP-1).
+function sourceRows(raw: DatabaseSync, where: string, arg: string | number): number {
+  for (const sql of countGone(where)) raw.prepare(sql).run(arg);
+  return changes(raw, "DELETE FROM sources WHERE " + where, arg);
+}
+
 // Steps 3-5: the rows deleted for one scope, summed across the tables it touches.
 function purgeScope(db: DbHandle, scope: PurgeScope, input: CtxPurgeInput): number {
   const raw = db.raw;
@@ -54,7 +60,7 @@ function purgeScope(db: DbHandle, scope: PurgeScope, input: CtxPurgeInput): numb
     const events = changes(raw, "DELETE FROM events WHERE session_id = ?", session);
     // The chunk deletes scan each chunk table (source_id is UNINDEXED); a session that indexed nothing skips them.
     if (raw.prepare("SELECT 1 FROM sources WHERE session_id = ? LIMIT 1").get(session) === undefined) return events;
-    return events + deleteChunkRows(raw, { session }) + changes(raw, "DELETE FROM sources WHERE session_id = ?", session);
+    return events + deleteChunkRows(raw, { session }) + sourceRows(raw, "session_id = ?", session);
   }
   if (scope === "source") {
     // D-PATH-LABEL-1: a path label is named by either slash form. D-LABEL-HANDLE-1/2: a stored label wins, then
@@ -62,10 +68,10 @@ function purgeScope(db: DbHandle, scope: PurgeScope, input: CtxPurgeInput): numb
     // D-HANDLE-SCOPE-2 (#1493): a handle deletes that one source; a label deletes every source with it.
     const pick = pickSource(db, input.source as string, false);
     if (pick.via === "handle" && pick.id !== null) {
-      return deleteChunkRows(raw, { sourceId: pick.id }) + changes(raw, "DELETE FROM sources WHERE id = ?", pick.id);
+      return deleteChunkRows(raw, { sourceId: pick.id }) + sourceRows(raw, "id = ?", pick.id);
     }
     const label = pick.label;
-    return deleteChunkRows(raw, { label }) + changes(raw, "DELETE FROM sources WHERE label = ?", label);
+    return deleteChunkRows(raw, { label }) + sourceRows(raw, "label = ?", label);
   }
   const chunks = deleteChunkRows(raw, "all");
   return changes(raw, "DELETE FROM events") + chunks + changes(raw, "DELETE FROM sources");

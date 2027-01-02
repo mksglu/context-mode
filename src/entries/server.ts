@@ -11,7 +11,7 @@ import { getAdapter } from "../adapters/table.ts";
 import { AGENT_IDS, type AgentId } from "../core/contracts/agents.ts";
 import {
   HOST_PID_ENV, HOST_SESSION_ENV, HOST_SESSION_META, INTERNAL_ERROR_LINE, NODE_MIN, OWNER_STOP_EXT, OWNERS_DIR_NAME, PROJECTS_DIR_NAME, RUN_SESSION_PREFIX, SERVER_KEY, TOOLS_TTL_MS,
-  UPGRADE_STOP_DELAY_MS, DOCTOR_TOOL_NAME, JOURNAL_SKIPPED_LINE, JOURNAL_REPLY_WAIT_MS, ROOTS_TIMEOUT_MS, VSCODE_WORKSPACE_VAR, WORKSPACE_FOLDER_FLAG,
+  UPGRADE_STOP_DELAY_MS, DOCTOR_TOOL_NAME, PURGE_TOOL_NAME, JOURNAL_SKIPPED_LINE, JOURNAL_REPLY_WAIT_MS, ROOTS_TIMEOUT_MS, VSCODE_WORKSPACE_VAR, WORKSPACE_FOLDER_FLAG,
   COPILOT_SESSION_CWD_ENV,
 } from "../core/contracts/constants.ts";
 import { CtxError } from "../core/contracts/errors.ts";
@@ -28,8 +28,9 @@ import { unsupportedHostOf } from "../core/ops/unsupported-host.ts";
 import { retentionPlan, sweepDeadProjects } from "../core/store/cleanup.ts";
 import { closeDb, openDb } from "../core/store/db.ts";
 import { readHostSession } from "../core/store/host-session.ts";
-import { buildAfterReply, markRetention, settled } from "../core/store/deferred.ts";
-import { removeOwnerPid, writeOwnerPid } from "../core/store/owners.ts";
+import { buildAfterReply, markUpkeep, settled } from "../core/store/deferred.ts";
+import { upkeepJob } from "../core/store/upkeep.ts";
+import { listLiveOwners, removeOwnerPid, writeOwnerPid } from "../core/store/owners.ts";
 import { z } from "zod/v4";
 import { TOOLS, checkCall, type RegisteredTool } from "../core/tools/registry.ts";
 import { INSTRUCTIONS } from "../prompt/_generated.ts";
@@ -348,6 +349,15 @@ export async function startServer(argv: string[], env: NodeJS.ProcessEnv): Promi
   const writer = journalWriter();
   if (!degraded) writer.start();
 
+  // #1424 D-1424-UPKEEP-1: the store upkeep after the next reply, once per process and after each ctx_purge. A session with
+  // a row since this process started is open (a resumed one has its first prompt there before the first ctx_* call).
+  const startedAt = Date.now() - process.uptime() * 1000;
+  function planUpkeep(project: ProjectContext, dbPath: string): void {
+    const configDir = resolveConfigDir(process.env);
+    const sole = (): boolean => listLiveOwners(configDir, project.projectKey).every((id) => id === serverId);
+    markUpkeep(dbPath, upkeepJob(dbPath, retentionPlan(configDir, project.projectKey, startedAt), sole));
+  }
+
   // §5 step 6b, D-M1-11, D-M1-T7-1: openDb, then the retention plan (before our own owner file, else
   // its live-owner check always sees us), then writeOwnerPid, then sweepDeadProjects.
   // D-1524-RETENTION-SET-1: the plan's deletes run after the reply, on the D-1457-AFTER-REPLY-1 worker.
@@ -356,8 +366,7 @@ export async function startServer(argv: string[], env: NodeJS.ProcessEnv): Promi
     // D-M1-T3-5: the config dir comes from the process env, the same one resolveProject used.
     const configDir = resolveConfigDir(process.env);
     try {
-      const plan = cleaned ? undefined : retentionPlan(configDir, project.projectKey);
-      if (plan !== undefined) markRetention(db.path, plan);
+      if (!cleaned) planUpkeep(project, db.path);
       writeOwnerPid(configDir, project.projectKey, serverId);
     } catch (err) {
       closeDb(db);
@@ -512,8 +521,16 @@ export async function startServer(argv: string[], env: NodeJS.ProcessEnv): Promi
             const dbPath = resolved.dbPath;
             // D-1457-AFTER-REPLY-1, D-1524-RETENTION-SET-1: a pending state index and the first open's retention run
             // after this reply, on a worker thread.
-            const after = (): void => buildAfterReply(dbPath, (err) => console.error("context-mode: after-reply store step: " + (err instanceof Error ? err.message : String(err))));
+            const report = (err: unknown): void => console.error("context-mode: after-reply store step: " + (err instanceof Error ? err.message : String(err)));
+            const after = (): void => buildAfterReply(dbPath, report);
             const inFlight = await boundedWrite(journal(resolved, ctx, tool.name, reply));
+            if (tool.name === PURGE_TOOL_NAME && !reply.isError) {
+              try {
+                planUpkeep(resolved, dbPath);
+              } catch (err) {
+                report(err); // the rows are gone and the reply says so; only the space waits for the next start
+              }
+            }
             if (inFlight === undefined) after();
             else {
               console.error(`context-mode: the journal writer did not answer in ${JOURNAL_REPLY_WAIT_MS} ms; the ${tool.name} reply goes out, its row follows`);

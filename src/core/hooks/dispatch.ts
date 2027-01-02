@@ -11,7 +11,7 @@ import {
   PENDING_COMPACT_META_PREFIX, POLICY_UNREADABLE_LINE, RECALL_KEY, RECALL_MAX_ROWS, RECALL_SEEN_META_PREFIX, HOOK_TIMEOUT_MS, RECALL_RANK_MARGIN_MS, RECALL_RANK_START_MS, RECALL_UNIT_CANDIDATES, RECALL_UNITS_SEEN_META_PREFIX, RESUME_HINT, RESUME_HINT_KEY, RUN_WRAPPER_FILE,
   RUN_WRAPPER_AGENT, RUN_WRAPPER_NODE, PERSISTED_FILE_LINE, SEARCH_TWIN_LINE, SEARCH_WRAPPER_FILE, SUBAGENT_HANDLE_LINE, ECHO_MAX_BYTES, SHELL_TOOL, SOURCE_LABEL_MAX_CHARS, SUBAGENT_SOURCE_PREFIX, SYNC_INDEX_MAX_BYTES, TOOL_PREFIX_SLOT,
   USER_DENY_REASON_PREFIX, HOST_MESSAGE_TAGS, HOST_PID_ENV,
-  SUBAGENT_NO_TYPE, SUBAGENT_RUN_DENY, WORKSPACE_FOLDER_FLAG, PROJECTS_DIR_NAME, CLAUDE_TOOL_RESULTS_DIR_NAME, PERSISTED_OUTPUT_MAX_BYTES,
+  SUBAGENT_NO_TYPE, SUBAGENT_RUN_DENY, WORKSPACE_FOLDER_FLAG, PROJECTS_DIR_NAME, CLAUDE_TOOL_RESULTS_DIR_NAME, PERSISTED_OUTPUT_MAX_BYTES, SPOOL_DRAIN_MS, UPKEEP_WATCH_MS,
 } from "../contracts/constants.ts";
 import type {
   AdapterRow, CanonicalHookEvent, Decision, DbHandle, EventKind, HookOutput, ProjectContext, ToolCall, ToolResultInfo,
@@ -29,6 +29,7 @@ import { resolveProject } from "../project/resolve.ts";
 import { claudeDirOf, homeDirOf } from "../project/config-dir.ts";
 import { isInside } from "../project/contain.ts";
 import { metaGet, metaSet, metaTake } from "../store/db.ts";
+import { stopRewrite } from "../store/deferred.ts";
 import { hostPidOf, writeHostSession } from "../store/host-session.ts";
 import { betKeyOfLabel, clearLostBets, hasBet, isLostBet, markLostBet, noteBet } from "../store/lost-bet.ts";
 import { canonicalKey } from "../journal/append.ts";
@@ -41,7 +42,7 @@ import { moreLine, selectChunksInMemory } from "../index/select.ts";
 import { shapeParts } from "../index/shape.ts";
 import { withStatus } from "./run-status.ts";
 import { appendDetached } from "./detached.ts";
-import { answered, beginHookRun, drain, hookDb, hookRun, indexAfterAnswer, readSeen, writeDetached, writeOrSpool, type SpoolOp } from "./spool.ts";
+import { answered, beginHookRun, drain, hookDb, hookRun, indexAfterAnswer, isBusy, readSeen, writeDetached, writeOrSpool, type SpoolOp } from "./spool.ts";
 import { askedWords } from "./handle-query.ts";
 import { answerDecisions, askOptionLabels, optionEchoDecision, type DecisionPart } from "./decision.ts";
 import { shouldHint } from "./throttle.ts";
@@ -153,7 +154,7 @@ interface Settle { run?: (encoded: boolean) => void }
 function dispatch(ev: CanonicalHookEvent, row: AdapterRow, project: ProjectContext, env: NodeJS.ProcessEnv, settle: Settle): Promise<Decision> {
   switch (ev.event) {
     case "SessionStart":
-      return sessionStart(ev, row, project, env);
+      return insist(project, () => sessionStart(ev, row, project, env));
     case "UserPromptSubmit":
       return userPromptSubmit(ev, row, project);
     case "PreToolUse":
@@ -161,11 +162,30 @@ function dispatch(ev: CanonicalHookEvent, row: AdapterRow, project: ProjectConte
     case "PostToolUse":
       return postToolUse(ev, row, project, env, settle);
     case "PreCompact":
-      return preCompact(ev, row, project);
+      return insist(project, () => preCompact(ev, row, project));
     case "Usage":
       return usage(ev, project);
   }
   return Promise.resolve(ALLOW); // step 4 defensive default
+}
+
+// #1424 D-1424-UPKEEP-1: these writes have no spool, so a busy lock costs the state block, the compaction's boundary, the
+// resume hint or a decision. One holder may keep it for seconds and can stop: the VACUUM of an old store (store/upkeep.ts).
+// It ends (stopRewrite) and `write` runs again, until the recall ranking's own deadline. Behind another writer: as before.
+async function insist<T>(project: ProjectContext, write: () => T | Promise<T>): Promise<T> {
+  const run = hookRun();
+  const until = run.start + HOOK_TIMEOUT_MS - RECALL_RANK_MARGIN_MS;
+  for (;;) {
+    try {
+      return await write();
+    } catch (err) {
+      if (!isBusy(err) || performance.now() >= until) throw err;
+      if (stopRewrite(project.dbPath)) run.drainBy = until; // for each write of this run that waits for it
+      if (run.drainBy === undefined) throw err;
+      await new Promise<void>((resolve) => { setTimeout(resolve, UPKEEP_WATCH_MS); });
+      run.drainBy = Math.min(performance.now() + SPOOL_DRAIN_MS, until); // the wait took the run's own drain time
+    }
+  }
 }
 
 function withPrefix(template: string, row: AdapterRow): string {
@@ -239,8 +259,10 @@ async function userPromptSubmit(ev: CanonicalHookEvent, row: AdapterRow, project
   }
   if (row.compactDelivery === "pending-flag") {
     const db = await hookDb(project);
-    // §4.4 step 2.2: DELETE ... RETURNING inside BEGIN IMMEDIATE, so the delivery fires once.
-    if (metaTake(db, PENDING_COMPACT_META_PREFIX + ev.sessionId) !== null) {
+    const flag = PENDING_COMPACT_META_PREFIX + ev.sessionId;
+    // §4.4 step 2.2: DELETE ... RETURNING inside BEGIN IMMEDIATE, so the delivery fires once. Read first: a prompt with no
+    // flag takes no lock.
+    if (metaGet(db, flag) !== null && (await insist(project, () => metaTake(db, flag))) !== null) {
       applySpool(project, db);
       return { kind: "hint", text: compactText(db, ev, row), onceKey: PENDING_COMPACT_KEY };
     }
@@ -341,9 +363,9 @@ function echoDetached(ev: CanonicalHookEvent, project: ProjectContext, prompt: s
   if (ev.sessionId === "") return;
   const key = optionsKey(ev.sessionId);
   void hookDb(project)
-    .then((db) => {
+    .then(async (db) => {
       if (metaGet(db, key) === null) return;
-      const taken = metaTake(db, key);
+      const taken = await insist(project, () => metaTake(db, key));
       const offered = taken === null ? null : readOptions(taken);
       if (offered === null) return;
       const part = optionEchoDecision(prompt, offered.labels, offered.seq);
@@ -374,12 +396,12 @@ function askDetached(ev: CanonicalHookEvent, project: ProjectContext, tool: Tool
   const labels = parts.length === 0 ? askOptionLabels(tool.input) : [];
   if (parts.length === 0 && labels.length === 0) return;
   void hookDb(project)
-    .then((db) => {
+    .then(async (db) => {
       if (parts.length > 0) return writeDecisions(db, ev, project, parts);
       const prompts = readSessionEvents(db, ev.sessionId, "prompt");
       const last = prompts[prompts.length - 1];
       if (last === undefined || ev.sessionId === "") return; // no turn to point at: no row (fail-safe)
-      metaSet(db, optionsKey(ev.sessionId), JSON.stringify({ seq: last.seq, labels }));
+      await insist(project, () => metaSet(db, optionsKey(ev.sessionId), JSON.stringify({ seq: last.seq, labels })));
     })
     .catch((err: unknown) => {
       reportDetached(ev.agent, "decision", err, "hooks: decision write failed: " + message(err) + "\n");

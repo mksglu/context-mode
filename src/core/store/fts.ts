@@ -209,15 +209,14 @@ WITH RECURSIVE span(rid) AS (SELECT :lo UNION ALL SELECT rid + 1 FROM span WHERE
 SELECT c.ord, c.body FROM span CROSS JOIN chunks c ON c.rowid = span.rid
 WHERE c.source_id = :id ORDER BY CAST(c.ord AS INTEGER)`;
 const CHUNKS_OF = "SELECT ord, body FROM chunks WHERE source_id = ? ORDER BY CAST(ord AS INTEGER)";
-const spanColumn = new WeakMap<DatabaseSync, boolean>();
+const spanColumn = new WeakSet<DatabaseSync>();
 
-/** The store has the chunk span columns (version 12). An in-call open can leave a store below it (D-1457-INPROC-DEFER-4). */
+/** The store has the chunk span columns (version 12). An in-call open can leave a store below it (D-1457-INPROC-DEFER-4);
+ *  the after-reply build then adds them under the open handle, so only a yes is kept. */
 function hasChunkSpan(raw: DatabaseSync): boolean {
-  let has = spanColumn.get(raw);
-  if (has === undefined) {
-    has = raw.prepare("SELECT 1 AS x FROM pragma_table_info('sources') WHERE name = 'chunk_lo'").get() !== undefined;
-    spanColumn.set(raw, has);
-  }
+  if (spanColumn.has(raw)) return true;
+  const has = raw.prepare("SELECT 1 AS x FROM pragma_table_info('sources') WHERE name = 'chunk_lo'").get() !== undefined;
+  if (has) spanColumn.add(raw);
   return has;
 }
 
@@ -273,10 +272,20 @@ const SPAN_ROWS = "WITH RECURSIVE span(rid) AS (SELECT :lo UNION ALL SELECT rid 
 const TRI_DELETE_SPAN = "INSERT INTO chunks_tri(chunks_tri, rowid, body, title) SELECT 'delete', c.rowid, c.body, c.title FROM (" + SPAN_ROWS + ") AS s CROSS JOIN chunks c ON c.rowid = s.rid WHERE c.source_id = :id";
 const CHUNK_DELETE_SPAN = "DELETE FROM chunks WHERE rowid IN (" + SPAN_ROWS + ") AND source_id = :id";
 
+/** #1424 D-1424-UPKEEP-1: the FTS indexes keep the text of deleted sources until a merge, which the upkeep begins by how much
+ *  it is (store/upkeep.ts). These add the sources of `where`, in the transaction that deletes them and before it does. */
+export const GONE_COUNT_KEY = "upkeep-gone";
+export const GONE_BYTES_KEY = "upkeep-gone-bytes";
+export function countGone(where: string): string[] {
+  return [[GONE_COUNT_KEY, "COUNT(*)"], [GONE_BYTES_KEY, "COALESCE(SUM(bytes_total), 0)"]].map(([key, sum]) =>
+    `INSERT INTO meta(key, value) SELECT '${key}', ${sum} FROM sources WHERE ${where} ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + excluded.value`);
+}
+
 /** Sources and their chunks leave the store in one transaction; a source with a chunk span is read by rowid. */
 export function dropSources(db: DbHandle, ids: readonly number[]): void {
   if (ids.length === 0) return;
   withWrite(db, (h) => {
+    for (const sql of countGone("id IN (SELECT value FROM json_each(?))")) h.raw.prepare(sql).run(JSON.stringify(ids));
     for (const id of ids) {
       let done = false;
       if (hasChunkSpan(h.raw)) {
@@ -326,6 +335,20 @@ export function deleteChunkRows(raw: DatabaseSync, scope: ChunkScope): number {
 export function setChunkDeletes(gone: string): string[] {
   const where = " WHERE source_id IN (SELECT id FROM " + gone + ")";
   return [TRI_DELETE + where, "DELETE FROM line_units" + where, "DELETE FROM chunks" + where];
+}
+
+// #1424 D-1424-UPKEEP-1: the same deletes for the few sources in the temp table `take` (id, chunk_lo, chunk_hi, unit_lo,
+// unit_hi), read by their rowid spans, so the cost is theirs and not the store's. `rows` is a temp table for the rowids.
+// IS NOT NULL: most sources have no line units, and to FTS5 a NULL bound is no bound (it reads the whole table).
+export function spanChunkDeletes(take: string, rows: string): string[] {
+  const fill = (table: string, span: string): string[] => ["DELETE FROM " + rows, `INSERT INTO ${rows} SELECT c.rowid FROM ${take} t CROSS JOIN ${table} c ON c.rowid BETWEEN t.${span}_lo AND t.${span}_hi WHERE t.${span}_lo IS NOT NULL AND c.source_id = t.id`];
+  return [
+    ...fill("chunks", "chunk"),
+    `INSERT INTO chunks_tri(chunks_tri, rowid, body, title) SELECT 'delete', c.rowid, c.body, c.title FROM ${rows} r CROSS JOIN chunks c ON c.rowid = r.rid`,
+    "DELETE FROM chunks WHERE rowid IN (SELECT rid FROM " + rows + ")",
+    ...fill("line_units", "unit"),
+    "DELETE FROM line_units WHERE rowid IN (SELECT rid FROM " + rows + ")",
+  ];
 }
 
 // One source's chunks leave both tables (porter and trigram). Returns the chunk rows deleted.
@@ -608,9 +631,10 @@ export function ftsQuery(
   for (const r of stmt(db.raw, PAGE_ROWS).all({ ids: JSON.stringify(page.map((e) => Number(e.r.rid))) }) as unknown as PageRow[]) {
     rows.set(Number(r.rid), r);
   }
-  return page.map((e) => {
-    const r = rows.get(Number(e.r.rid)) as PageRow;
-    return { sourceId: Number(r.source_id), label: r.label, ord: Number(r.ord), snippet: highlight(r.body, q, SNIPPET_MAX_BYTES), score: e.s, full: e.full === 1 };
+  return page.flatMap((e): Hit[] => {
+    const r = rows.get(Number(e.r.rid));
+    if (r === undefined) return []; // deleted since the ranking, by the upkeep or a purge (#1424 D-1424-UPKEEP-1)
+    return [{ sourceId: Number(r.source_id), label: r.label, ord: Number(r.ord), snippet: highlight(r.body, q, SNIPPET_MAX_BYTES), score: e.s, full: e.full === 1 }];
   });
 }
 

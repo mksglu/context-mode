@@ -3,10 +3,13 @@
 // without the MCP server, so they write the server's per-call row themselves (impl/00 §5.2 step 5, ADR-0009 §0).
 // One DB handle per project per entry instance; a failed open leaves no entry, so the next call opens again.
 import { existsSync, statSync } from "node:fs";
+import { dirname } from "node:path";
 import type { DbHandle, ProjectContext, ToolContext, ToolReply } from "../contracts/types.ts";
-import { DOCTOR_TOOL_NAME, UPGRADE_TOOL_NAME } from "../contracts/constants.ts";
+import { DOCTOR_TOOL_NAME, MS_PER_DAY, PURGE_TOOL_NAME, UPGRADE_TOOL_NAME } from "../contracts/constants.ts";
 import { closeDb, openDb } from "../store/db.ts";
-import { buildAfterReply, settled } from "../store/deferred.ts";
+import { retentionPlan } from "../store/cleanup.ts";
+import { buildAfterReply, markUpkeep, settled } from "../store/deferred.ts";
+import { upkeepJob } from "../store/upkeep.ts";
 import { appendEvent, ownCallRow } from "./append.ts";
 import { reportDetached } from "../hooks/fallback.ts";
 
@@ -23,6 +26,7 @@ type Kept = Promise<{ db: DbHandle; ino: number }>;
 
 export function ownJournal(): OwnJournal {
   const handles = new Map<string, Kept>();
+  const planned = new Set<string>(); // #1424: stores whose upkeep this process asked for
   const close = async (): Promise<void> => {
     const all = [...handles.values()];
     handles.clear();
@@ -59,7 +63,20 @@ export function ownJournal(): OwnJournal {
       reportDetached(project.agent, "journal", err, "context-mode: no journal row: " + (err instanceof Error ? err.message : String(err)) + "\n");
       return;
     }
+    const report = (err: unknown): void => reportDetached(project.agent, "journal", err, "context-mode: after-reply store step: " + (err instanceof Error ? err.message : String(err)) + "\n");
+    // #1424 D-1424-UPKEEP-1: the store upkeep, once per process and after each ctx_purge. This host writes no owner file, so
+    // a session with a row in the last day counts as open, in this process or another, and this process never runs the
+    // VACUUM of an old store (`sole`). An owner file that cannot be read costs the plan, never the reply.
+    if (!planned.has(project.dbPath) || (name === PURGE_TOOL_NAME && !reply.isError)) {
+      try {
+        const plan = retentionPlan(dirname(dirname(project.projectDir)), project.projectKey, Date.now() - MS_PER_DAY, [ctx.sessionId]);
+        markUpkeep(project.dbPath, upkeepJob(project.dbPath, plan, () => false));
+        planned.add(project.dbPath);
+      } catch (err) {
+        report(err);
+      }
+    }
     // D-1457-AFTER-REPLY-1: a pending state index is built now, off this thread, after the row.
-    buildAfterReply(project.dbPath, (err) => reportDetached(project.agent, "journal", err, "context-mode: state index build: " + (err instanceof Error ? err.message : String(err)) + "\n"));
+    buildAfterReply(project.dbPath, report);
   }, { close });
 }

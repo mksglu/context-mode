@@ -3,7 +3,7 @@
 // ctx_search: relevance (ContentStore, BM25 / RRF for scope "project", session first) or timeline
 // (ContentStore + SessionDB + auto-memory, oldest first, epoch-ms `after` cursor).
 import { z } from "zod/v4";
-import { DECISION_SOURCE, LABEL_PAGE_BYTES, OUTPUT_CAP, SEARCH_PAGE_SIZE, SEARCH_REPLY_HITS, SNIPPET_MAX_BYTES, USER_DENY_REASON_PREFIX } from "../contracts/constants.ts";
+import { DECISION_SOURCE, LABEL_PAGE_BYTES, OUTPUT_CAP, SEARCH_PAGE_SIZE, SEARCH_REPLY_HITS, SNIPPET_MAX_BYTES, UPKEEP_TEXT_NOTE, USER_DENY_REASON_PREFIX } from "../contracts/constants.ts";
 import { formatError } from "../contracts/errors.ts";
 import type { CtxSearchInput, DbHandle, Hit, SearchScope, TimelineRow, ToolContext, ToolReply } from "../contracts/types.ts";
 import { capBytes } from "../sandbox/cap.ts";
@@ -424,12 +424,14 @@ function orderedRead(db: DbHandle, input: CtxSearchInput, scope: SearchScope, ct
   return reply(headOf(end) + "\n" + text + (end < total ? "\n" + moreOf(end) : ""), false);
 }
 
-// ADR-0009 §8.1 rule 8 line; `#<seq>` only for journal rows (D-M2-T9-2).
+// ADR-0009 §8.1 rule 8 line; `#<seq>` only for journal rows (D-M2-T9-2). #1424 D-1424-UPKEEP-1: a first line that the store
+// upkeep cut keeps the note that says so, which is the next line of the text.
 function timelineLine(r: TimelineRow): string {
   const nl = r.text.indexOf("\n");
   const first = nl < 0 ? r.text : r.text.slice(0, nl);
+  const note = nl >= 0 && r.text.startsWith(UPKEEP_TEXT_NOTE, nl + 1) ? " " + r.text.slice(nl + 1) : "";
   const seq = r.seq === null ? "" : " #" + r.seq;
-  return "[" + new Date(r.ts).toISOString() + "] " + shownLabel(r.label, r.sourceId) + seq + " " + first;
+  return "[" + new Date(r.ts).toISOString() + "] " + shownLabel(r.label, r.sourceId) + seq + " " + first + note;
 }
 
 // ADR-0009 §8.1 rules 1-8, D-M2-3, D-M2-T3-1. Lines are added a whole timestamp group at a time;

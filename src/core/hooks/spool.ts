@@ -3,10 +3,10 @@
 // lock stays busy, the write goes to <projectDir>/pending as one JSON file, and the next hook write in the project
 // that gets the lock applies the pending files first, oldest first. No journal row and no indexed output is dropped.
 // D-CI-PERF-7: node:fs through getBuiltinModule; a static ESM import of node:fs also loads fs/promises, readline and streams.
-const { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } = process.getBuiltinModule("node:fs") as typeof import("node:fs");
+const { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } = process.getBuiltinModule("node:fs") as typeof import("node:fs");
 import { basename, join } from "node:path";
 import {
-  COMPACTED_META_PREFIX, DB_WAL_SUFFIX, HOOK_BUSY_MS, HOOK_EXIT_WAL_MAX_BYTES, HOOK_SPOOL_DIR, INDEX_WRITE_CHUNK, SPOOL_CLAIM_ABANDONED_MS, SPOOL_CLAIM_STALE_MS, SPOOL_DONE_META_PREFIX, SPOOL_DRAIN_MS, SPOOL_PIECE_BYTES, SQLITE_BUSY_CODE,
+  COMPACTED_META_PREFIX, DB_SHM_SUFFIX, DB_WAL_SUFFIX, HOOK_BUSY_MS, HOOK_EXIT_WAL_MAX_BYTES, HOOK_SPOOL_DIR, INDEX_WRITE_CHUNK, SPOOL_CLAIM_ABANDONED_MS, SPOOL_CLAIM_STALE_MS, SPOOL_DONE_META_PREFIX, SPOOL_DRAIN_MS, SPOOL_PIECE_BYTES, SQLITE_BUSY_CODE,
   SQLITE_PRIMARY_CODE_MASK,
 } from "../contracts/constants.ts";
 import type { Chunk, DbHandle, NewJournalRow, ProjectContext } from "../contracts/types.ts";
@@ -80,8 +80,9 @@ export interface HookDbs { open: Map<string, Promise<{ db: DbHandle; ino: number
 
 /** D-1536-HOOK-RUN-1 (#1536): one hook run. start: the performance.now() time from which the host's hook limit counts
  *  (the hook process: 0, its start; an in-process host: the call). pieces: the spool writes this run applied.
- *  after: the writes that wait for the run's answer (D-1545-AFTER-ANSWER-1). */
-export interface HookRun { start: number; pieces: number; after?: Array<() => void> }
+ *  after: the writes that wait for the run's answer (D-1545-AFTER-ANSWER-1). drainBy: when its drain time ends, for a run
+ *  that stopped the VACUUM of an old store and waited for the lock (#1424 D-1424-UPKEEP-1, dispatch insist). */
+export interface HookRun { start: number; pieces: number; after?: Array<() => void>; drainBy?: number }
 
 interface HookCall { dbs: HookDbs; run: HookRun }
 type Scope = { run<T>(store: HookCall, fn: () => T): T; getStore(): HookCall | undefined };
@@ -124,7 +125,7 @@ export function answered(): void {
 
 // D-1536-HOOK-RUN-1: the run's drain time is over. A run always applies one piece, so a slow start still moves the queue.
 function spent(run: HookRun): boolean {
-  return run.pieces > 0 && performance.now() >= run.start + SPOOL_DRAIN_MS;
+  return run.pieces > 0 && performance.now() >= (run.drainBy ?? run.start + SPOOL_DRAIN_MS);
 }
 
 export function hookDbs(): HookDbs {
@@ -159,20 +160,40 @@ async function openHookDb(project: ProjectContext, inProcessHost: boolean): Prom
 
 /**
  * D-1623-HOOK-NO-CKPT-1: true when the hook process should end without closing its store handles. Node closes them at a
- * natural exit, and the store's last connection then checkpoints the whole WAL. Over HOOK_EXIT_WAL_MAX_BYTES of -wal
- * file (an upper bound of what that close copies) the WAL is left to the next open, which replays it; under it the close
- * runs as before, so a store with no server open keeps a small WAL. Every write of the run has committed by then.
+ * natural exit, and the store's last connection then checkpoints the whole WAL. Over HOOK_EXIT_WAL_MAX_BYTES of frames that
+ * close would copy, the WAL is left to the next open, which replays it; under it the close runs as before, so a store with
+ * no server open keeps a small WAL. Every write of the run has committed by then. #1424 D-1424-UPKEEP-1: a -wal file keeps
+ * its largest size after its frames are in context.db, so a large file is asked what it still holds; that close removes it.
  */
 export function walLeftToServer(): boolean {
   for (const path of processStores) {
     try {
-      if (statSync(path + DB_WAL_SUFFIX).size > HOOK_EXIT_WAL_MAX_BYTES) return true;
+      if (statSync(path + DB_WAL_SUFFIX).size > HOOK_EXIT_WAL_MAX_BYTES && walBacklog(path) > HOOK_EXIT_WAL_MAX_BYTES) return true;
     } catch {
       // no -wal file: nothing to checkpoint
     }
   }
   return false;
 }
+
+// The bytes a checkpoint of the store would copy, from the WAL index this process has open (sqlite.org/walformat.html,
+// "The WAL-Index File Format", native byte order): page size at 14, mxFrame at 16, nBackfill at 96. Unreadable = unknown.
+const WAL_INDEX_BYTES = 100;
+function walBacklog(path: string): number {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path + DB_SHM_SUFFIX, "r");
+    const b = new DataView(new ArrayBuffer(WAL_INDEX_BYTES));
+    if (readSync(fd, b, 0, WAL_INDEX_BYTES, 0) < WAL_INDEX_BYTES) return Number.POSITIVE_INFINITY;
+    const size = b.getUint16(14, LITTLE_ENDIAN);
+    return (b.getUint32(16, LITTLE_ENDIAN) - b.getUint32(96, LITTLE_ENDIAN)) * (size === 1 ? 65536 : size);
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+const LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 
 const inoOf = (path: string): number => { try { return statSync(path).ino; } catch { return -1; } };
 

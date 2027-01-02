@@ -17,13 +17,16 @@ import {
   HEAL_TS_SEP,
   INTEGRITY_OK,
   PRAGMA_INTEGRITY_CHECK,
+  SQLITE_BUSY_CODE,
   SQLITE_MODULE,
+  SQLITE_PRIMARY_CODE_MASK,
 } from "../contracts/constants.ts";
 import { CtxError } from "../contracts/errors.ts";
 import { renameWithRetry } from "./atomic-file.ts";
 import type { OrphanFile } from "../contracts/constants.ts";
 import type { DoctorRow, ProjectContext } from "../contracts/types.ts";
 import { closeDb, openDb } from "../store/db.ts";
+import { settled } from "../store/deferred.ts";
 import { listLiveOwners } from "../store/owners.ts";
 
 export interface HealD8Input {
@@ -75,11 +78,16 @@ export async function healD8(input: HealD8Input): Promise<DoctorRow> {
   const { project, configDir, serverId, row } = input;
   const live = listLiveOwners(configDir, project.projectKey);
   if (live.length === 1 && live[0] === serverId) {
+    // #1424 D-1424-UPKEEP-1: this server's own upkeep may hold the lock (the VACUUM of an old store: 14 s for 1.5 GB). Behind
+    // it the heal would fail as busy and start an empty store in place of one it can heal.
+    await settled(project.dbPath);
     try {
       await healLossless(project.dbPath);
       const { fixCommand: _omit, ...rest } = row; // PASS rows carry no fix
       return { ...rest, status: "PASS", detail: D8_HEALED_LOSSLESS_DETAIL };
-    } catch {
+    } catch (err) {
+      // A lock that someone else still holds says nothing about the file: the store stays, the next ctx_doctor tries again.
+      if ((((err as { errcode?: number }).errcode ?? 0) & SQLITE_PRIMARY_CODE_MASK) === SQLITE_BUSY_CODE) return row;
       // impl/07 §5 step 7: "or if healLossless itself throws" -> rename aside and recreate
     }
   }

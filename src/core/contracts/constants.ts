@@ -231,11 +231,12 @@ export const SPOOL_PIECE_BYTES = INDEX_WRITE_CHUNK / 8;
 // D-1536-SPOOL-PIECES-1: meta key + spool file name: a large spooled output's source id and how much of it landed.
 export const SPOOL_DONE_META_PREFIX = "spool_done:";
 // D-1623-HOOK-NO-CKPT-1 (#1623): a hook process that is the store's last connection checkpoints the WAL when it closes at
-// exit, inside the host's hook limit. Over this many bytes of -wal file it exits without that close, and the next open (a
+// exit, inside the host's hook limit. Over this many bytes to copy it exits without that close, and the next open (a
 // server, ADR-0002 Q6) replays the WAL; a checkpoint of this much took about 0.1 s on the loaded #1623 repro machine.
 export const HOOK_EXIT_WAL_MAX_BYTES = 64 * 1024 * 1024;
 export const DB_WAL_SUFFIX = "-wal"; // impl/02 §6.1 step 4, DEVIATIONS D-M1-T5-1: WAL sibling of context.db
 export const DB_SHM_SUFFIX = "-shm"; // impl/02 §6.1 step 4, DEVIATIONS D-M1-T5-1: shared-memory sibling of context.db
+export const DB_REWRITE_SUFFIX = ".vacuum"; // #1424 D-1424-UPKEEP-1: there while an old store gets its one VACUUM; removed = stop it
 export const DB_TMP_SUFFIX = ".tmp"; // DEVIATIONS D-M2-CI-3: private build name of a new context.db before linkSync publishes it
 // DEVIATIONS D-1385-NOLINK-1: link() codes that mean "this file system has no hard links" (Android f2fs, some FUSE/SMB mounts).
 export const DB_LINK_DENIED_CODES: readonly string[] = ["EACCES", "EPERM", "ENOSYS", "ENOTSUP", "EOPNOTSUPP"];
@@ -269,7 +270,40 @@ export const PROJECT_KEY_HEX_LEN = 16; // impl/00 A5: first 16 hex chars of sha2
 export const CHUNK_SPAN_SCAN_SHARE = 4;
 export const SCHEMA_VERSION = 12; // ADR-0002 decision 2: PRAGMA user_version; 2 = cost dedup index (D-M5-arch-2); 3 = chunks title + porter (D-SEARCH-3); 4 = trigram table + vocab (D-SEARCH-4); 5 = line_units (r3-ledger); 6 = path labels with forward slashes (D-PATH-LABEL-1); 7 = per-source line unit rowid span (D-1401-UNITS-SPAN-1); 8 = events.subagent (D-1437-STATS-ROW-1); 9 = events.call_id (D-1440-CC-SUBAGENT-1); 10 = state read index (D-1457-LEAN-READ-2); 11 = recall read index (D-1505-RECALL-READ-1); 12 = per-source chunk rowid span (D-1572-CHUNK-SPAN-1)
 export const RETENTION_IDLE_DAYS = 30; // impl/02 A-S1: row-level, age since last access
-export const RETENTION_SIZE_CAP_BYTES = 524288000; // impl/02 A-S2 (Q7b): 500 MB per project
+export const RETENTION_SIZE_CAP_BYTES = 524288000; // impl/02 A-S2 (Q7b): 500 MB of stored text per project (sources, line units, journal)
+// #1424 D-1424-UPKEEP-1: a journal text that leaves keeps its first characters, the part recall ranks (rankTextOf), and then
+// says so. Only text over UPKEEP_TEXT_MIN_BYTES: a shorter output went to the agent whole (ADR-0027 D1), so it stays whole.
+export const UPKEEP_TEXT_KEEP = 2048;
+export const UPKEEP_TEXT_MIN_BYTES = 4096;
+export const UPKEEP_TEXT_NOTE = "[context-mode: the rest of this output is no longer stored, its size was ";
+// #1424 D-1424-UPKEEP-1 (store/upkeep.ts): fixed, no setting. A write slice holds the lock for some tens of ms: this much
+// journal text, or this much source text (an FTS delete costs far more per byte), a row counted as UPKEEP_ROW_COST bytes
+// on top of its text; this many free pages given back. An FTS5 'merge' writes this many index pages at most, and begins with
+// UPKEEP_MERGE_FIRST: what it reads for a page depends on the deleted entries between, so one that took over
+// UPKEEP_MERGE_MS halves the next, and a faster one doubles it.
+export const UPKEEP_TEXT_SLICE_BYTES = 4194304;
+export const UPKEEP_SOURCE_SLICE_BYTES = 131072;
+export const UPKEEP_ROW_COST = 4096;
+export const UPKEEP_MERGE_PAGES = 250;
+export const UPKEEP_MERGE_FIRST = 4;
+export const UPKEEP_MERGE_MS = 50;
+// An index with this little left is made again in one slice: UPKEEP_SOURCE_SLICE_BYTES of source text, or this many line units.
+export const UPKEEP_FEW_UNITS = 10000;
+export const UPKEEP_FREE_PAGES = 2000;
+// The indexes are merged once the text of the sources deleted since the last merge is at least 1/2 of the text left: each
+// merge rewrites the indexes, so its cost stays in proportion to what was deleted.
+export const UPKEEP_GONE_SHARE = 2;
+// Free pages go back to the disk once they are 32 MB and 1/4 of the file; below that the next writes use them again.
+export const UPKEEP_FREE_MIN_BYTES = 33554432;
+export const UPKEEP_FREE_SHARE = 4;
+// The one VACUUM of a store from before starts after this long with no ctx_* reply, and looks for a new server this often.
+export const UPKEEP_QUIET_MS = 20000;
+export const UPKEEP_WATCH_MS = 250;
+// The WAL is started again, in a few tries when it has this many frames (16 MB) or more and a reader is in the way; its file
+// then gives back what is over UPKEEP_WAL_BYTES.
+export const UPKEEP_WAL_FRAMES = 4096;
+export const UPKEEP_WAL_TRIES = 5;
+export const UPKEEP_WAL_BYTES = 16777216;
 export const PROJECT_DEAD_IDLE_DAYS = 14; // DECISIONS-r9 V22 (#1024): project-level sweep, dead owner
 // D-SWEEP-REOPEN-1: a project the sweep found dead is renamed <key> + this + <pid> first; it is deleted only when a
 // second check there still finds it dead and no other connection has it open, else it goes back under its key.
@@ -838,6 +872,7 @@ export function D8_ORPHAN_HEALED_DETAIL(dir: string, moved: readonly OrphanFile[
 export const D8_ORPHAN_HEALED_FIX = "run ctx_doctor again; D8 then reads PASS";
 export function D8_ORPHAN_MOVE_FAILED(detail: string, cause: string): string { return `${detail}; moving them aside failed: ${cause}`; }
 // D-ORPHAN-WAL-1: ctx_doctor keeps its report when its own journal row cannot be written; this one line says so.
+export const PURGE_TOOL_NAME = "ctx_purge"; // a purge asks for the store upkeep (D-1424-UPKEEP-1)
 export const DOCTOR_TOOL_NAME = "ctx_doctor"; // the one tool whose reply survives a failed journal write
 export const UPGRADE_TOOL_NAME = "ctx_upgrade"; // with ctx_doctor, an in-process call whose row open runs every step (D-1457-INPROC-DEFER-4)
 export function JOURNAL_SKIPPED_LINE(cause: string): string { return `Journal row for this call skipped: ${cause}`; }

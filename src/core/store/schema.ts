@@ -241,6 +241,8 @@ export function applyMigrations(db: DatabaseSync, fromVersion: number, opts?: { 
   }
   const inCall = opts?.inCall === true;
   if (targetVersion(fromVersion, inCall) === fromVersion) return; // D-1457-HOOK-DEFER-3: no transaction, no write lock
+  // #1424 D-1424-UPKEEP-1: set before the first page is written, so a new store gives free pages back in place.
+  if (opts?.privateFile === true) db.exec("PRAGMA auto_vacuum = INCREMENTAL");
   db.exec(PRAGMAS);
   db.exec("BEGIN IMMEDIATE");
   try {
