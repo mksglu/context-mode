@@ -4135,6 +4135,40 @@ describe("PRD-v2 section 10: saving on live payload shapes", () => {
     assert.ok(shown > 1000, "the state showed in " + shown + " previews");
   });
 
+  // #1684 (OMP 19.9.1, 2.2.26): omp cut a long read itself (tools/read.ts: details.truncation and details.meta.truncation,
+  // then "[Showing lines 1-440 of 880. Use :441- to continue]" at the end of the text), and the replace said "Cut, stored
+  // whole ... (all 440 lines)" with nothing that the file goes on: the preview may cut OMP's notice. The state line of
+  // D-1661-OMP-STATUS-1 now carries it: OMP's own notice when the text has it, else the range from details.
+  test("[#1684] D-1684-OMP-READ-PART-1: a read omp cut itself says the file goes on, once, in no more bytes; a whole read is unchanged", async (t) => {
+    const { repo } = sandbox(t);
+    const { handlers, ctx } = await ompHandlers(repo);
+    const records = Array.from({ length: 880 }, (_, i) => "sample " + (i + 1) + " payload");
+    const body = records.slice(0, 440).join("\n");
+    const stats = { truncated: true, truncatedBy: "lines", totalLines: 880, outputLines: 440, totalBytes: Buffer.byteLength(records.join("\n")), outputBytes: Buffer.byteLength(body) };
+    const meta = { truncation: { ...stats, direction: "head", shownRange: { start: 1, end: 440 }, nextOffset: 441 } };
+    const notice = "[Showing lines 1-440 of 880. Use :441- to continue]";
+    const read = async (id, text, details) => {
+      const r = await handlers.tool_result({ type: "tool_result", toolCallId: id, toolName: "read", input: { path: id + ".md" },
+        content: [{ type: "text", text }], isError: false, details }, ctx);
+      assert.ok(r !== undefined, id + " is replaced");
+      return r.content[0].text;
+    };
+    const whole = await read("complete", body, {});
+    const part = await read("partial", body, { truncation: stats, meta });
+    const footer = await read("footer", body + "\n\n" + notice, { truncation: stats, meta });
+    const control = await read("control", body + "\n\n" + notice, {});
+    assert.ok(!whole.includes("880") && !whole.includes("file part"), whole);
+    const count = (out, line) => out.split("\n").filter((l) => l === line).length;
+    assert.equal(count(part, "file part: lines 1-440 of 880; read on with :441-"), 1, part);
+    assert.equal(count(footer, notice), 1, footer);
+    assert.ok(Buffer.byteLength(part) <= Buffer.byteLength(whole.replace("complete", "partial")), part + "\n--- against\n" + whole);
+    assert.ok(Buffer.byteLength(footer) <= Buffer.byteLength(control.replace("control", "footer")), footer + "\n--- against\n" + control);
+    for (const out of [part, footer]) {
+      assert.ok(out.split("\n").at(-1).startsWith("Cut") && out.includes("ctx_search({queries:["), out);
+      for (const line of out.split("\n")) if (line.startsWith("sample ")) assert.ok(records.slice(0, 440).includes(line), "no line made up: " + line);
+    }
+  });
+
   test("omp tool_result of a `read` of its own local:// spill reaches the model whole; bash still replaces (#1444)", async (t) => {
     const { repo, big } = sandbox(t);
     const { handlers, ctx } = await ompHandlers(repo);
