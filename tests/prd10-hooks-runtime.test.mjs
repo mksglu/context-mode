@@ -4159,8 +4159,11 @@ describe("PRD-v2 section 10: saving on live payload shapes", () => {
     const control = await read("control", body + "\n\n" + notice, {});
     assert.ok(!whole.includes("880") && !whole.includes("file part"), whole);
     const count = (out, line) => out.split("\n").filter((l) => l === line).length;
-    assert.equal(count(part, "file part: lines 1-440 of 880; read on with :441-"), 1, part);
-    assert.equal(count(footer, notice), 1, footer);
+    const cut = (out) => out.split("\n").at(-1);
+    assert.ok(cut(part).startsWith("Cut. Call ") && cut(part).endsWith(" (lines 1-440 of 880)"), part);
+    assert.ok(cut(footer).startsWith("Cut. Call ") && cut(footer).endsWith(" (lines 1-440 of 880)"), footer);
+    assert.ok(!part.includes("stored whole") && !footer.includes("stored whole"), "a part of the file is not called whole");
+    assert.ok(count(footer, notice) <= 1, footer);
     assert.ok(Buffer.byteLength(part) <= Buffer.byteLength(whole.replace("complete", "partial")), part + "\n--- against\n" + whole);
     assert.ok(Buffer.byteLength(footer) <= Buffer.byteLength(control.replace("control", "footer")), footer + "\n--- against\n" + control);
     for (const out of [part, footer]) {

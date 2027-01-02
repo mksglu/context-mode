@@ -2,7 +2,7 @@
 // object whose `type` is the call-site event name (`pi.on(<type>, ...)`), plus the handler argument fields.
 // decode/encode exist so handleHook stays one code path for every agent (ADR-0001 Decision 3).
 import { JOB_RUNNING_LINE, OUTPUT_INCOMPLETE_LINE, PI_ROLE, SHELL_TOOL } from "../core/contracts/constants.ts";
-import type { CanonicalEventName, CanonicalHookEvent, Decision, HookOutput, RunStatus, ToolResultInfo } from "../core/contracts/types.ts";
+import type { CanonicalEventName, CanonicalHookEvent, Decision, FilePart, HookOutput, RunStatus, ToolResultInfo } from "../core/contracts/types.ts";
 
 export const TOOL_NAME_PREFIX = ""; // impl/10 §1.3: Pi registers ctx_* under their bare names
 
@@ -49,7 +49,33 @@ export function decodeOmp(raw: unknown): CanonicalHookEvent {
     const status = ompBashStatus((raw as Record<string, unknown>).details);
     if (status !== undefined) ev.result.status = status;
   }
+  if (ev.result !== undefined && ev.tool?.canonicalName === NATIVE_TO_CANONICAL.read) {
+    const part = ompReadPart((raw as Record<string, unknown>).details);
+    if (part !== undefined) ev.result.part = part;
+  }
   return ev;
+}
+
+/** #1684 D-1684-OMP-READ-PART-1: OMP cut a long read itself (omp v19.9.1 tools/read.ts: `details.truncation` with
+ *  truncated, `details.meta.truncation` with the shown range and the next offset; output-meta.ts then ends the text with
+ *  "[Showing lines 1-440 of 880. Use :441- to continue]"). The stored text is the whole reply, not the whole file, and the
+ *  replace may cut that notice, so the read's pointer names the part. Read from the fields, not from the notice text; the
+ *  part counts only when it is fewer lines than the file. */
+function ompReadPart(details: unknown): FilePart | undefined {
+  const d = record(details);
+  const stats = record(d.truncation);
+  const meta = record(record(d.meta).truncation);
+  if (stats.truncated !== true && Object.keys(meta).length === 0) return undefined;
+  const total = num(meta.totalLines) ?? num(stats.totalLines);
+  const shown = num(meta.outputLines) ?? num(stats.outputLines);
+  if (total === undefined || shown === undefined || shown >= total) return undefined;
+  const range = record(meta.shownRange);
+  const [start, end] = [num(range.start), num(range.end)];
+  return { total, shown, ...(start !== undefined && end !== undefined ? { start, end } : {}) };
+}
+
+function num(v: unknown): number | undefined {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : undefined;
 }
 
 /** D-1661-OMP-STATUS-1 (#1661): the state OMP's bash keeps in `details` (BashToolDetails, omp v19.8.14 tools/bash.ts:1461-1477
