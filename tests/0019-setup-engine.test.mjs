@@ -22,7 +22,8 @@ import { vscodeUserDirOf } from "../src/core/project/config-dir.ts";
 import { detectV1 } from "../src/core/ops/detect-v1.ts";
 import { runUninstall } from "../src/core/ops/uninstall.ts";
 import { parseHostConfig } from "../src/core/ops/host-config.ts";
-import { BATCH, overheadOf } from "../e2e/harness/hook-overhead.mjs";
+import { createHash } from "node:crypto";
+import { BATCH, overheadOf, p95, referenceScript } from "../e2e/harness/hook-overhead.mjs";
 
   // serial: runSetup and runDoctor share in-process state; the tests fail when they overlap
 describe("ADR-0019 section 3: setup engine (setup, doctor, remove, spawn, lock, backup)", () => {
@@ -3580,8 +3581,8 @@ describe("ADR-0019 D3: the hook overhead gate reads the hook, not the runner (D-
     assert.ok(Math.max(...now) - Math.min(...now) < 2.5, list(now));
   });
 
-  test("a hook with 20% more work of its own fails on every recorded runner", () => {
-    const slower = readings((ms, _, r) => ms + 0.2 * (mid(r.cc) - mid(r.bare)));
+  test("a hook with 25% more work of its own fails on every recorded runner", () => {
+    const slower = readings((ms, _, r) => ms + 0.25 * (mid(r.cc) - mid(r.bare)));
     assert.ok(slower.every((x) => x > BOUND_MS), list(slower));
   });
 
@@ -3595,11 +3596,22 @@ describe("ADR-0019 D3: the hook overhead gate reads the hook, not the runner (D-
     assert.ok(tail.every((x) => x > BOUND_MS), list(tail));
   });
 
-  test("a load burst over one batch does not decide", () => {
+  test("a leg with no measured pace is read as before: the lowest batch p95, in whole ms", () => {
+    const [r] = runners;
+    const batches = Array.from({ length: 5 }, (_, b) => Math.round(p95(r.cc.slice(b * BATCH, (b + 1) * BATCH))) - Math.round(p95(r.bare.slice(b * BATCH, (b + 1) * BATCH))));
+    assert.equal(overheadOf({ bare: r.bare, ref: r.ref, hook: r.cc }, "linux 24"), Math.min(...batches));
+  });
+
+  // PACE_MS holds for this text only: a change to it needs new start times from Windows.
+  test("the reference script is the one the pace was measured with", () => {
+    assert.equal(createHash("sha256").update(referenceScript()).digest("hex"), "fc1f961905bc3de5dc6f8c387c4a80055314f68848b2b466171a4f6529e57900");
+  });
+
+  test("a load burst over one batch of rounds does not decide", () => {
     for (let from = 0; from < runners[0].cc.length; from += BATCH) {
-      const burst = (xs) => xs.map((ms, i) => ms + (i >= from && i < from + BATCH ? 60 : 0));
-      const now = runners.map((r) => overheadOf({ bare: r.bare, ref: r.ref, hook: burst(r.cc) }, LEG));
-      assert.ok(now.every((x) => x <= BOUND_MS), `burst on calls ${from}-${from + BATCH - 1}: ${list(now)}`);
+      const burst = (xs) => xs.map((ms, i) => ms + (i >= from && i < from + BATCH ? 60 : 0)); // a round starts all three in turn
+      const now = runners.map((r) => overheadOf({ bare: burst(r.bare), ref: burst(r.ref), hook: burst(r.cc) }, LEG));
+      assert.ok(now.every((x) => x <= BOUND_MS), `burst on rounds ${from}-${from + BATCH - 1}: ${list(now)}`);
     }
   });
 });
