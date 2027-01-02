@@ -30,6 +30,7 @@ import { bundleVersion, channelOf, fetchCause, checkMcp, checkMode, checkNode, c
 import { checkHookRoundTrip, codexHookJournaled, codexStopDetail, codexStopPayload, payloadFor } from "../src/core/ops/doctor-hook.ts";
 import { DDL } from "../src/core/store/schema.ts";
 import { healD8 } from "../src/core/ops/db-heal.ts";
+import { buildAfterReply, markUpkeep } from "../src/core/store/deferred.ts";
 import { writeOwnerPid } from "../src/core/store/owners.ts";
 import { journalWriter } from "../src/core/journal/writer.ts";
 import { ownJournal } from "../src/core/journal/own-call.ts";
@@ -2299,6 +2300,47 @@ describe("ADR-0010 D8 heal: lossless heal and rename-aside", { concurrency: CONC
     assert.equal(statSync(p.dbPath).ino, ino, "the store file is the same file");
     assert.equal(count(p.dbPath), ROWS + 2);
     assert.deepEqual(integrity(p.dbPath), [C.INTEGRITY_OK]);
+  });
+
+  // #1424 D-1424-UPKEEP-1: this server's own upkeep may hold the write lock for longer than the heal waits (the VACUUM of an
+  // old store). The heal then failed as busy, set the store aside and started an empty one.
+  test("#1424: the heal ends this server's own VACUUM and heals the store in place", async (t) => {
+    const { configDir, p } = await seed(t);
+    writeOwnerPid(configDir, p.projectKey, "srv-me");
+    breakIndex(p.dbPath);
+    const vacuum = new DatabaseSync(p.dbPath);
+    const alive = setInterval(() => {}, 1000);
+    t.after(() => { clearInterval(alive); vacuum.close(); });
+    await new Promise((running, failed) => {
+      markUpkeep(p.dbPath, async ({ hold }) => {
+        vacuum.exec("BEGIN IMMEDIATE");
+        const ended = Promise.withResolvers();
+        hold(ended.promise, () => { vacuum.exec("ROLLBACK"); ended.resolve(); });
+        running();
+        await ended.promise;
+      });
+      buildAfterReply(p.dbPath, failed);
+    });
+    const row = await healD8({ project: p, configDir, serverId: "srv-me", row: FAILED_ROW });
+    assert.equal(row.status, "PASS", row.detail);
+    assert.equal(count(p.dbPath), ROWS);
+    assert.deepEqual(readdirSync(p.projectDir).filter((n) => n.endsWith(C.HEAL_BACKUP_SUFFIX)), []);
+  });
+
+  test("#1424: a lock that another process keeps says nothing about the file: the heal leaves the store for the next ctx_doctor", async (t) => {
+    const { configDir, p } = await seed(t);
+    writeOwnerPid(configDir, p.projectKey, "srv-me");
+    breakIndex(p.dbPath);
+    const other = new DatabaseSync(p.dbPath);
+    t.after(() => other.close());
+    other.exec("BEGIN IMMEDIATE");
+    // In a process of its own: the heal waits DB_TIMEOUT_MS in place.
+    const code = `import { healD8 } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, "../src/core/ops/db-heal.ts")).href)};
+      console.log(JSON.stringify(await healD8({ project: ${JSON.stringify(p)}, configDir: ${JSON.stringify(configDir)}, serverId: "srv-me", row: ${JSON.stringify(FAILED_ROW)} })));`;
+    const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8" });
+    assert.deepEqual(JSON.parse(stdout), { ...FAILED_ROW });
+    assert.equal(count(p.dbPath), ROWS);
+    assert.deepEqual(readdirSync(p.projectDir).filter((n) => n.endsWith(C.HEAL_BACKUP_SUFFIX)), []);
   });
 
   // #1579, #1588: a connection kept for the process (the MCP server's journal writer thread, the in-process hosts'

@@ -3,8 +3,8 @@
 import { describe, test } from "node:test";
 import { CONC } from "./_lib/concurrency.mjs";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import path, { join } from "node:path";
@@ -27,8 +27,11 @@ import { drain, isBusy, spool, writeOrSpool } from "../src/core/hooks/spool.ts";
 import { readRecallRows } from "../src/core/journal/read.ts";
 import { listLiveOwners, removeOwnerPid, writeOwnerPid } from "../src/core/store/owners.ts";
 import { writeHostSession } from "../src/core/store/host-session.ts";
-import { cleanupProject, sweepDeadProjects } from "../src/core/store/cleanup.ts";
+import { cleanupProject, retentionPlan, sweepDeadProjects } from "../src/core/store/cleanup.ts";
+import { buildAfterReply, markUpkeep, settled } from "../src/core/store/deferred.ts";
+import { upkeep, upkeepJob } from "../src/core/store/upkeep.ts";
 import { ctxStats } from "../src/core/tools/stats.ts";
+import { ctxPurge } from "../src/core/tools/purge.ts";
 import { ctxSearch } from "../src/core/tools/search.ts";
 import { installExitGuard } from "../src/core/lifecycle/exit.ts";
 import { checkDb } from "../src/core/ops/doctor-db.ts";
@@ -2190,6 +2193,587 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
     }
   });
 
+  // #1424 D-1424-UPKEEP-1: the journal keeps the whole text of every tool output, and no rule ever bounded it. Over the size
+  // cap, the long tool text of closed sessions now keeps only its start (what recall ranks) and a note, oldest first. The
+  // row stays (kind, key, path, counters: ctx_stats and the state block read those); prompts, decisions and shorter text
+  // stay whole. Age alone shortens nothing, and the journal never pushes a stored source out.
+  const TOOL_TEXT_1424 = 6000; // over UPKEEP_TEXT_MIN_BYTES
+  function addEvent(db, over = {}) {
+    const at = over.at ?? Date.now();
+    const body = over.body ?? "x".repeat(TOOL_TEXT_1424);
+    return Number(db.raw.prepare(
+      "INSERT INTO events(session_id, worktree, agent, kind, tool, key, path, ok, exit_code, bytes, body, turn, sandbox_bytes, returned_bytes, created_at, accessed_at)" +
+      " VALUES (?, 'w', 'claude-code', ?, ?, ?, NULL, 1, 0, ?, ?, 1, ?, 10, ?, ?)",
+    ).run(over.session ?? "cold", over.kind ?? "cmd", over.kind === "prompt" || over.kind === "decision" ? null : "Bash", over.key ?? "Bash:npm test", body.length, body, body.length, at, at).lastInsertRowid);
+  }
+  const textOf1424 = (db) => Object.fromEntries(db.raw.prepare("SELECT seq, body FROM events ORDER BY seq").all().map((r) => [r.seq, r.body.includes(C.UPKEEP_TEXT_NOTE) ? null : r.body.length])); // null: shortened
+  async function store1424(fn) {
+    const root = mkdtempSync(join(tmpdir(), "cm-1424-"));
+    try {
+      const project = fakeProject(join(root, "cm-config"), "4".repeat(16));
+      const db = await openDb(project);
+      try { await fn(db, join(root, "cm-config"), project); } finally { closeDb(db); }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  // A source that fills the size cap but for `room` bytes.
+  const fillCap = (db, room) => insertSource(db, { session_id: "cap", bytes_total: C.RETENTION_SIZE_CAP_BYTES - room });
+
+  test("#1424: over the size cap the oldest long tool text keeps its start and a note; every row, key and counter, prompts, decisions, shorter text and every source stay", () => store1424((db, configDir) => {
+    const old = Date.now() - (C.RETENTION_IDLE_DAYS + 1) * C.MS_PER_DAY;
+    const text = "error: start of the output " + "é".repeat(TOOL_TEXT_1424);
+    const kept = [addEvent(db, { at: old, kind: "prompt" }), addEvent(db, { at: old, kind: "decision" }), addEvent(db, { at: old, body: "s".repeat(C.UPKEEP_TEXT_MIN_BYTES) }),
+      addEvent(db, { at: old, body: "語".repeat(C.UPKEEP_TEXT_MIN_BYTES / 2 - 100) })]; // over the byte floor, but its start is all of it
+    const gone = ["cmd", "edit", "toolerr", "index"].map((kind) => addEvent(db, { at: old, kind, body: text }));
+    kept.push(addEvent(db), addEvent(db)); // the newest text fits
+    const journal = db.raw.prepare("SELECT SUM(octet_length(body)) AS n FROM events").get().n;
+    fillCap(db, journal - 4 * (Buffer.byteLength(text) - C.UPKEEP_TEXT_KEEP));
+    const facts = () => db.raw.prepare("SELECT seq, session_id, kind, tool, key, ok, bytes, turn, sandbox_bytes, returned_bytes, created_at FROM events ORDER BY seq").all();
+    const before = facts();
+    assert.equal(cleanupProject(db, configDir).deletedSources, 0);
+    const left = textOf1424(db);
+    for (const seq of gone) assert.equal(left[seq], null, "old tool text of seq " + seq + " stays whole over the cap");
+    for (const seq of kept) assert.ok(left[seq] > 0, "seq " + seq + " lost its text");
+    assert.deepEqual(facts(), before, "every row, key and counter stays");
+    const body = () => db.raw.prepare("SELECT body FROM events WHERE seq = ?").get(gone[0]).body;
+    assert.equal(body(), text.slice(0, C.UPKEEP_TEXT_KEEP) + "\n" + C.UPKEEP_TEXT_NOTE + Buffer.byteLength(text) + " bytes]");
+    fillCap(db, 0);
+    db.raw.exec("DELETE FROM sources WHERE id = (SELECT MIN(id) FROM sources)");
+    const once = body();
+    cleanupProject(db, configDir);
+    assert.equal(body(), once, "a shortened text is never shortened again");
+  }));
+
+  test("#1424: under the size cap the journal keeps every text at any age, and journal text never pushes a source out", () => store1424((db, configDir) => {
+    const old = Date.now() - (C.RETENTION_IDLE_DAYS + 90) * C.MS_PER_DAY;
+    const seq = addEvent(db, { at: old });
+    cleanupProject(db, configDir);
+    assert.equal(textOf1424(db)[seq], TOOL_TEXT_1424);
+    const prompts = Array.from({ length: 5 }, () => addEvent(db, { kind: "prompt" })); // over the cap, and may not go
+    fillCap(db, 10);
+    assert.equal(cleanupProject(db, configDir).deletedSources, 0);
+    for (const p of prompts) assert.equal(textOf1424(db)[p], TOOL_TEXT_1424);
+  }));
+
+  test("#1424: with a live owner, the long tool text of an open session stays over the cap", () => store1424((db, configDir, project) => {
+    writeOwnerPid(configDir, project.projectKey, "srv-live");
+    const old = Date.now() - (C.RETENTION_IDLE_DAYS + 1) * C.MS_PER_DAY;
+    fillCap(db, 0);
+    const cold = addEvent(db, { at: old });
+    const open = [addEvent(db, { session: "open", at: old }), addEvent(db, { session: "open", at: Date.now() + 1000 })];
+    cleanupProject(db, configDir);
+    const left = textOf1424(db);
+    assert.equal(left[cold], null);
+    for (const seq of open) assert.equal(left[seq], TOOL_TEXT_1424);
+  }));
+
+  test("#1424: retention writes in short transactions, so a hook or another server gets the write lock between them", () => store1424((db, configDir) => {
+    const old = Date.now() - (C.RETENTION_IDLE_DAYS + 1) * C.MS_PER_DAY;
+    const text = "y".repeat(65536);
+    for (let i = 0; i < 400; i++) addEvent(db, { at: old, body: text }); // 26 MB of old journal text
+    fillCap(db, 0);
+    const exec = db.raw.exec.bind(db.raw);
+    const count = () => Number(db.raw.prepare("SELECT total_changes() AS n").get().n);
+    const held = [];
+    let from = 0;
+    db.raw.exec = (sql) => {
+      if (sql.startsWith("BEGIN IMMEDIATE")) from = count();
+      if (sql.startsWith("COMMIT")) held.push(count() - from);
+      return exec(sql);
+    };
+    cleanupProject(db, configDir);
+    assert.equal(Object.values(textOf1424(db)).filter((n) => n !== null).length, 0);
+    assert.ok(Math.max(...held) <= 100, "one transaction changed " + Math.max(...held) + " rows of 64 KB");
+  }));
+
+  test("#1424: a new store gives its free pages back in place (auto_vacuum incremental), with no whole-file rewrite", () => store1424((db, configDir) => {
+    assert.equal(db.raw.prepare("PRAGMA auto_vacuum").get().auto_vacuum, 2);
+    const old = Date.now() - (C.RETENTION_IDLE_DAYS + 1) * C.MS_PER_DAY;
+    for (let i = 0; i < 700; i++) addEvent(db, { at: old, body: "z".repeat(65536) }); // 46 MB
+    fillCap(db, 0);
+    const pages = () => db.raw.prepare("PRAGMA page_count").get().page_count;
+    const before = pages();
+    cleanupProject(db, configDir);
+    assert.ok(pages() < before / 10, `${before} pages before, ${pages()} after`);
+    assert.equal(db.raw.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
+  }));
+
+  // An FTS5 delete leaves the old entries in the index until a merge; 84% of a 2.8 GB store's trigram index was such entries.
+  test("#1424: the indexes give back the entries of deleted sources, and a search gives the same rows and scores", () => store1424((db, configDir) => {
+    const old = Date.now() - (C.RETENTION_IDLE_DAYS + 1) * C.MS_PER_DAY;
+    const add = (i, at, word) => {
+      const text = Array.from({ length: 60 }, (_, k) => `${word} item${(i * 977 + k * 31) % 5003} path/to/file${(i * 13 + k) % 701}.ts`).join("\n");
+      const src = { sessionId: "s" + (i % 7), worktree: "w", agent: "claude-code", kind: "content", label: "l" + i, createdAt: at };
+      const id = fts.ftsInsert(db, src, [{ text, bytes: text.length, title: "t" + i, ord: 0 }]);
+      fts.insertUnits(db, id, src.sessionId, text.split("\n").map((body, ord) => ({ ord, body })));
+    };
+    withWrite(db, () => { for (let i = 0; i < 900; i++) add(i, i % 3 === 0 ? Date.now() : old, i % 3 === 0 ? "keptword" : "goneword"); });
+    const indexBytes = () => ["chunks", "chunks_tri", "line_units"].map((t) => db.raw.prepare(`SELECT SUM(LENGTH(block)) AS n FROM ${t}_data`).get().n);
+    const hits = () => ["chunks", "chunks_tri", "line_units"].map((t) => db.raw.prepare(`SELECT rowid, bm25(${t}) AS s FROM ${t} WHERE ${t} MATCH 'keptword AND item977' ORDER BY s, rowid`).all());
+    const before = indexBytes();
+    const gone = db.raw.prepare("SELECT COUNT(*) AS n FROM sources WHERE accessed_ts < ?").get(Date.now() - C.RETENTION_IDLE_DAYS * C.MS_PER_DAY).n;
+    assert.equal(gone, 600);
+    assert.equal(cleanupProject(db, configDir).deletedSources, 600);
+    const after = indexBytes();
+    after.forEach((n, i) => assert.ok(n < before[i] * 0.6, `index ${i}: ${n} B of ${before[i]} B left with 1/3 of the sources`));
+    const merged = hits();
+    for (const rows of merged) assert.ok(rows.length > 0);
+    for (const t of ["chunks", "chunks_tri", "line_units"]) db.raw.exec(`INSERT INTO ${t}(${t}) VALUES ('integrity-check')`);
+    for (const t of ["chunks", "line_units"]) db.raw.exec(`INSERT INTO ${t}(${t}) VALUES ('rebuild')`); // from the rows alone
+    assert.deepEqual(hits(), merged, "the merged index ranks as one built from the rows left");
+  }));
+
+  test("#1424: a large WAL starts again from its first frame, so the next process that opens the store has little to read", () => store1424((db, configDir) => {
+    withWrite(db, () => { for (let i = 0; i < 700; i++) addEvent(db, { kind: "prompt", body: "w".repeat(65536) }); }); // 46 MB
+    const frames = () => db.raw.prepare("PRAGMA wal_checkpoint(PASSIVE)").get().log;
+    assert.ok(frames() > 10000);
+    assert.ok(statSync(db.path + "-wal").size > 4e7);
+    cleanupProject(db, configDir);
+    assert.ok(frames() < 100, `${frames()} frames left in the WAL`);
+    assert.ok(statSync(db.path + "-wal").size <= C.UPKEEP_WAL_BYTES + 1e5, `the -wal file keeps ${statSync(db.path + "-wal").size} B`);
+    assert.equal(db.raw.prepare("SELECT COUNT(*) AS n FROM events").get().n, 700);
+  }));
+
+  // A store made before auto_vacuum was on needs one VACUUM to get shorter. It holds the write lock for the whole file, so a
+  // writer of this process ends it at once, and so does an open in a process with no owner file (the run wrapper, OpenCode,
+  // Pi); the store is then as it was.
+  test("#1424: an old store gets its one VACUUM when it is quiet, and a writer that waits stops it with no row lost", async () => {
+    for (const stopped of ["here", "elsewhere", false]) {
+      await store1424(async (db, _configDir, project) => {
+        for (let i = 0; i < 700; i++) addEvent(db, { body: "v".repeat(65536) }); // 46 MB
+        for (let i = 0; i < 20; i++) addEvent(db, { kind: "prompt", body: "p" + i });
+        db.raw.exec("PRAGMA auto_vacuum = NONE");
+        db.raw.exec("VACUUM");
+        db.raw.exec("DELETE FROM events WHERE kind = 'cmd'");
+        const state = () => ({ rows: db.raw.prepare("SELECT seq, body FROM events ORDER BY seq").all(), mode: db.raw.prepare("PRAGMA auto_vacuum").get().auto_vacuum });
+        const before = state();
+        assert.equal(before.mode, 0);
+        let quiet = 0;
+        const hold = (slice, stop) => {
+          if (stop === undefined) return;
+          if (stopped === "here") stop();
+          if (stopped !== "elsewhere") return;
+          db.raw.exec("BEGIN IMMEDIATE"); // the VACUUM has not begun to write when the other process opens the store
+          void openDb(project, { inCall: true }).then(closeDb);
+          void Promise.race([slice, new Promise((r) => setTimeout(r, 2000))]).then(() => db.raw.exec("COMMIT"));
+        };
+        const turn = { quiet: async () => { quiet++; }, hold };
+        const alive = setInterval(() => {}, 1000); // the job itself never keeps a process alive
+        try {
+          await upkeepJob(db.path, { now: Date.now(), since: Number.MAX_SAFE_INTEGER, sessions: [] }, () => true)(turn);
+        } finally { clearInterval(alive); }
+        assert.equal(quiet, 1, "the VACUUM waits for a quiet store");
+        assert.deepEqual(state(), { rows: before.rows, mode: stopped ? 0 : 2 });
+        assert.equal(db.raw.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
+        withWrite(db, () => addEvent(db)); // the lock is free
+        if (!stopped) assert.ok(statSync(db.path).size < 2e6, `${statSync(db.path).size} B`);
+      });
+    }
+  });
+
+  test("#1424: the in-process journal (OpenCode, Pi) runs retention after its row, and keeps its own session's text", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-1424-own-"));
+    const journal = ownJournal();
+    try {
+      const project = { ...fakeProject(root, "5".repeat(16)), agent: "opencode" };
+      const db = await openDb(project);
+      const old = Date.now() - (C.RETENTION_IDLE_DAYS + 1) * C.MS_PER_DAY;
+      fillCap(db, 0);
+      const [cold, own] = [addEvent(db, { at: old }), addEvent(db, { session: "own", at: old })];
+      const ctx = { project, sessionId: "own", turn: 1, signal: new AbortController().signal, protocolVersion: "" };
+      await journal(project, ctx, "ctx_execute", { text: "r1424", isError: false, sandboxBytes: 0 });
+      for (const end = Date.now() + 3 * DB_TIMEOUT_MS; textOf1424(db)[cold] !== null && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));
+      assert.equal(textOf1424(db)[cold], null, "no upkeep ran for an in-process host");
+      assert.equal(textOf1424(db)[own], TOOL_TEXT_1424, "the open session lost its text");
+      closeDb(db);
+    } finally {
+      await journal.close();
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  });
+
+  // The job's slices by hand, on one connection. `between(slice, seen, rows)` is what happens after a slice; false ends the process there.
+  function drive1424(db, policy, between = () => {}) {
+    const seen = [];
+    const job = upkeep(policy);
+    for (let next = job.next(); next.done !== true; ) {
+      const slice = next.value;
+      if (slice.mode === "write") db.raw.exec("BEGIN IMMEDIATE");
+      const rows = slice.steps.map((s) => db.raw.prepare(s.sql).all(...(s.args ?? [])));
+      if (slice.mode === "write") db.raw.exec("COMMIT");
+      seen.push(slice);
+      if (between(slice, seen, rows) === false) break;
+      next = job.next(rows);
+    }
+    return seen;
+  }
+  const PLAN_SLICES = 3; // the read slices before the first write
+  const mergePages = (slice) => Math.abs(slice.steps.find((s) => s.sql.includes("'merge'"))?.args[0] ?? 0); // what it may write
+  const words1424 = (i, word) => Array.from({ length: 60 }, (_, k) => `${word} item${(i * 977 + k * 31) % 5003} path/to/file${(i * 13 + k) % 701}.ts`).join("\n");
+  function addSource(db, i, at, word = "goneword", session = "s" + (i % 7)) {
+    const text = words1424(i, word);
+    return fts.ftsInsert(db, { sessionId: session, worktree: "w", agent: "claude-code", kind: "content", label: "l" + i, createdAt: at }, [{ text, bytes: text.length, title: "t" + i, ord: 0 }]);
+  }
+  const old1424 = () => Date.now() - (C.RETENTION_IDLE_DAYS + 1) * C.MS_PER_DAY;
+
+  // SQLite's text functions end at a NUL, so only what stands before the first one was kept.
+  test("#1424: a long tool text with a NUL (find -print0, UTF-16) keeps its start, as any other", () => store1424((db, configDir) => {
+    const texts = [Array.from({ length: 1500 }, (_, i) => "src/file" + i + ".ts").join("\0"), Buffer.from("build log line\n".repeat(1000), "utf16le").toString("utf8")];
+    const seqs = texts.map((body) => addEvent(db, { at: old1424(), body }));
+    fillCap(db, 0);
+    const bodies = () => seqs.map((seq) => db.raw.prepare("SELECT body FROM events WHERE seq = ?").get(seq).body);
+    cleanupProject(db, configDir);
+    const once = bodies();
+    once.forEach((body, i) => {
+      assert.equal(body.slice(0, C.UPKEEP_TEXT_KEEP), texts[i].slice(0, C.UPKEEP_TEXT_KEEP));
+      assert.ok(body.length < texts[i].length && body.endsWith("\n" + C.UPKEEP_TEXT_NOTE + Buffer.byteLength(texts[i]) + " bytes]"), body.slice(-120));
+    });
+    cleanupProject(db, configDir);
+    assert.deepEqual(bodies(), once, "shortened again");
+  }));
+
+  // Two sessions that start together in one repo both plan the same rows: the second shortened the short text again, and its
+  // note gave the size of that one.
+  test("#1424: two servers that run the job at the same time shorten a text once, and the note keeps its first size", () => store1424(async (db, configDir, project) => {
+    const text = "t".repeat(30000);
+    const seq = addEvent(db, { at: old1424(), body: text });
+    fillCap(db, 0);
+    const other = await openDb(project);
+    try {
+      const policy = retentionPlan(configDir, project.projectKey);
+      drive1424(db, policy, (_, seen) => { if (seen.length === PLAN_SLICES) drive1424(other, policy); });
+    } finally { closeDb(other); }
+    assert.equal(db.raw.prepare("SELECT body FROM events WHERE seq = ?").get(seq).body, text.slice(0, C.UPKEEP_TEXT_KEEP) + "\n" + C.UPKEEP_TEXT_NOTE + text.length + " bytes]");
+  }));
+
+  test("#1424: a source or a long text whose session went on after the plan, or a source read after it, stays, with a rowid span or without one", () => store1424((db, configDir, project) => {
+    const ids = {};
+    for (const span of ["span", "no span"]) {
+      for (const what of ["gone", "resumed", "read"]) {
+        const id = ids[what + ", " + span] = addSource(db, 1, old1424(), "goneword", what + span);
+        if (span === "no span") db.raw.exec("UPDATE sources SET chunk_lo = NULL, chunk_hi = NULL WHERE id = " + id);
+      }
+    }
+    const texts = ["resumedspan", "other"].map((session) => addEvent(db, { at: old1424(), session }));
+    fillCap(db, 0);
+    drive1424(db, retentionPlan(configDir, project.projectKey), (_, seen) => {
+      if (seen.length !== PLAN_SLICES) return;
+      for (const span of ["span", "no span"]) {
+        addEvent(db, { session: "resumed" + span });
+        fts.touchSource(db, ids["read, " + span], Date.now());
+      }
+    });
+    assert.deepEqual(texts.map((seq) => textOf1424(db)[seq]), [TOOL_TEXT_1424, null], "the long text of the session that went on");
+    const left = new Set(db.raw.prepare("SELECT id FROM sources").all().map((r) => r.id));
+    assert.deepEqual(Object.keys(ids).filter((name) => left.has(ids[name])), ["resumed, span", "read, span", "resumed, no span", "read, no span"]);
+    assert.equal(db.raw.prepare("SELECT COUNT(*) AS n FROM chunks").get().n, 4);
+  }));
+
+  // Only the outputs a hook replaced have line units. To FTS5 a NULL rowid bound is no bound, so the delete of every other
+  // source read the whole line_units table: 94 s for 1000 sources next to 600,000 units, in write slices of seconds.
+  test("#1424: the delete of a source that has no line units reads no unit of the others", () => store1424((db) => {
+    const id = addSource(db, 1, Date.now());
+    fts.insertUnits(db, id, "s1", Array.from({ length: 500 }, (_, ord) => ({ ord, body: "unit " + ord })));
+    let read = 0;
+    db.raw.function("read_1424", (x) => { read += 1; return x; });
+    db.raw.exec("CREATE TEMP TABLE ids_1424(id, chunk_lo, chunk_hi, unit_lo, unit_hi); INSERT INTO ids_1424(id) VALUES (999); CREATE TEMP TABLE rows_1424(rid INTEGER PRIMARY KEY)");
+    db.raw.exec("CREATE TEMP VIEW take_1424 AS SELECT read_1424(id) AS id, chunk_lo, chunk_hi, unit_lo, unit_hi FROM ids_1424"); // one call per row compared
+    for (const sql of fts.spanChunkDeletes("temp.take_1424", "temp.rows_1424")) db.raw.exec(sql);
+    assert.ok(read < 10, read + " rows of other sources read");
+    assert.equal(db.raw.prepare("SELECT COUNT(*) AS n FROM line_units").get().n, 500);
+  }));
+
+  // An open handle that saw the store before version 12 kept "no span columns" for good: the chunks it stored after the step
+  // stayed outside the span, and the delete by span left them with no source.
+  test("#1424: a source whose rowid span is too short for its chunks leaves none behind, and a handle from before version 12 writes the span once the columns are there", () => store1424((db, configDir) => {
+    const src = { sessionId: "s", worktree: "w", agent: "claude-code", kind: "content", label: "l", createdAt: old1424() };
+    const chunks = Array.from({ length: 6 }, (_, ord) => ({ text: "chunkword " + ord, bytes: 11, title: "", ord }));
+    const id = fts.ftsInsert(db, src, chunks);
+    db.raw.exec("UPDATE sources SET chunk_hi = chunk_lo + 2 WHERE id = " + id);
+    fts.insertUnits(db, fts.ftsInsert(db, src, chunks), "s", [{ ord: 0, body: "unitword" }]);
+    db.raw.exec("UPDATE sources SET unit_lo = NULL, unit_hi = NULL"); // as stored before version 7
+    assert.equal(cleanupProject(db, configDir).deletedSources, 2);
+    for (const sql of ["SELECT COUNT(*) AS n FROM chunks", "SELECT COUNT(*) AS n FROM chunks_tri WHERE chunks_tri MATCH 'chunkword'", "SELECT COUNT(*) AS n FROM line_units"]) assert.equal(db.raw.prepare(sql).get().n, 0, sql);
+
+    const raw = new DatabaseSync(db.path);
+    try {
+      raw.exec("ALTER TABLE sources DROP COLUMN chunk_lo; ALTER TABLE sources DROP COLUMN chunk_hi");
+      const early = { ...db, raw };
+      fts.ftsInsert(early, src, chunks);
+      raw.exec("ALTER TABLE sources ADD COLUMN chunk_lo INTEGER; ALTER TABLE sources ADD COLUMN chunk_hi INTEGER");
+      const at = raw.prepare("SELECT chunk_hi - chunk_lo AS n FROM sources WHERE id = ?").get(fts.ftsInsert(early, src, chunks));
+      assert.equal(at.n, 5);
+    } finally { raw.close(); }
+  }));
+
+  // Sessions shorter than the merge (claude -p, many agents): each run began it again from the first term, so it never ended
+  // and the index grew. A session also stores outputs of its own in between, as here.
+  test("#1424: an index merge that the end of a session stopped goes on in the next session and ends", () => store1424((db, configDir, project) => {
+    withWrite(db, () => { for (let i = 0; i < 900; i++) addSource(db, i, i % 3 === 0 ? Date.now() : old1424(), i % 3 === 0 ? "keptword" : "goneword"); });
+    const pages = (seen) => seen.reduce((n, slice) => n + mergePages(slice), 0);
+    let runs = 0;
+    for (let ended = false; !ended && runs < 30; runs++) {
+      ended = pages(drive1424(db, retentionPlan(configDir, project.projectKey), (_, seen) => pages(seen) < 250)) < 250;
+      for (let k = 0; k < 3; k++) addSource(db, 1000 + runs * 3 + k, Date.now(), "keptword");
+    }
+    assert.ok(runs > 1 && runs < 30, `${runs} runs`);
+    assert.equal(metaGet(db, "upkeep-merging"), null);
+    assert.notEqual(metaGet(db, "upkeep-merged"), null);
+    for (const t of ["chunks", "chunks_tri", "line_units"]) db.raw.exec(`INSERT INTO ${t}(${t}) VALUES ('integrity-check')`);
+  }));
+
+  // A merge slice ends after the pages it writes, and the entries of deleted rows write none: with every source gone, one
+  // slice read the whole index (2 s of write lock for 100 MB of text, 250 ms is what a hook waits).
+  test("#1424: when every source goes, the indexes are merged along the way, and a source stored meanwhile is found", () => store1424((db, configDir, project) => {
+    withWrite(db, () => { for (let i = 0; i < 400; i++) addSource(db, i, old1424()); });
+    const count = () => db.raw.prepare("SELECT COUNT(*) AS n FROM sources").get().n;
+    let atFirst;
+    let late = false;
+    drive1424(db, retentionPlan(configDir, project.projectKey), (slice) => {
+      if (atFirst === undefined && mergePages(slice) > 0) atFirst = count();
+      if (late || count() > 0) return;
+      late = true;
+      addSource(db, 1, Date.now(), "lateword");
+    });
+    assert.ok(atFirst > 100, `the first merge ran with ${atFirst} of 400 sources left`);
+    assert.equal(count(), 1);
+    for (const t of ["chunks", "chunks_tri"]) assert.equal(db.raw.prepare(`SELECT COUNT(*) AS n FROM ${t} WHERE ${t} MATCH 'lateword'`).get().n, 1, t);
+    const bytes = ["chunks", "chunks_tri", "line_units"].map((t) => db.raw.prepare(`SELECT SUM(LENGTH(block)) AS n FROM ${t}_data`).get().n);
+    for (const n of bytes) assert.ok(n < 2e5, `index bytes left: ${bytes}`);
+  }));
+
+  // The indexes carry the text of deleted sources. By their number, a purged document of 1 MB next to 20 small sources was
+  // "1 of 21 gone" and stayed in the indexes for good, and five small ones next to ten large ones rewrote every index.
+  test("#1424: the indexes are merged by the text that left them, not by the number of sources", async () => {
+    for (const { kept, gone, by, merged } of [ // [sources, chunks of each]
+      { kept: [20, 1], gone: [1, 400], by: "purge", merged: true },
+      { kept: [20, 1], gone: [1, 400], by: "re-index", merged: true },
+      { kept: [10, 40], gone: [5, 1], by: "purge", merged: false },
+    ]) {
+      await store1424(async (db, configDir, project) => {
+        const add = ([n, chunks], label) => withWrite(db, () => Array.from({ length: n }, (_, i) => fts.ftsInsert(db,
+          { sessionId: "s", worktree: "w", agent: "claude-code", kind: "content", label, createdAt: Date.now() },
+          Array.from({ length: chunks }, (_, ord) => { const text = words1424(i * 1000 + ord, label + "word"); return { text, bytes: text.length, title: "", ord }; }))));
+        add(kept, "kept");
+        const ids = add(gone, "gone");
+        const indexWork = () => drive1424(db, retentionPlan(configDir, project.projectKey)).filter((slice) => slice.steps.some((s) => ["'merge'", "'rebuild'", "'delete-all'"].some((c) => s.sql.includes(c)))).length;
+        assert.equal(indexWork(), 0, "nothing was deleted");
+        if (by === "purge") assert.equal((await ctxPurge.handler({ source: "gone" }, { project, sessionId: "s", turn: 1, signal: new AbortController().signal, protocolVersion: "" })).isError, false);
+        else fts.dropSources(db, ids);
+        assert.equal(indexWork() > 0, merged, by);
+        assert.equal(indexWork(), 0, "a second run has nothing to do");
+        const bytes = db.raw.prepare("SELECT (SELECT SUM(LENGTH(block)) FROM chunks_tri_data) AS n, (SELECT SUM(bytes_total) FROM sources) AS text").get();
+        assert.ok(bytes.n < 6 * bytes.text, `${by}: ${bytes.n} index bytes for ${bytes.text} bytes of text`);
+      });
+    }
+  });
+
+  // What a merge reads for each page it writes depends on the deleted entries in between: right after a purge of 30 MB, 250
+  // pages took half a second of write lock, and a compaction hook that waits 250 ms for it gave no state block.
+  test("#1424: a merge begins with a few index pages, and a slow slice makes the next one smaller", () => store1424((db, configDir, project) => {
+    withWrite(db, () => { for (let i = 0; i < 900; i++) addSource(db, i, i % 3 === 0 ? Date.now() : old1424(), i % 3 === 0 ? "keptword" : "goneword"); });
+    const pages = [];
+    const slow = [false, true, true, true, false];
+    drive1424(db, retentionPlan(configDir, project.projectKey), (slice, _, rows) => {
+      if (mergePages(slice) === 0) return;
+      rows.at(-1)[0].ms = rows.at(-3)[0].ms + (slow[pages.length] ? 60 : 5);
+      return pages.push(mergePages(slice)) < 6;
+    });
+    assert.deepEqual(pages, [4, 8, 4, 2, 1, 2]);
+  }));
+
+  // The upkeep and ctx_purge delete in another process, so also between the two statements of a search.
+  test("#1424: a search gives its other hits when a chunk it ranked is deleted before its text is read", () => store1424(async (db, _configDir, project) => {
+    const ids = [1, 2, 3].map((i) => addSource(db, i, Date.now(), "keptword", "s"));
+    const other = await openDb(project);
+    const { prepare } = db.raw;
+    db.raw.prepare = (sql) => {
+      const st = prepare.call(db.raw, sql);
+      return !sql.includes("c.rowid IN (SELECT value FROM json_each(:ids))") ? st : { all: (...args) => { fts.dropSources(other, [ids[1]]); return st.all(...args); } };
+    };
+    try {
+      const hits = fts.ftsQuery(db, "keptword", "session", project, "s", 10, 0);
+      assert.deepEqual(hits.map((h) => h.sourceId).sort(), [ids[0], ids[2]]);
+      assert.ok(hits.every((h) => h.snippet.includes("keptword")));
+    } finally {
+      delete db.raw.prepare;
+      closeDb(other);
+    }
+  }));
+
+  // The timeline is the one search form that reads the journal; it shows the first line of a row.
+  test("#1424: ctx_search sort:\"timeline\" says so when it shows a shortened line", () => store1424(async (db, configDir, project) => {
+    addEvent(db, { at: old1424(), body: '{"items":[' + "1,".repeat(8000) + '"LAST"]}' });
+    addEvent(db, { at: old1424(), body: "first line\n" + "x".repeat(16000) });
+    fillCap(db, 0);
+    cleanupProject(db, configDir);
+    const ctx = { project, sessionId: "cold", turn: 1, signal: new AbortController().signal, protocolVersion: "" };
+    const out = await ctxSearch.handler({ queries: [], sort: "timeline", scope: "project" }, ctx);
+    const lines = out.text.split("\n").filter((l) => l.includes(" #"));
+    assert.equal(lines.length, 2, out.text.slice(0, 500));
+    assert.ok(lines.some((l) => l.includes('{"items":[') && l.endsWith(C.UPKEEP_TEXT_NOTE + "16018 bytes]")), out.text.slice(-300));
+    assert.ok(lines.some((l) => l.endsWith("first line")), "a whole first line needs no note");
+  }));
+
+  // A store made before auto_vacuum was on, with most of its pages free.
+  function oldStore1424(db) {
+    for (let i = 0; i < 700; i++) addEvent(db, { body: "v".repeat(65536) }); // 46 MB
+    for (let i = 0; i < 80; i++) addEvent(db, { kind: "prompt", body: (i + " ").padEnd(65536, "p") }); // 5 MB: more than SQLite keeps in memory
+    db.raw.exec("PRAGMA auto_vacuum = NONE; VACUUM; DELETE FROM events WHERE kind = 'cmd'");
+  }
+  const vacuumMode = (db) => {
+    db.raw.prepare("SELECT COUNT(*) AS n FROM meta").get(); // the pragma alone answers what this connection saw last
+    return db.raw.prepare("PRAGMA auto_vacuum").get().auto_vacuum;
+  };
+  const openPolicy = () => ({ now: Date.now(), since: Number.MAX_SAFE_INTEGER, sessions: [] });
+  // A process of its own that runs the job, next to the store. A file: a worker takes over the flags of a `node -e`.
+  function jobScript1424(db, body) {
+    const file = join(path.dirname(db.path), "job.mjs");
+    writeFileSync(file, `import { upkeepJob } from ${JSON.stringify(new URL("../src/core/store/upkeep.ts", import.meta.url).href)};
+      import { DatabaseSync } from "node:sqlite";
+      const path = ${JSON.stringify(db.path)}; const run = (turn) => upkeepJob(path, ${JSON.stringify(openPolicy())}, () => true)(turn);
+      ${body}`);
+    return file;
+  }
+
+  // The server leaves by a signal, so none of its 'exit' handlers runs: the VACUUM went on alone with the write lock, and
+  // the first ctx_* call of the next session failed with "database is locked".
+  test("#1424: the VACUUM of an old store ends with the server that began it, also when a signal ends that", () => store1424(async (db) => {
+    oldStore1424(db);
+    // A third process takes the lock between the mark and the VACUUM, and keeps it for a second after the server is gone.
+    const lock = `const db = new (require("node:sqlite").DatabaseSync)(process.argv[1]); db.exec("BEGIN IMMEDIATE");
+      require("node:fs").writeFileSync(process.argv[1] + ".locked", ""); setTimeout(() => db.exec("COMMIT"), 1500);`;
+    const file = jobScript1424(db, `import { existsSync } from "node:fs";
+      import { spawn } from "node:child_process";
+      setInterval(() => {}, 1000);
+      let mark = false;
+      const hold = (slice, stop) => {
+        if (stop !== undefined) setTimeout(() => process.kill(process.pid, "SIGKILL"), 500);
+        else if (mark) void slice.then(() => {
+          spawn(process.execPath, ["-e", ${JSON.stringify(lock)}, path], { detached: true, stdio: "ignore", windowsHide: true });
+          while (!existsSync(path + ".locked")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+        });
+      };
+      await run({ quiet: async () => { mark = true; }, hold });`);
+    const server = spawn(process.execPath, [file], { stdio: "inherit" });
+    await new Promise((resolve) => server.once("exit", resolve));
+    assert.ok(existsSync(db.path + ".locked"), "the job did not come to its VACUUM");
+    for (const end = Date.now() + 3500; vacuumMode(db) === 0 && Date.now() < end; ) await new Promise((r) => setTimeout(r, 50));
+    assert.equal(vacuumMode(db), 0, "the VACUUM ran to its end without its server");
+    withWrite(db, () => addEvent(db)); // the lock is free
+  }));
+
+  test("#1424: an old store that did not get its VACUUM is asked again after a later reply; an owner file that cannot be read stops the VACUUM, not the server", () => store1424(async (db) => {
+    oldStore1424(db);
+    let quiet = 0;
+    const turn = { quiet: async () => { quiet++; }, hold: () => {} };
+    const alive = setInterval(() => {}, 1000);
+    const names = new Set();
+    const folder = process.platform === "linux" ? watch(path.dirname(db.path), (_, name) => names.add(name)) : undefined;
+    try {
+      let others = () => false; // another server has the store
+      const again = await upkeepJob(db.path, openPolicy(), () => others())(turn);
+      assert.equal(typeof again, "function", "the skipped VACUUM is forgotten");
+      assert.equal(await again(turn), again);
+      assert.equal(quiet, 0, "no wait for what cannot run");
+
+      let asked = 0;
+      others = () => { if (++asked > 3) throw new Error("EACCES: owners/"); return true; };
+      const hold = (slice, stop) => { if (stop !== undefined) { db.raw.exec("BEGIN IMMEDIATE"); void slice.then(() => db.raw.exec("COMMIT")); } }; // the VACUUM waits for the lock
+      assert.equal(await again({ ...turn, hold }), again);
+      assert.deepEqual([asked > 3, vacuumMode(db)], [true, 0]);
+      assert.equal(await again(turn), again, "one try a day");
+
+      db.raw.exec("UPDATE meta SET value = '0' WHERE key = 'upkeep-vacuum'"); // a day later, in a new server
+      assert.equal(await upkeepJob(db.path, openPolicy(), () => true)(turn), undefined);
+      assert.equal(vacuumMode(db), 2);
+      assert.ok(statSync(db.path + "-wal").size <= C.UPKEEP_WAL_BYTES + 1e5, `the -wal file keeps ${statSync(db.path + "-wal").size} B of the VACUUM`);
+      if (folder !== undefined) assert.ok([...names].some((n) => n.startsWith("etilqs_")), "SQLite's copy is not in the store's folder, where the room was looked for: " + [...names]);
+    } finally {
+      clearInterval(alive);
+      folder?.close();
+    }
+  }));
+
+  test("#1424: the job keeps no process alive", () => store1424((db) => {
+    oldStore1424(db);
+    const r = spawnSync(process.execPath, [jobScript1424(db, "void run({ quiet: () => new Promise(() => {}), hold() {} });")], { encoding: "utf8", timeout: 10000 });
+    assert.deepEqual([r.status, r.signal], [0, null], r.stderr);
+  }));
+
+  test("#1424: the job ends when ctx_doctor set its store aside: the backup keeps its rows", { skip: process.platform === "win32" ? "an open file cannot be renamed" : false }, () => store1424(async (db) => {
+    const seqs = Array.from({ length: 300 }, () => addEvent(db, { at: old1424(), body: "b".repeat(65536) })); // 5 slices
+    fillCap(db, 0);
+    let aside = false;
+    const hold = (slice) => void slice.then(() => {
+      if (aside) return;
+      aside = true;
+      for (const s of ["", "-wal", "-shm"]) renameSync(db.path + s, db.path + s + ".1.bak");
+      new DatabaseSync(db.path).close();
+    });
+    const alive = setInterval(() => {}, 1000);
+    try { await upkeepJob(db.path, openPolicy(), () => false)({ quiet: async () => {}, hold }); } finally { clearInterval(alive); }
+    const left = textOf1424(db); // this handle is on the renamed file
+    assert.ok(aside && seqs.filter((seq) => left[seq] !== null).length > 200, "the job went on in the backup");
+  }));
+
+  // The VACUUM follows the write of its mark at once: a writer that had waited for the mark then met the lock of the rewrite.
+  test("#1424: a writer that waits for a slice also stops the VACUUM that follows it", async () => {
+    const path = join(tmpdir(), "cm-1424-settled-" + process.pid); // a job is any function: no store
+    const ran = [];
+    let writer;
+    markUpkeep(path, async ({ hold }) => {
+      const mark = new Promise((resolve) => setTimeout(resolve, 50));
+      hold(mark);
+      writer = settled(path).then(() => ran.push("writer"));
+      await mark;
+      const vacuum = new Promise((resolve) => setTimeout(resolve, 200)).then(() => ran.push("lock free"));
+      hold(vacuum, () => ran.push("stop"));
+      await vacuum;
+    });
+    buildAfterReply(path, (err) => ran.push(String(err)));
+    for (let turn = 0; !ran.includes("writer") && turn < 400; turn++) await new Promise((r) => setTimeout(r, 25));
+    await writer;
+    assert.deepEqual(ran, ["stop", "lock free", "writer"]);
+  });
+
+  // The purge may be the last call of a session: no later reply starts its upkeep.
+  test("#1424: a purge made while the upkeep runs gets its own run, and what a job leaves waits for the next reply", async () => {
+    const path = join(tmpdir(), "cm-1424-run-" + process.pid); // a job is any function: no store
+    const ran = [];
+    const left = async () => { ran.push("left"); };
+    const purge = async () => { ran.push("purge"); return left; };
+    markUpkeep(path, async () => { ran.push("first"); markUpkeep(path, purge); });
+    const reply = async (n) => {
+      buildAfterReply(path, (err) => ran.push(String(err)));
+      for (let turn = 0; ran.length < n && turn < 400; turn++) await new Promise((r) => setTimeout(r, 25)); // turns, not time: the tests beside it block this thread
+    };
+    await reply(2);
+    assert.deepEqual(ran, ["first", "purge"]);
+    await reply(3);
+    assert.deepEqual(ran, ["first", "purge", "left"]);
+  });
+
+  // In-process hosts (OpenCode, Pi) await the journal bare: what it throws takes the place of the tool's output.
+  test("#1424: the in-process journal keeps the reply when the owner files cannot be read", () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-1424-owners-"));
+    try {
+      const project = { ...fakeProject(root, "6".repeat(16)), agent: "opencode" };
+      mkdirSync(project.projectDir, { recursive: true });
+      writeFileSync(join(project.projectDir, "owners"), ""); // a file where the folder should be
+      const code = `import { ownJournal } from ${JSON.stringify(new URL("../src/core/journal/own-call.ts", import.meta.url).href)};
+        const project = ${JSON.stringify(project)}; const journal = ownJournal();
+        await journal(project, { project, sessionId: "own", turn: 1, signal: new AbortController().signal, protocolVersion: "" }, "ctx_execute", { text: "r1424", isError: false, sandboxBytes: 0 });
+        console.log("reply kept"); await journal.close();`;
+      const r = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8", env: { ...process.env, HOME: root, USERPROFILE: root } });
+      assert.equal(r.stdout, "reply kept\n", r.stderr);
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  });
+
   // #1524, reported by @Lcstyle: the first ctx_* call took 12-18 minutes. Retention deleted each expired source on its
   // own, and each delete scanned the whole chunks, trigram and line_units tables (source_id has no index), so the cost
   // grew with (expired sources) x (store size). A store with many small expired sources must cost about what one
@@ -2269,10 +2853,11 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
           const db = await openDb(project);
           try {
             db.raw.exec("PRAGMA synchronous = OFF");
-            // The statements retention prepares: one pass per table is the same list for 250 sources and for one.
+            // The statements that look rows up by their source: one pass per table is the same list for 250 sources and for
+            // one. (The index merge after it, D-1424-UPKEEP-1, follows the sources deleted and reads no row by its source.)
             const prepare = db.raw.prepare;
             const seen = [];
-            db.raw.prepare = function (sql, ...rest) { seen.push(sql); return prepare.call(this, sql, ...rest); };
+            db.raw.prepare = function (sql, ...rest) { if (sql.includes("source_id")) seen.push(sql); return prepare.call(this, sql, ...rest); };
             const t0 = performance.now();
             let result;
             try { result = cleanupProject(db, configDir); } finally { db.raw.prepare = prepare; }
@@ -2285,7 +2870,7 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
           }
         }
       }
-      assert.deepEqual(statements.many, statements.one, "retention prepares one statement list, whatever the count of expired sources");
+      assert.deepEqual(statements.many, statements.one, "retention reads the tables by source in one statement list, whatever the count of expired sources");
       assert.ok(ms.many < 3 * ms.one + 50, "retention cost grows with the count of expired sources: " + ROWS_1524 + " sources " + Math.round(ms.many) + " ms, one source with the same rows " + Math.round(ms.one) + " ms");
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -2474,6 +3059,23 @@ describe("ADR-0002: close and WAL checkpoint (GP8, GP9)", () => {
         assert.equal(existsSync(t.dbPath + "-wal"), false, "a small WAL is checkpointed by the hook's last close");
         assert.equal(metaRows(t.dbPath), 50);
       } finally { rmSync(t.root, { recursive: true, force: true }); }
+    } finally { rmSync(s.root, { recursive: true, force: true }); }
+  });
+
+  // #1424 D-1424-UPKEEP-1: a -wal file never gets shorter while the store is in use, and a hook left every large one alone,
+  // so a 1.6 GB file with almost nothing in it stayed for good. What the close copies is what counts.
+  test("#1424: a hook that is the store's last connection removes a large -wal file whose frames are in context.db already", () => {
+    const s = hookStore("empty");
+    try {
+      const big = Math.ceil(C.HOOK_EXIT_WAL_MAX_BYTES / PAGE_ROW) + 64;
+      leaveWal(s.dbPath, big);
+      const code = "const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(process.argv[1]);" +
+        "db.exec('PRAGMA wal_checkpoint(PASSIVE)'); db.exec(\"INSERT INTO meta(key, value) VALUES ('t1424', '1')\"); process.exit(0);";
+      execFileSync(process.execPath, ["-e", code, s.dbPath]);
+      assert.ok(sizeOf(s.dbPath + "-wal") > C.HOOK_EXIT_WAL_MAX_BYTES, "the file keeps its size");
+      s.prompt("last");
+      assert.equal(existsSync(s.dbPath + "-wal"), false, "the empty -wal file stays");
+      assert.equal(metaRows(s.dbPath), big);
     } finally { rmSync(s.root, { recursive: true, force: true }); }
   });
 });

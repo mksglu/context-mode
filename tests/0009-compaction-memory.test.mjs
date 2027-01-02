@@ -12,6 +12,7 @@ import { readEventBySeq, readRecallRows, readSessionEvents, readStateRows } from
 import { buildCandidates } from "../src/core/compaction/candidates.ts";
 import { DECAY_X1000, MAX_CANDIDATES, OUTPUT_CAP, POINTER_MIN, RECALL_BUDGET_BYTES, RECALL_CLOSE_TAG, RECALL_MIN_SCORE, RECALL_OPEN_TAG, RESUME_CAP, RESUME_EMPTY_LINE, RESUME_NO_ROW_LINE, RESUME_NO_SESSION_LINE, RESUME_UNKNOWN_FIELD_LINE, STATE_BUDGET, WEIGHT } from "../src/core/contracts/constants.ts";
 import * as C from "../src/core/contracts/constants.ts";
+import { cleanupProject } from "../src/core/store/cleanup.ts";
 import { scoreCandidate } from "../src/core/compaction/score.ts";
 import { renderState } from "../src/core/compaction/render.ts";
 import { execFileSync } from "node:child_process";
@@ -824,6 +825,29 @@ describe("ADR-0009 section 6: ctx_resume delivery", { concurrency: CONC }, () =>
   test("[M4] resume/no-session-id: empty ctx.sessionId and no session -> exact error line", () => withRoot(async (root) => {
     const out = await ctxResume.handler({}, ctxFor(root, ""));
     assert.deepEqual([out.isError, out.text], [true, RESUME_NO_SESSION_LINE]);
+  }));
+
+  // #1424 D-1424-UPKEEP-1: over the size cap an old long tool text keeps its start and a note. Recall ranks a long row by
+  // its start and never shows it, and the state block reads no tool text, so both stay the same byte for byte; a read of the
+  // row gives the start and says what is missing.
+  test("#1424: after retention shortened old tool text, recall and the state block give the same bytes, and ctx_resume(seq) gives the start and the note", () => withRoot(async (root) => {
+    const ctx = ctxFor(root);
+    const long = (w) => w + " " + "building the parser module step ".repeat(400);
+    const seqs = await add(ctx, [
+      ["s1", { body: "fix the parser build" }], ["s1", { kind: "cmd", tool: "Bash", key: "Bash:npm run build", body: long("failed") }],
+      ["s1", { kind: "toolerr", tool: "Bash", key: "Bash:tsc", ok: 0, body: long("type error") }], ["s1", { kind: "cmd", tool: "Bash", key: "Bash:ls", body: "parser module listing: why the build fails" }],
+      ...Array.from({ length: 60 }, (_, i) => ["s1", { kind: "cmd", tool: "Bash", key: "Bash:echo " + i, body: "other words " + i }]),
+    ]);
+    const recall = async () => pickRecall(await rowsOf(ctx, "s1"), "why does the parser module build fail", new Set()).text;
+    const before = { block: (await ctxResume.handler({}, ctx)).text, recall: await recall() };
+    assert.notEqual(before.recall, "");
+    const db = await openDb(ctx.project);
+    db.raw.prepare("INSERT INTO sources(session_id, worktree, agent, kind, label, bytes_total, chunk_count, created_ts, created_at, accessed_ts) VALUES ('cap', '/w', 'claude-code', 'content', 'cap', ?, 0, 1, 'x', ?)").run(C.RETENTION_SIZE_CAP_BYTES, Date.now());
+    cleanupProject(db, root);
+    closeDb(db);
+    const out = await ctxResume.handler({ seq: seqs[1] }, ctx);
+    assert.ok(out.text.startsWith("failed building the parser") && out.text.endsWith(C.UPKEEP_TEXT_NOTE + long("failed").length + " bytes]"), out.text.slice(-200));
+    assert.deepEqual({ block: (await ctxResume.handler({}, ctx)).text, recall: await recall() }, before);
   }));
 
   // #1353 (D-1353-RESUME-BLANK-1): JSON-schema clients send session:"" for the optional field.
