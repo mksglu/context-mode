@@ -454,19 +454,37 @@ function queryStems(q: string): string[] {
 // Returns the corrected quoted terms, or null when no stem changed.
 const TYPO_MIN_LEN = 5;
 const TYPO_MAX_DIST = 2;
+/** D-1683-TYPO-PARTS-1: TYPO_MAX_DIST + 1 disjoint parts of a stem's code points, in order, as even in length as they go. */
+function stemParts(cps: string[]): string[] {
+  const k = TYPO_MAX_DIST + 1;
+  const out: string[] = [];
+  let at = 0;
+  for (let p = 0; p < k; p++) {
+    const size = Math.floor(cps.length / k) + (p < cps.length % k ? 1 : 0);
+    out.push(cps.slice(at, at + size).join(""));
+    at += size;
+  }
+  return out;
+}
 function typoTerms(db: DbHandle, words: string[]): string[] | null {
   const has = stmt(db.raw, "SELECT 1 AS x FROM chunks_vocab WHERE term = ?");
   // D-HQ-PERF-2: chunks_vocab has no index on length(term), so each read walks the whole porter vocabulary.
   // One read covers every missing stem's length window; each stem then keeps the rows of its own window
   // (same candidates, same term order as one read per stem).
-  const near = stmt(db.raw, "SELECT term, doc, length(term) AS n FROM chunks_vocab WHERE length(term) BETWEEN ? AND ?");
   const stems = queryStems(words.join(" "));
   // Lengths in code points: the length(term) window below counts characters, not UTF-16 units.
   const lens = stems.map((stem) => [...stem].length);
   const miss = stems.map((stem, i) => has.get(stem) === undefined && lens[i] >= TYPO_MIN_LEN);
   if (!miss.includes(true)) return null;
   const missLens = lens.filter((_, i) => miss[i]);
-  const rows = near.all(Math.min(...missLens) - TYPO_MAX_DIST, Math.max(...missLens) + TYPO_MAX_DIST) as unknown as Array<{ term: string; doc: number; n: number }>;
+  // #1683 D-1683-TYPO-PARTS-1: within TYPO_MAX_DIST edits, one of TYPO_MAX_DIST + 1 disjoint parts of the stem is still whole
+  // in the term (an edit breaks at most one part; one between two parts breaks none). So the read keeps only the terms
+  // that hold a part of a missing stem: the same candidates within reach, in the same term order, and SQLite drops the
+  // rest before a row reaches JS (24,001 rows came to JS for a stem no term was near).
+  const parts = stems.flatMap((stem, i) => (miss[i] ? stemParts([...stem]) : []));
+  const near = stmt(db.raw, "SELECT term, doc, length(term) AS n FROM chunks_vocab WHERE length(term) BETWEEN ? AND ? AND ("
+    + parts.map(() => "instr(term, ?) > 0").join(" OR ") + ")");
+  const rows = near.all(Math.min(...missLens) - TYPO_MAX_DIST, Math.max(...missLens) + TYPO_MAX_DIST, ...parts) as unknown as Array<{ term: string; doc: number; n: number }>;
   let changed = false;
   const out: string[] = [];
   stems.forEach((stem, i) => {
