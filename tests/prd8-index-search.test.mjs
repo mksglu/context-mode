@@ -3778,6 +3778,60 @@ describe("PRD-v2 section 8 / ctx_search timed calls (serial)", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  // #1682 (OMP, Windows): a 40 B timeline reply for one 6 B source took 28 -> 44 ms after unrelated text was indexed. The
+  // timeline read each listed source's first chunk with `ord = 0 AND source_id IN (...)`, two UNINDEXED FTS5 columns, so it
+  // walked every chunk of the store. The v12 chunk span (D-1572-CHUNK-SPAN-1) names that row: `rowid = chunk_lo`.
+  test("[#1682] D-1682-TL-FIRST-CHUNK-1: a timeline reads each source's first chunk by its rowid, not by a walk of every chunk; the reply keeps its bytes", { timeout: 120000 }, async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "cm-1682-")));
+    try {
+      const ctx = ctxFor(root);
+      const db = await openDb(ctx.project);
+      const noise = (n) => {
+        const sid = Number(db.raw.prepare("INSERT INTO sources(session_id, worktree, agent, kind, label, bytes_total, chunk_count, created_ts, created_at, accessed_ts) VALUES ('s1', ?, 'claude-code', 'content', 'noise', 0, ?, 1, '1970-01-01T00:00:00Z', 1) RETURNING id").get(root, n).id);
+        db.raw.exec("BEGIN");
+        const ins = db.raw.prepare("INSERT INTO chunks(source_id, session_id, worktree, agent, ord, body, title) VALUES (?, 's1', ?, 'claude-code', ?, ?, '')");
+        for (let i = 0; i < n; i++) ins.run(sid, root, i, "noise row " + i + " lorem ipsum dolor " + (i % 991));
+        db.raw.exec("COMMIT");
+      };
+      try {
+        noise(1000);
+        assert.equal((await ctxIndex.handler({ content: "needle", source: "target" }, ctx)).isError, false);
+        assert.equal((await ctxIndex.handler({ content: "# Two\n\nfirst part\n\n# Three\n\nsecond part\n", source: "two" }, ctx)).isError, false);
+        const calls = {
+          one: () => ctxSearch.handler({ scope: "session", sort: "timeline", source: "target" }, ctx),
+          two: () => ctxSearch.handler({ scope: "session", sort: "timeline", source: "two" }, ctx),
+        };
+        const replies = async () => {
+          const out = {};
+          for (const [k, fn] of Object.entries(calls)) out[k] = (await fn()).text;
+          return out;
+        };
+        const want = await replies();
+        assert.ok(want.one.includes("needle"), want.one);
+        assert.ok(want.two.includes("# Two") && !want.two.includes("# Three"), want.two);
+        const base = {};
+        for (const [k, fn] of Object.entries(calls)) base[k] = (await quietMs(fn)).ms;
+        noise(90000);
+        assert.deepEqual(await replies(), want, "the chunks of another source change no reply");
+        const ids = JSON.stringify(db.raw.prepare("SELECT id FROM sources WHERE label <> 'noise'").all().map((r) => Number(r.id)));
+        const scan = (await quietMs(() => db.raw.prepare("SELECT source_id, body FROM chunks WHERE ord = 0 AND source_id IN (SELECT value FROM json_each(?))").all(ids))).ms;
+        for (const [k, fn] of Object.entries(calls)) {
+          const ms = (await quietMs(fn)).ms;
+          assert.ok(ms < base[k] + scan / 2, k + ": " + ms.toFixed(2) + " ms with 91,000 other chunks, " + base[k].toFixed(2) + " ms with 1,000; one full chunk scan is " + scan.toFixed(2) + " ms");
+        }
+        // A span that does not start at the first chunk, or no span (a store below v12, a delete): the same bytes by source id.
+        db.raw.exec("UPDATE sources SET chunk_lo = chunk_lo + 1 WHERE label = 'two'");
+        assert.deepEqual(await replies(), want, "a stale span falls back to the source id");
+        db.raw.exec("UPDATE sources SET chunk_lo = NULL, chunk_hi = NULL");
+        assert.deepEqual(await replies(), want, "with no span the read goes by source id and gives the same bytes");
+      } finally {
+        closeDb(db);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 // #1403 (D-1403-PROXY-NOT-TARGET-1) seams for stage 2. withDns maps names to addresses for one call, so a test can give
