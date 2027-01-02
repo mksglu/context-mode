@@ -22,6 +22,7 @@ import { vscodeUserDirOf } from "../src/core/project/config-dir.ts";
 import { detectV1 } from "../src/core/ops/detect-v1.ts";
 import { runUninstall } from "../src/core/ops/uninstall.ts";
 import { parseHostConfig } from "../src/core/ops/host-config.ts";
+import { BATCH, overheadOf } from "../e2e/harness/hook-overhead.mjs";
 
   // serial: runSetup and runDoctor share in-process state; the tests fail when they overlap
 describe("ADR-0019 section 3: setup engine (setup, doctor, remove, spawn, lock, backup)", () => {
@@ -3559,5 +3560,46 @@ createInterface({ input: process.stdin }).on("line", (l) => {
     assert.equal(old.theme, "dark", "the user key in opencode.json stays");
     assert.equal(old.mcp?.["context-mode"], undefined, JSON.stringify(old));
     assert.deepEqual(ownPlugins(old, s.pkgDir), [], JSON.stringify(old));
+  });
+});
+
+// D-CI-D3-PACE-1: the gate failed on unchanged code when Windows gave it a slow runner (4 of 44 node 24 jobs, two before
+// #1424): over those jobs its reading followed the start time of bare Node (correlation 0.92). The fixture holds the start
+// times of bare Node, the fixed reference script and the hook on 8 of those runners, slow and fast, 200 rounds each.
+describe("ADR-0019 D3: the hook overhead gate reads the hook, not the runner (D-CI-D3-PACE-1)", () => {
+  const { runners } = JSON.parse(readFileSync(new URL("../e2e/fixtures/hook-overhead-windows.json", import.meta.url), "utf8"));
+  const [BOUND_MS, LEG] = [18, "win32 24"];
+  const mid = (xs) => [...xs].sort((a, b) => a - b)[xs.length >> 1];
+  /** What the gate reads on each runner for a hook whose start times are `change(ms, call, runner)`. */
+  const readings = (change) => runners.map((r) => overheadOf({ bare: r.bare, ref: r.ref, hook: r.cc.map((ms, i) => change(ms, i, r)) }, LEG));
+  const list = (xs) => xs.map((x) => x.toFixed(1)).join(" ");
+
+  test("the same hook passes on every recorded runner, and its reading spreads by less than 2.5 ms", () => {
+    const now = readings((ms) => ms);
+    assert.ok(now.every((x) => x <= BOUND_MS), list(now));
+    assert.ok(Math.max(...now) - Math.min(...now) < 2.5, list(now));
+  });
+
+  test("a hook with 20% more work of its own fails on every recorded runner", () => {
+    const slower = readings((ms, _, r) => ms + 0.2 * (mid(r.cc) - mid(r.bare)));
+    assert.ok(slower.every((x) => x > BOUND_MS), list(slower));
+  });
+
+  test("a hook that waits 5 ms at its start fails on every recorded runner", () => {
+    const waits = readings((ms) => ms + 5);
+    assert.ok(waits.every((x) => x > BOUND_MS), list(waits));
+  });
+
+  test("a hook that is 25 ms slower on one call in ten fails on every recorded runner", () => {
+    const tail = readings((ms, i) => ms + (i % 10 === 3 ? 25 : 0));
+    assert.ok(tail.every((x) => x > BOUND_MS), list(tail));
+  });
+
+  test("a load burst over one batch does not decide", () => {
+    for (let from = 0; from < runners[0].cc.length; from += BATCH) {
+      const burst = (xs) => xs.map((ms, i) => ms + (i >= from && i < from + BATCH ? 60 : 0));
+      const now = runners.map((r) => overheadOf({ bare: r.bare, ref: r.ref, hook: burst(r.cc) }, LEG));
+      assert.ok(now.every((x) => x <= BOUND_MS), `burst on calls ${from}-${from + BATCH - 1}: ${list(now)}`);
+    }
   });
 });
