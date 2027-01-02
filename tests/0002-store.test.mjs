@@ -2389,11 +2389,15 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
       for (const end = Date.now() + 3 * DB_TIMEOUT_MS; textOf1424(db)[cold] !== null && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));
       assert.equal(textOf1424(db)[cold], null, "no upkeep ran for an in-process host");
       assert.equal(textOf1424(db)[own], TOOL_TEXT_1424, "the open session lost its text");
-      for (const end = Date.now() + 3 * DB_TIMEOUT_MS; metaGet(db, "upkeep-wal") === null && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25)); // the job's last write: Windows removes no file it has open
+      for (const end = Date.now() + 3 * DB_TIMEOUT_MS; metaGet(db, "upkeep-wal") === null && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25)); // the job's last write
       closeDb(db);
     } finally {
       await journal.close();
-      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      // Windows removes no open file, and the job closes its store on this event loop: wait between the tries, not in rmSync.
+      for (let tries = 1; ; tries++) {
+        try { rmSync(root, { recursive: true, force: true }); break; } catch (err) { if (tries === 50) throw err; }
+        await new Promise((r) => setTimeout(r, 200));
+      }
     }
   });
 
