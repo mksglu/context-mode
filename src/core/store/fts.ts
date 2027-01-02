@@ -721,8 +721,15 @@ WHERE created_ts <= IFNULL((SELECT created_ts FROM s ORDER BY created_ts, id LIM
 ORDER BY created_ts ASC, id ASC`;
 
 // First chunk of each listed source: the row body a content timeline line shows.
+// #1682 D-1682-TL-FIRST-CHUNK-1: source_id and ord are UNINDEXED in FTS5, so this form walks every chunk of the store. A v12
+// store names the row: the source's first chunk is the one at its span's start (TL_FIRST_BY_SPAN, one rowid lookup per
+// source, kept only when it carries the source id and ord 0); a source it does not answer (no span, a store below v12, a
+// span that no longer starts at ord 0) is read by this form, for those sources alone.
 const TL_FIRST_CHUNK = `
 SELECT source_id, body FROM chunks WHERE ord = 0 AND source_id IN (SELECT value FROM json_each(:ids))`;
+const TL_FIRST_BY_SPAN = `
+SELECT s.id AS source_id, c.body FROM sources s CROSS JOIN chunks c ON c.rowid = s.chunk_lo
+WHERE s.id IN (SELECT value FROM json_each(:ids)) AND s.chunk_lo IS NOT NULL AND c.source_id = s.id AND c.ord = 0`;
 
 // Content rows skip the reserved "decision" chunk sources: a decision already is a journal row
 // (D-M4-arch-5), so source:"decision" and the unfiltered timeline show it once.
@@ -793,9 +800,17 @@ export function ftsQueryTimeline(
   const srcRows = db.raw.prepare(TL_SOURCES).all({ ...filter, ...only, after: from, off, reserved }) as unknown as SourceTlRow[];
   if (srcRows.length > 0) {
     const bodies = new Map<number, string>();
-    const ids = JSON.stringify(srcRows.map((r) => Number(r.id)));
-    for (const c of db.raw.prepare(TL_FIRST_CHUNK).all({ ids }) as unknown as Array<{ source_id: number; body: string }>) {
-      bodies.set(Number(c.source_id), c.body);
+    const want = srcRows.map((r) => Number(r.id));
+    if (hasChunkSpan(db.raw)) {
+      for (const c of db.raw.prepare(TL_FIRST_BY_SPAN).all({ ids: JSON.stringify(want) }) as unknown as Array<{ source_id: number; body: string }>) {
+        bodies.set(Number(c.source_id), c.body);
+      }
+    }
+    const rest = want.filter((id) => !bodies.has(id));
+    if (rest.length > 0) {
+      for (const c of db.raw.prepare(TL_FIRST_CHUNK).all({ ids: JSON.stringify(rest) }) as unknown as Array<{ source_id: number; body: string }>) {
+        bodies.set(Number(c.source_id), c.body);
+      }
     }
     for (const r of srcRows) {
       const id = Number(r.id);
