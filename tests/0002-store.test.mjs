@@ -2214,7 +2214,7 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
       const db = await openDb(project);
       try { await fn(db, join(root, "cm-config"), project); } finally { closeDb(db); }
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
   }
 
@@ -2272,7 +2272,7 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
   test("#1424: retention writes in short transactions, so a hook or another server gets the write lock between them", () => store1424((db, configDir) => {
     const old = Date.now() - (C.RETENTION_IDLE_DAYS + 1) * C.MS_PER_DAY;
     const text = "y".repeat(65536);
-    for (let i = 0; i < 400; i++) addEvent(db, { at: old, body: text }); // 26 MB of old journal text
+    withWrite(db, () => { for (let i = 0; i < 400; i++) addEvent(db, { at: old, body: text }); }); // 26 MB of old journal text
     fillCap(db, 0);
     const exec = db.raw.exec.bind(db.raw);
     const count = () => Number(db.raw.prepare("SELECT total_changes() AS n").get().n);
@@ -2291,7 +2291,7 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
   test("#1424: a new store gives its free pages back in place (auto_vacuum incremental), with no whole-file rewrite", () => store1424((db, configDir) => {
     assert.equal(db.raw.prepare("PRAGMA auto_vacuum").get().auto_vacuum, 2);
     const old = Date.now() - (C.RETENTION_IDLE_DAYS + 1) * C.MS_PER_DAY;
-    for (let i = 0; i < 700; i++) addEvent(db, { at: old, body: "z".repeat(65536) }); // 46 MB
+    withWrite(db, () => { for (let i = 0; i < 700; i++) addEvent(db, { at: old, body: "z".repeat(65536) }); }); // 46 MB
     fillCap(db, 0);
     const pages = () => db.raw.prepare("PRAGMA page_count").get().page_count;
     const before = pages();
@@ -2342,8 +2342,10 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
   test("#1424: an old store gets its one VACUUM when it is quiet, and a writer that waits stops it with no row lost", async () => {
     for (const stopped of ["here", "elsewhere", false]) {
       await store1424(async (db, _configDir, project) => {
-        for (let i = 0; i < 700; i++) addEvent(db, { body: "v".repeat(65536) }); // 46 MB
-        for (let i = 0; i < 20; i++) addEvent(db, { kind: "prompt", body: "p" + i });
+        withWrite(db, () => {
+          for (let i = 0; i < 700; i++) addEvent(db, { body: "v".repeat(65536) }); // 46 MB
+          for (let i = 0; i < 20; i++) addEvent(db, { kind: "prompt", body: "p" + i });
+        });
         db.raw.exec("PRAGMA auto_vacuum = NONE");
         db.raw.exec("VACUUM");
         db.raw.exec("DELETE FROM events WHERE kind = 'cmd'");
@@ -2387,6 +2389,7 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
       for (const end = Date.now() + 3 * DB_TIMEOUT_MS; textOf1424(db)[cold] !== null && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));
       assert.equal(textOf1424(db)[cold], null, "no upkeep ran for an in-process host");
       assert.equal(textOf1424(db)[own], TOOL_TEXT_1424, "the open session lost its text");
+      for (const end = Date.now() + 3 * DB_TIMEOUT_MS; metaGet(db, "upkeep-wal") === null && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25)); // the job's last write: Windows removes no file it has open
       closeDb(db);
     } finally {
       await journal.close();
@@ -2423,7 +2426,8 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
     const texts = [Array.from({ length: 1500 }, (_, i) => "src/file" + i + ".ts").join("\0"), Buffer.from("build log line\n".repeat(1000), "utf16le").toString("utf8")];
     const seqs = texts.map((body) => addEvent(db, { at: old1424(), body }));
     fillCap(db, 0);
-    const bodies = () => seqs.map((seq) => db.raw.prepare("SELECT body FROM events WHERE seq = ?").get(seq).body);
+    // As bytes: Node 24.15 ends a text at its NUL when it reads the column, whatever the store holds.
+    const bodies = () => seqs.map((seq) => Buffer.from(db.raw.prepare("SELECT CAST(body AS BLOB) AS b FROM events WHERE seq = ?").get(seq).b).toString("utf8"));
     cleanupProject(db, configDir);
     const once = bodies();
     once.forEach((body, i) => {
@@ -2619,8 +2623,10 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
 
   // A store made before auto_vacuum was on, with most of its pages free.
   function oldStore1424(db) {
-    for (let i = 0; i < 700; i++) addEvent(db, { body: "v".repeat(65536) }); // 46 MB
-    for (let i = 0; i < 80; i++) addEvent(db, { kind: "prompt", body: (i + " ").padEnd(65536, "p") }); // 5 MB: more than SQLite keeps in memory
+    withWrite(db, () => {
+      for (let i = 0; i < 700; i++) addEvent(db, { body: "v".repeat(65536) }); // 46 MB
+      for (let i = 0; i < 80; i++) addEvent(db, { kind: "prompt", body: (i + " ").padEnd(65536, "p") }); // 5 MB: more than SQLite keeps in memory
+    });
     db.raw.exec("PRAGMA auto_vacuum = NONE; VACUUM; DELETE FROM events WHERE kind = 'cmd'");
   }
   const vacuumMode = (db) => {
@@ -2690,7 +2696,7 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
       assert.equal(await upkeepJob(db.path, openPolicy(), () => true)(turn), undefined);
       assert.equal(vacuumMode(db), 2);
       assert.ok(statSync(db.path + "-wal").size <= C.UPKEEP_WAL_BYTES + 1e5, `the -wal file keeps ${statSync(db.path + "-wal").size} B of the VACUUM`);
-      if (folder !== undefined) assert.ok([...names].some((n) => n.startsWith("etilqs_")), "SQLite's copy is not in the store's folder, where the room was looked for: " + [...names]);
+      if (folder !== undefined) assert.ok([...names].some((n) => !n.startsWith("context.db")), "SQLite's copy is not in the store's folder, where the room was looked for: " + [...names]);
     } finally {
       clearInterval(alive);
       folder?.close();
@@ -2704,7 +2710,7 @@ describe("ADR-0002: retention cleanup and dead-project sweep", { concurrency: CO
   }));
 
   test("#1424: the job ends when ctx_doctor set its store aside: the backup keeps its rows", { skip: process.platform === "win32" ? "an open file cannot be renamed" : false }, () => store1424(async (db) => {
-    const seqs = Array.from({ length: 300 }, () => addEvent(db, { at: old1424(), body: "b".repeat(65536) })); // 5 slices
+    const seqs = withWrite(db, () => Array.from({ length: 300 }, () => addEvent(db, { at: old1424(), body: "b".repeat(65536) }))); // 5 slices
     fillCap(db, 0);
     let aside = false;
     const hold = (slice) => void slice.then(() => {

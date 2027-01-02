@@ -961,7 +961,7 @@ describe("ADR-0007 call shape on every host", () => {
 
   // #1424 D-1424-UPKEEP-1: a store kept every page it ever used, and nothing bounded its journal text. After the first reply the server takes the old long tool text the size cap has no room for and gives the space
   // back to the disk, with no setting; every row, every recent text and every source inside the rule stays.
-  test("#1424 claude-code: after the first reply a store over the size cap gives the space of its old tool text back to the disk; recent rows stay and ctx_purge shrinks it again", { timeout: 90000 }, async (t) => {
+  test("#1424 claude-code: after the first reply a store over the size cap gives the space of its old tool text back to the disk; recent rows stay and ctx_purge shrinks it again", { timeout: 240000 }, async (t) => {
     const [live, expired, rows] = [10, 10, 10];
     const s = seed1524(live, expired, rows, "h1424");
     const size = () => statSync(s.dbPath).size;
@@ -978,7 +978,7 @@ describe("ADR-0007 call shape on every host", () => {
     db.exec("PRAGMA wal_checkpoint(PASSIVE)");
     const before = size();
     assert.ok(before > 60e6, `${before} B`);
-    const until = async (ok) => { for (const end = Date.now() + 15000; !ok() && Date.now() < end; ) await new Promise((r) => setTimeout(r, 50)); };
+    const until = async (ok) => { for (const end = Date.now() + 90000; !ok() && Date.now() < end; ) await new Promise((r) => setTimeout(r, 50)); }; // each slice is flushed: a Windows CI disk takes 12 s for 26 MB
     const client = spawnBundle(join(bundleDir, "server.mjs"), s.env, ["--agent", "claude-code"], { cwd: s.dir });
     t.after(() => client.kill());
     await client.request("server/discover", { _meta: CC_ENVELOPE });
