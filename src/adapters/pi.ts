@@ -56,20 +56,22 @@ export function decodeOmp(raw: unknown): CanonicalHookEvent {
   return ev;
 }
 
-/** #1684 D-1684-OMP-READ-PART-1: OMP cut a long read itself (omp v19.9.1 tools/read.ts: `details.truncation` with
- *  truncated, `details.meta.truncation` with the shown range and the next offset; output-meta.ts then ends the text with
- *  "[Showing lines 1-440 of 880. Use :441- to continue]"). The stored text is the whole reply, not the whole file, and the
- *  replace may cut that notice, so the read's pointer names the part. Read from the fields, not from the notice text; the
- *  part counts only when it is fewer lines than the file. */
+// #1684 D-1684-OMP-READ-PART-1: OMP cut a long read itself (omp v19.9.1 tools/read.ts sets details.truncation with the
+// line counts, and output-meta.ts details.meta.truncation with the shown range; the text then ends with "[Showing lines
+// 1-440 of 880. Use :441- to continue]"). The stored text is the whole reply, not the whole file, and the replace may cut
+// that notice, so the read's pointer names the part. Read from the fields, not from the notice text: the record under
+// details.meta or details that holds totalLines and outputLines, meta first (it holds the range). A part counts only when
+// it is fewer lines than the file.
 function ompReadPart(details: unknown): FilePart | undefined {
   const d = record(details);
-  const stats = record(d.truncation);
-  const meta = record(record(d.meta).truncation);
-  if (stats.truncated !== true && Object.keys(meta).length === 0) return undefined;
-  const total = num(meta.totalLines) ?? num(stats.totalLines);
-  const shown = num(meta.outputLines) ?? num(stats.outputLines);
-  if (total === undefined || shown === undefined || shown >= total) return undefined;
-  const range = record(meta.shownRange);
+  const cuts = [...Object.values(record(d.meta)), ...Object.values(d)].map(record)
+    .filter((v) => num(v.totalLines) !== undefined && num(v.outputLines) !== undefined);
+  const first = cuts[0];
+  if (first === undefined) return undefined;
+  const total = num(first.totalLines) as number;
+  const shown = num(first.outputLines) as number;
+  if (shown >= total) return undefined;
+  const range = record(cuts.map((v) => v.shownRange).find((r) => r !== undefined));
   const [start, end] = [num(range.start), num(range.end)];
   return { total, shown, ...(start !== undefined && end !== undefined ? { start, end } : {}) };
 }

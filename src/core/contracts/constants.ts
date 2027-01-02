@@ -1,6 +1,5 @@
 // impl/01 §3, impl/00 §3.2, TECH-SPEC §11, DECISIONS-r9. Every constant lives here; no other module writes these literals.
 import type { AgentId } from "./agents.js";
-import type { FilePart } from "./types.ts";
 import { constants as BUFFER_LIMITS } from "node:buffer";
 
 export const SERVER_KEY = "context-mode"; // TECH-SPEC §3.8 rule 3
@@ -111,7 +110,7 @@ export function REPLACE_READ_LINE(handle: string, lines: number, prefix = "", as
 // stored text is the reply, a part of the file, so the line drops "stored whole" and "all N lines" and names the part:
 // "Cut. Call ctx_search(...) (lines 1-440 of 880)". It is always shorter than the REPLACE_READ_LINE it replaces (10 + 13
 // characters and three numbers against 24 + 12 and one), so the selection and the stub bound stay as they are.
-export function REPLACE_READ_PART_LINE(handle: string, part: FilePart, prefix = "", asked = ""): string {
+export function REPLACE_READ_PART_LINE(handle: string, part: { total: number; shown: number; start?: number; end?: number }, prefix = "", asked = ""): string {
   const call = prefix + "ctx_search({queries:[" + JSON.stringify(asked) + "], source:" + JSON.stringify(handle) + "})";
   const shown = part.start !== undefined && part.end !== undefined ? "lines " + part.start + "-" + part.end + " of " + part.total
     : part.shown + " of " + part.total + " lines";
