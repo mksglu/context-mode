@@ -1,7 +1,7 @@
 // DEVIATIONS D-WIN-ATOMIC-1. The one place that replaces a file by rename. On Windows a rename over a file that
 // another process holds open (the host watching settings.json, antivirus, an indexer) fails with EPERM/EBUSY/EACCES;
 // the hold is short, so retry a few times, then fail with the file name and what to close.
-import { accessSync, chmodSync, constants as fsConstants, lstatSync, mkdirSync, readlinkSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, existsSync, constants as fsConstants, lstatSync, mkdirSync, readlinkSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { ATOMIC_RENAME_BUSY_CODES, ATOMIC_RENAME_DELAY_MS, ATOMIC_RENAME_RETRIES, ATOMIC_TMP_MARK, ATOMIC_TMP_PREFIX } from "../contracts/constants.ts";
@@ -12,6 +12,8 @@ export interface AtomicOptions {
   unlink?: (file: string) => void;
   sleep?: (ms: number) => void;
   write?: (file: string, text: string) => void;
+  /** #1681: makes the dir the file lands in (a test seam; the default is a recursive mkdirSync). */
+  mkdir?: (dir: string) => void;
   /** #1627: whether the user owns and can write `dir` (a test seam; the default asks the file system). */
   dirAccess?: (dir: string) => DirAccess;
 }
@@ -56,23 +58,38 @@ export function unlinkWithRetry(file: string, opts: AtomicOptions = {}): void {
 
 /** The error for a failed replace of `file`: names the file and, for a Windows "file in use" code, what to close.
  *  #1627 D-1627-ATOMIC-EACCES-1: on macOS and Linux an EACCES is a dir the user cannot write (the tmp file and the rename
- *  both write the dir), never a program holding the file, so the fix names the dir and the command for it. */
-export function replaceFailure(file: string, e: unknown, opts: AtomicOptions = {}): Error {
+ *  both write the dir), never a program holding the file, so the fix names the dir and the command for it.
+ *  #1681 D-1681-MKDIR-FIX-1: `mkdir` is the failed make of the file's dir. The dir at fault is the nearest one that is
+ *  there, and on macOS and Linux an EPERM there is a dir that refuses new entries (a file flag, an ACL, a sandbox). */
+export function replaceFailure(file: string, e: unknown, opts: AtomicOptions = {}, mkdir = false): Error {
   const code = errCode(e) ?? "";
   const cause = (e as Error).message;
-  const win = (opts.platform ?? process.platform) === "win32";
-  const access = !win && code === EACCES ? (opts.dirAccess ?? dirAccessOf)(path.dirname(landingFile(file))) : undefined;
+  const platform = opts.platform ?? process.platform;
+  const win = platform === "win32";
+  const dir = mkdir ? nearestDir(path.dirname(landingFile(file))) : path.dirname(landingFile(file));
+  const denied = code === EACCES || (mkdir && code === EPERM);
+  const access = !win && denied ? (opts.dirAccess ?? dirAccessOf)(dir) : undefined;
   if (access === undefined && ATOMIC_RENAME_BUSY_CODES.includes(code)) {
     return new Error(`Could not replace ${file}: ${cause}. Fix: close the program using ${file}, then re-run`, { cause: e });
   }
-  const dir = path.dirname(landingFile(file));
-  const fix = access === undefined || access.writable ? "check the path and its permissions"
+  const chown = `${dir} is owned by another user; run: sudo chown -R "$(id -un)" ${dir}`;
+  const refuses = `${dir} refuses new entries (a file flag, an ACL or a sandbox the command runs in); check it with: ${platform === "darwin" ? "ls -ldeO" : "lsattr -d"} ${dir}`;
+  const fix = access === undefined ? "check the path and its permissions"
+    : code === EPERM ? (access.owned ? refuses : chown)
+    : access.writable ? "check the path and its permissions"
     : access.owned ? `${dir} is not writable; run: chmod u+w ${dir}`
-    : `${dir} is owned by another user; run: sudo chown -R "$(id -un)" ${dir}`;
+    : chown;
   return new Error(`Could not write ${file}: ${cause}. Fix: ${fix}, then re-run`, { cause: e });
 }
 
 const EACCES = "EACCES";
+const EPERM = "EPERM";
+/** `dir`, or the nearest dir above it that is there (a mkdir failed on the first missing part below it). */
+function nearestDir(dir: string): string {
+  let cur = dir;
+  while (!existsSync(cur) && path.dirname(cur) !== cur) cur = path.dirname(cur);
+  return cur;
+}
 /** The user's own access to `dir`. A dir that cannot be read counts as writable: the fix line stays the general one. */
 function dirAccessOf(dir: string): DirAccess {
   try {
@@ -118,7 +135,11 @@ function landingFile(file: string): string {
  *  written at its target, and an existing file keeps its own mode (the tmp file is created under the umask). */
 export function atomicWriteFile(file: string, text: string, opts: AtomicOptions = {}): void {
   const target = landingFile(file);
-  mkdirSync(path.dirname(target), { recursive: true });
+  try {
+    (opts.mkdir ?? ((dir: string) => { mkdirSync(dir, { recursive: true }); }))(path.dirname(target));
+  } catch (e) {
+    throw replaceFailure(file, e, opts, true); // #1681 D-1681-MKDIR-FIX-1: the fix line names the dir that refused the new one
+  }
   const tmp = path.join(path.dirname(target), `${ATOMIC_TMP_PREFIX}${path.basename(target)}${ATOMIC_TMP_MARK}${process.pid}`);
   let mode: number | undefined;
   try {

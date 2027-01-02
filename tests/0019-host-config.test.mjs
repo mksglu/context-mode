@@ -340,11 +340,11 @@ describe("ADR-0019 host config (concurrent blocks)", { concurrency: CONC }, () =
       const mkdir = () => { throw err; };
       const own = () => ({ owned: true, writable: true });
       assert.throws(() => atomicWriteFile(file, "{}", { platform: "darwin", mkdir, dirAccess: own }), (e) => {
-        assert.equal(e.message, `Could not write ${file}: ${err.message}. Fix: ${copilot} refuses new entries (a file flag, an ACL or a sandbox the command runs in); check it with: ls -ldeO ${copilot}, then re-run from a plain terminal`);
+        assert.equal(e.message, `Could not write ${file}: ${err.message}. Fix: ${copilot} refuses new entries (a file flag, an ACL or a sandbox the command runs in); check it with: ls -ldeO ${copilot}, then re-run`);
         return true;
       });
       assert.throws(() => atomicWriteFile(file, "{}", { platform: "linux", mkdir, dirAccess: own }), (e) => {
-        assert.ok(e.message.endsWith(`check it with: lsattr -d ${copilot}, then re-run from a plain terminal`), e.message);
+        assert.ok(e.message.endsWith(`check it with: lsattr -d ${copilot}, then re-run`), e.message);
         return true;
       });
       assert.throws(() => atomicWriteFile(file, "{}", { platform: "darwin", mkdir, dirAccess: () => ({ owned: false, writable: false }) }), (e) => {
