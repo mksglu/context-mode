@@ -313,6 +313,48 @@ describe("ADR-0019 host config (concurrent blocks)", { concurrency: CONC }, () =
       assert.throws(() => atomicWriteFile(file, "{}", { platform: "win32", write, sleep: noSleep }), /Fix: close the program using/);
     });
 
+    // #1681 (vscode, darwin-arm64, 2.2.26): setup said "vscode FAIL (rolled back) | EPERM: operation not permitted, mkdir
+    // '~/.copilot/hooks'" and the only fix line was "context-mode setup --agents vscode", which fails the same way. The mkdir of
+    // a missing config dir ran before the write's own error handling, so the #1627 fix line never came. Now a failed mkdir
+    // names the nearest dir that is there and what keeps it from taking a new entry.
+    test("[#1681] D-1681-MKDIR-FIX-1: a config dir that cannot be made names the dir above it and chmod u+w, never only a setup re-run", { skip: AS_USER }, (t) => {
+      const dir = tmp(t);
+      const copilot = path.join(dir, ".copilot");
+      mkdirSync(copilot);
+      chmodSync(copilot, 0o555);
+      const file = path.join(copilot, "hooks", "context-mode-vscode.json");
+      try {
+        assert.throws(() => atomicWriteFile(file, "{}"), (e) => {
+          assert.equal(e.message, `Could not write ${file}: EACCES: permission denied, mkdir '${path.join(copilot, "hooks")}'. Fix: ${copilot} is not writable; run: chmod u+w ${copilot}, then re-run`);
+          return true;
+        });
+      } finally { chmodSync(copilot, 0o755); }
+      assert.deepEqual(readdirSync(copilot), [], "nothing is left behind");
+    });
+
+    test("[#1681] D-1681-MKDIR-FIX-1: EPERM on macOS and Linux names the dir, the owner fix or the check for a flag, an ACL or a sandbox", (t) => {
+      const copilot = path.join(tmp(t), ".copilot");
+      mkdirSync(copilot);
+      const file = path.join(copilot, "hooks", "context-mode-vscode.json");
+      const err = Object.assign(new Error(`EPERM: operation not permitted, mkdir '${path.join(copilot, "hooks")}'`), { code: "EPERM" });
+      const mkdir = () => { throw err; };
+      const own = () => ({ owned: true, writable: true });
+      assert.throws(() => atomicWriteFile(file, "{}", { platform: "darwin", mkdir, dirAccess: own }), (e) => {
+        assert.equal(e.message, `Could not write ${file}: ${err.message}. Fix: ${copilot} refuses new entries (a file flag, an ACL or a sandbox the command runs in); check it with: ls -ldeO ${copilot}, then re-run from a plain terminal`);
+        return true;
+      });
+      assert.throws(() => atomicWriteFile(file, "{}", { platform: "linux", mkdir, dirAccess: own }), (e) => {
+        assert.ok(e.message.endsWith(`check it with: lsattr -d ${copilot}, then re-run from a plain terminal`), e.message);
+        return true;
+      });
+      assert.throws(() => atomicWriteFile(file, "{}", { platform: "darwin", mkdir, dirAccess: () => ({ owned: false, writable: false }) }), (e) => {
+        assert.ok(e.message.endsWith(`Fix: ${copilot} is owned by another user; run: sudo chown -R "$(id -un)" ${copilot}, then re-run`), e.message);
+        return true;
+      });
+      // Windows keeps its "file in use" line (D-WIN-ATOMIC-1)
+      assert.throws(() => atomicWriteFile(file, "{}", { platform: "win32", mkdir, sleep: noSleep }), /Fix: close the program using/);
+    });
+
     // #1590: the rename put the new file where the path's symlink was (a dotfiles manager's link became a plain file and
     // its tracked target kept the old text), and the tmp file's umask mode replaced the file's own (0600 came back 0660).
     const POSIX = process.platform === "win32" && "symlinks and POSIX modes";
